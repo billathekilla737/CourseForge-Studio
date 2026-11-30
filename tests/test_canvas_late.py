@@ -94,13 +94,81 @@ class ThePushTurnsCanvasDeductionOff(unittest.TestCase):
         self.assertFalse(any(p.get("clear_late") for p in plan["would_post"]))
 
     def test_a_deduction_already_taken_is_undone_even_without_the_policy_flag(self):
-        self.app._late_cache = {"1": {"kind": "none"}}
+        self.app._late_cache = {"1": {"kind": "none", "canvas_late_on": False}}
         ex = self.app.store.extracted("1", "2")
         ex["8"]["canvas_points_deducted"] = 10
         self.app.store.save_extracted("1", "2", ex)
         plan = self.app.push("1", "2", dry_run=True)
         marked = {p["user_id"] for p in plan["would_post"] if p.get("clear_late")}
         self.assertEqual(marked, {"8"})
+
+    def test_a_policy_that_could_not_be_read_counts_as_on(self):
+        # IST 2824, Fall 2026: the read failed, was taken as "off", and
+        # Canvas took its cut on top of Studio's without Studio seeing it.
+        self.app._late_cache = {"1": {"kind": "percent_per_day", "canvas_late_on": None}}
+        plan = self.app.push("1", "2", dry_run=True)
+        marked = {p["user_id"] for p in plan["would_post"] if p.get("clear_late")}
+        self.assertEqual(marked, {"7"})
+
+    def test_an_old_off_saved_in_the_draft_does_not_win_over_the_course(self):
+        draft = self.app.store.draft("1", "2")
+        draft["late_policy"] = {"kind": "percent_per_day", "percent": 10,
+                                "canvas_late_on": False, "canvas_applies": False}
+        self.app.store.save_draft("1", "2", draft)
+        plan = self.app.push("1", "2", dry_run=True)
+        marked = {p["user_id"] for p in plan["would_post"] if p.get("clear_late")}
+        self.assertEqual(marked, {"7"})
+
+
+class AFailedPolicyReadIsNotOff(unittest.TestCase):
+    class Refusing:
+        def course_detail(self, *a, **k):
+            return {"syllabus_body": "Late work loses 10% per day."}
+
+        def pages(self, *a, **k):
+            return []
+
+        def course_late_policy(self, course_id):
+            raise RuntimeError("403")
+
+    def test_load_says_unknown(self):
+        from courseforge import latepolicy
+        policy = latepolicy.load(self.Refusing(), "1", lambda h: h)
+        self.assertIsNone(policy["canvas_late_on"])
+
+    def test_unknown_is_not_cached_for_the_session(self):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, True)
+        app = bare_app(tmp, self.Refusing())
+        app.course_late_policy("1")
+        self.assertNotIn("1", app.__dict__.get("_late_cache", {}))
+
+
+class ThePageShowsCanvasCut(unittest.TestCase):
+    """The tag used to show the entered grade only, so a Canvas cut on top of
+    Studio's penalty looked in sync. node is not installed here; these pin the
+    source the way the other grade.js tests do."""
+
+    def setUp(self):
+        js = Path(__file__).resolve().parent.parent / "courseforge" / "web" / "js" / "grade.js"
+        self.js = js.read_text(encoding="utf-8")
+
+    def body(self, start, end):
+        return self.js[self.js.index(start):self.js.index(end, self.js.index(start))]
+
+    def test_a_cut_grade_is_not_finished(self):
+        self.assertIn("if (canvasCut(s)) return false;",
+                      self.body("function gradeIsPosted", "\n}\n"))
+        self.assertIn("if (canvasCut(s)) return false;",
+                      self.body("function pushedAndPosted", "\n}\n"))
+
+    def test_the_tag_and_roster_say_so(self):
+        self.assertIn("const cut = canvasCut(s);", self.body("function canvasTag", "\n}\n"))
+        self.assertIn("canvasCut(s)\n        ? `<span class=\"tag danger\"", self.js)
+
+    def test_a_cleared_status_is_not_a_cut(self):
+        self.assertIn("if (s.canvas_late_status === 'none') return 0;",
+                      self.body("function canvasCut", "\n}\n"))
 
 
 class RecordingCanvas:

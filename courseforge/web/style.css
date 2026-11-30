@@ -207,6 +207,12 @@ input[type=range]{width:100%;accent-color:var(--accent);height:22px;cursor:point
 
 label.fieldLabel{display:block;font-size:12px;font-weight:600;margin:18px 0 6px}
 label.fieldLabel .hint{font-weight:400;color:var(--muted)}
+label.pushWhy{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;cursor:pointer}
+label.pushWhy input{margin:0}
+label.pushForce{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700;
+  cursor:pointer;color:var(--danger);background:var(--danger-soft);border:1px solid var(--danger);
+  border-radius:8px;padding:7px 10px;margin-top:4px}
+label.pushForce input{margin:0;accent-color:var(--danger)}
 textarea{width:100%;padding:11px 13px;border:1px solid var(--line);border-radius:var(--radius);
   background:var(--panel);font-size:13px;line-height:1.6;resize:vertical}
 textarea.comment{min-height:130px}

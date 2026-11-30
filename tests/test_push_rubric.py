@@ -75,9 +75,18 @@ class WhichCriteriaAreCanvasCriteria(unittest.TestCase):
         entry = {"scores": {"_8947": 8, "1234": 6, "_overall": 14,
                             "_quiz_auto": 5, "q55": 3},
                  "rationales": {"_8947": "Clean silhouette."}}
-        rows = canvas_rubric_payload(entry, rubric, {"_8947", "1234"})
+        rows = canvas_rubric_payload(entry, rubric, {"_8947", "1234"}, justifications=True)
         self.assertEqual(set(rows), {"_8947", "1234"})
         self.assertEqual(rows["_8947"], {"points": 8, "comments": "Clean silhouette."})
+        self.assertEqual(rows["1234"], {"points": 6, "comments": ""})
+
+    def test_justifications_stay_off_canvas_unless_asked(self):
+        # The rationale is the instructor's record; a rubric comment is
+        # something the student reads.
+        entry = {"scores": {"_8947": 8, "1234": 6},
+                 "rationales": {"_8947": "Clean silhouette.", "1234": "Rough edges."}}
+        rows = canvas_rubric_payload(entry, RUBRIC, {"_8947", "1234"})
+        self.assertEqual(rows["_8947"], {"points": 8, "comments": ""})
         self.assertEqual(rows["1234"], {"points": 6, "comments": ""})
 
     def test_an_unscored_criterion_is_not_sent_as_zero(self):
@@ -145,6 +154,52 @@ class ThePushPlanCarriesTheRubric(unittest.TestCase):
                   assignment=quiz_assignment)
         plan, _ = self.plan()
         self.assertNotIn("rubric", plan["7"])
+
+    def test_the_push_sends_no_justifications_by_default(self):
+        self.save(RUBRIC, {"7": {"user_id": "7", "source": "claude",
+                                 "scores": {"_8947": 8, "1234": 9}, "total": 17,
+                                 "rationales": {"_8947": "Tier 3: thin walls.",
+                                                "1234": "Tier 4."}}})
+        plan, out = self.plan()
+        self.assertFalse(out["justifications"])
+        self.assertEqual({r["comments"] for r in plan["7"]["rubric"].values()}, {""})
+
+        out = self.app.push("1", "2", dry_run=True, justifications=True)
+        rows = out["would_post"][0]["rubric"]
+        self.assertTrue(out["justifications"])
+        self.assertEqual(rows["_8947"]["comments"], "Tier 3: thin walls.")
+
+    def test_quiz_question_comments_follow_the_same_box(self):
+        quiz_rubric = [{"id": "q55", "label": "Essay", "points": 10.0, "ratings": []}]
+        quiz_assignment = {"id": 2, "name": "Quiz", "points_possible": 10,
+                           "quiz_id": 9, "rubric": None}
+        self.save(quiz_rubric, {"7": {"user_id": "7", "source": "claude",
+                                      "scores": {"q55": 7}, "total": 7,
+                                      "quiz_id": 9, "quiz_submission_id": 44,
+                                      "rationales": {"q55": "Missed the second cause."}}},
+                  assignment=quiz_assignment)
+        plan, _ = self.plan()
+        questions = plan["7"]["quiz"]["questions"]
+        self.assertEqual({q["comment"] for q in questions.values()}, {""})
+
+        out = self.app.push("1", "2", dry_run=True, justifications=True)
+        questions = out["would_post"][0]["quiz"]["questions"]
+        self.assertEqual({q["comment"] for q in questions.values()},
+                         {"Missed the second cause."})
+
+    def test_ticking_justifications_after_the_preview_asks_again(self):
+        self.save(RUBRIC, {"7": {"user_id": "7", "source": "claude",
+                                 "scores": {"_8947": 8, "1234": 9}, "total": 17,
+                                 "rationales": {"_8947": "Thin walls."}}})
+        try:
+            self.app.push("1", "2", dry_run=False)
+            self.fail("expected a confirmation")
+        except confirm.ConfirmRequired as asked:
+            token = asked.token
+        with self.assertRaises((confirm.ConfirmRequired, confirm.ConfirmStale)):
+            self.app.push("1", "2", dry_run=False, confirm_token=token,
+                          justifications=True)
+        self.assertEqual(self.client.grades, [])
 
     def test_without_the_saved_assignment_no_rows_are_guessed(self):
         self.save(RUBRIC, {"7": {"user_id": "7", "source": "claude",

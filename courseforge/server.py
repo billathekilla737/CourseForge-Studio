@@ -223,17 +223,21 @@ def canvas_criterion_ids(assignment: dict | None) -> set[str]:
 
 
 def canvas_rubric_payload(entry: dict, rubric: list[dict],
-                          canvas_ids: set[str]) -> dict:
-    """Per-criterion points and comments for one student, Canvas rows only.
+                          canvas_ids: set[str], justifications: bool = False) -> dict:
+    """Per-criterion points for one student, Canvas rows only.
 
     A total-only entry (a grade typed straight into the gradebook, with no
     breakdown) sends no rows. A criterion with no score yet is left out
     rather than sent as a zero.
+
+    The justification written for each row is the instructor's record, and a
+    rubric comment on Canvas is something the student reads. It goes along
+    only when the push dialog's "Include justifications" box was ticked.
     """
     if entry.get("total_only") or not canvas_ids:
         return {}
     scores = entry.get("scores") or {}
-    rationales = entry.get("rationales") or {}
+    rationales = (entry.get("rationales") or {}) if justifications else {}
     out: dict[str, dict] = {}
     for crit in rubric or []:
         cid = str(crit.get("id") or "")
@@ -903,6 +907,56 @@ class App:
         if mode == "selected" and not entry.get("post_comment"):
             return ""
         return (entry.get("comment") or "").strip()
+
+    @staticmethod
+    def _grade_already_on_canvas(item: dict, info: dict) -> bool:
+        """Canvas already shows the student this exact grade.
+
+        Writing it again changes nothing but pings the student, and a comment
+        sent with it lands as another copy of the same message: Canvas adds
+        comments, it never replaces one. So an unchanged, visible grade is
+        left alone. It still goes when Canvas's late policy cut it (the cut
+        has to be cleared), when it is hidden (the push is what shows it), or
+        when the student handed in again after it was given.
+        """
+        held = info.get("canvas_score")
+        if held is None or item.get("score") is None:
+            return False
+        if item.get("clear_late") or not info.get("canvas_posted_at"):
+            return False
+        if info.get("canvas_grade_matches") is False:
+            return False
+        # What the student sees has to match too, not only the grade as
+        # entered: Canvas's late policy can show 68 on an entered 80.
+        shown = info.get("canvas_shown_score")
+        if shown is not None and abs(float(shown) - float(item["score"])) >= 0.005:
+            return False
+        return abs(float(held) - float(item["score"])) < 0.005
+
+    @staticmethod
+    def _canvas_cut(info: dict) -> bool:
+        """Canvas shows the student less than the grade entered: its late
+        policy took a cut. Read from points_deducted, or from the two scores
+        when a row carries no deduction field."""
+        if info.get("canvas_late_status") == "none":
+            return False
+        if float(info.get("canvas_points_deducted") or 0) > 0:
+            return True
+        held, shown = info.get("canvas_score"), info.get("canvas_shown_score")
+        return (held is not None and shown is not None
+                and float(shown) < float(held) - 0.004)
+
+    @staticmethod
+    def _comment_already_sent(text: str, entry: dict, info: dict) -> bool:
+        """This wording already reached the student: either this machine sent
+        it (pushed_comment) or it is the latest comment of yours Canvas holds,
+        which covers pushes made before pushed_comment was kept, and pushes
+        from your other computer."""
+        def norm(s) -> str:
+            return " ".join(str(s or "").split())
+        said = norm(text)
+        return bool(said) and said in (norm(entry.get("pushed_comment")),
+                                       norm(info.get("canvas_comment")))
 
     def edit_student(self, course_id, assignment_id, user_id, body: dict) -> dict:
         """A hand edit from the review pane: sliders and the comment."""
@@ -2374,8 +2428,11 @@ class App:
         try:
             policy = latepolicy.load(self.client, course_id, self._plain_html)
         except Exception as exc:  # noqa: BLE001
-            policy = latepolicy.empty(f"Could not read the syllabus: {type(exc).__name__}")
-        cache[key] = policy
+            # Not cached: a network blip at the first read would otherwise
+            # stand for the rest of the session.
+            return latepolicy.empty(f"Could not read the syllabus: {type(exc).__name__}")
+        if policy.get("canvas_late_on") is not None:
+            cache[key] = policy
         return policy
 
     def schedule_item(self, course_id, assignment_id) -> dict:
@@ -2688,8 +2745,18 @@ class App:
     def push(self, course_id, assignment_id, dry_run: bool = True,
              only: list[str] | None = None, include_comments: bool = False,
              show: bool = False, log=lambda _m: None,
-             confirm_token: str | None = None, comment_mode: str | None = None) -> dict:
+             confirm_token: str | None = None, comment_mode: str | None = None,
+             justifications: bool = False, force: bool = False) -> dict:
+        """Write grades to Canvas.
+
+        `force` writes every grade in scope again, even one Canvas appears to
+        hold already, and clears Canvas's late status on all late work. It is
+        for when Canvas holds a bad grade the normal check cannot see. Review
+        holds still hold, and a comment already sent is still not repeated.
+        """
         draft = self.store.draft(course_id, assignment_id)
+        justifications = bool(justifications)
+        force = bool(force)
         extracted = self.store.extracted(course_id, assignment_id)
         entries = draft.get("students", {})
         targets = [(uid, e) for uid, e in entries.items() if not only or uid in set(only)]
@@ -2701,10 +2768,16 @@ class App:
         canvas_ids = canvas_criterion_ids(self.store.assignment(course_id, assignment_id))
 
         # Studio takes the late penalty; Canvas's automatic one never sticks.
-        # Late work in a course where Canvas's policy is on, and any grade
-        # Canvas already cut, gets its late status cleared before the grade.
-        canvas_late_on = bool((self._late_policy_for(course_id, draft) or {})
-                              .get("canvas_late_on"))
+        # Late work gets its Canvas late status cleared before the grade,
+        # unless Canvas is known to have no late policy (then the Late label
+        # stays and costs nothing), and any grade Canvas already cut is
+        # cleared regardless. A policy that could not be read counts as on:
+        # guessing "off" is how Canvas took a second penalty unseen.
+        # Asked of the course as it is now, not of the copy saved in the draft
+        # when it was graded: that copy can hold a False from a read that
+        # failed back then, and Canvas's setting can have changed since.
+        canvas_late_on = (self.course_late_policy(course_id) or {}).get("canvas_late_on")
+        canvas_late_on = canvas_late_on is not False or force
 
         # Students see the grade when it is written. `show` is kept on the
         # signature so an older page cannot ask for a hidden push.
@@ -2714,6 +2787,7 @@ class App:
             "all" if include_comments else "none")
 
         planned, skipped = [], []
+        unchanged: list[dict] = []   # Canvas already shows this grade; nothing is sent
         for uid, entry in targets:
             name = extracted.get(uid, {}).get("name", uid)
             if not curve.is_scored(entry):
@@ -2737,7 +2811,7 @@ class App:
                 score = curve.final_total(entry, rubric, possible)
                 item = {"user_id": uid, "name": name, "score": score,
                         "comment": self._push_comment(entry, mode)}
-                rows = canvas_rubric_payload(entry, rubric, canvas_ids)
+                rows = canvas_rubric_payload(entry, rubric, canvas_ids, justifications)
                 if rows:
                     item["rubric"] = rows
                     # The rubric rows hold the points as graded; the score
@@ -2759,9 +2833,13 @@ class App:
                         "quiz_id": entry.get("quiz_id") or quiz_meta.get("quiz_id"),
                         "submission_id": submission_id,
                         "attempt": entry.get("quiz_attempt") or quiz_meta.get("attempt") or 1,
+                        # A question's comment is shown to the student on
+                        # the quiz, so the justification only goes with it
+                        # when asked for, the same as on a rubric row.
                         "questions": {
                             qid: {"score": pts,
-                                  "comment": (entry.get("rationales") or {}).get(f"q{qid}") or ""}
+                                  "comment": ((entry.get("rationales") or {}).get(f"q{qid}") or ""
+                                              if justifications else "")}
                             for qid, pts in questions.items()
                         },
                     }
@@ -2770,10 +2848,21 @@ class App:
                 if round(score - earned, 2):
                     item["earned"] = earned
                     item["curved_by"] = round(score - earned, 2)
-                if info.get("canvas_late_status") != "none" and (
-                        float(info.get("canvas_points_deducted") or 0) > 0
-                        or (canvas_late_on and info.get("late"))):
+                if self._canvas_cut(info) or (
+                        info.get("canvas_late_status") != "none"
+                        and (force or (canvas_late_on and info.get("late")))):
+                    # Under force, every row not already "none": the copy
+                    # here can be older than Canvas, and clearing the status
+                    # of on-time work changes nothing.
                     item["clear_late"] = True
+                if not force and self._grade_already_on_canvas(item, info):
+                    unchanged.append({"user_id": uid, "name": name, "score": score})
+                    continue
+                if item["comment"] and self._comment_already_sent(item["comment"], entry, info):
+                    # The grade changed; the comment did not. Sending it again
+                    # would be a second copy of the same message.
+                    item["comment"] = ""
+                    item["comment_already"] = True
                 planned.append(item)
 
         if dry_run:
@@ -2791,6 +2880,7 @@ class App:
                 + (f", {n_comments} with a comment" if n_comments else ", scores only")
                 + (f", {n_rubric} with rubric rows" if n_rubric else "")
                 + f", skip {len(skipped)}"
+                + (f", leave {len(unchanged)} already on Canvas" if unchanged else "")
                 + (f"; {n_curved} include a curve" if n_curved else "")
                 + f"; grades land {landing}")
             if rubric_note:
@@ -2799,9 +2889,12 @@ class App:
             if late_note:
                 log(late_note)
             return {"dry_run": True, "would_post": planned, "skipped": skipped,
+                    "unchanged": unchanged,
+                    "comments_already_n": sum(1 for p in planned if p.get("comment_already")),
                     "late_cleared_n": n_late, "late_note": late_note,
                     "include_comments": mode != "none", "comment_mode": mode,
-                    "comments_n": n_comments,
+                    "comments_n": n_comments, "justifications": justifications,
+                    "force": force,
                     "rubric_n": n_rubric, "rubric_differs_n": n_differs,
                     "rubric_note": rubric_note,
                     "show": bool(show), "landing": landing}
@@ -2821,6 +2914,10 @@ class App:
                     "comments": (sorted([str(i["user_id"]), i.get("comment") or ""]
                                         for i in planned)
                                  if mode != "none" else False),
+                    # Ticking the justifications box after the dialog was
+                    # shown changes what students read, so it asks again.
+                    "justifications": justifications,
+                    "force": force,
                     "clear_late": sorted(str(i["user_id"]) for i in planned
                                          if i.get("clear_late"))},
                    f"Write {len(planned)} grade(s) to Canvas. Students will "
@@ -2855,6 +2952,10 @@ class App:
                 # on this score as of now. See gradesync.py.
                 settled[item["user_id"]] = {"pushed_at": now, "synced_score": item["score"],
                                             "synced_at": now, "conflict": None}
+                if item.get("comment"):
+                    # What the student has now read, so the next push does not
+                    # send the same words again.
+                    settled[item["user_id"]]["pushed_comment"] = item["comment"]
                 if item.get("blank_written"):
                     settled[item["user_id"]]["needs_human"] = False
                     settled[item["user_id"]]["human_ok"] = True
@@ -2870,6 +2971,8 @@ class App:
                         "canvas_posted_at": sub.get("posted_at"),
                         "canvas_state": sub.get("workflow_state"),
                     }
+                    if item.get("comment"):
+                        canvas_side[item["user_id"]]["canvas_comment"] = item["comment"]
                     if sub.get("posted_at"):
                         n_visible += 1
                     else:
@@ -2944,7 +3047,7 @@ class App:
                                     "error": str(f.get("error"))[:200]} for f in failed]})
 
         return {"dry_run": False, "posted": posted, "failed": failed, "skipped": skipped,
-                "landing": landing, "show": bool(show), "shown": shown,
+                "unchanged": unchanged, "landing": landing, "show": bool(show), "shown": shown,
                 "hidden": n_hidden, "visible": n_visible}
 
 
@@ -4023,7 +4126,9 @@ def make_handler(app: App):
                         show = bool(body.get("show", False))
                         job = app.jobs.start("push", lambda log: app.push(
                             cid, aid, dry, only, mode != "none", show, log,
-                            body.get("confirm"), comment_mode=mode))
+                            body.get("confirm"), comment_mode=mode,
+                            justifications=body.get("justifications") is True,
+                            force=body.get("force") is True))
                         return self._json({"job": job})
 
                 return self._json({"error": "unknown endpoint"}, 404)

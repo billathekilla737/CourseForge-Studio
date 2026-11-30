@@ -657,6 +657,7 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
     parsed = parse("\n\n".join(chunks))
 
     canvas = None
+    read_failed = False
     getter = getattr(client, "course_late_policy", None)
     try:
         if callable(getter):
@@ -666,11 +667,18 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
             canvas = (raw or {}).get("late_policy") if isinstance(raw, dict) else None
     except Exception:  # noqa: BLE001
         canvas = None
+        read_failed = True
     # Studio grades lateness and Canvas never does: a push clears Canvas's
     # deduction (see canvas_late_on in server.push). Canvas's own numbers are
     # used only when the syllabus states no rule of its own.
-    parsed["canvas_late_on"] = bool(isinstance(canvas, dict)
-                                    and canvas.get("late_submission_deduction_enabled"))
+    #
+    # None means "could not tell", and it is not the same as off. Reading a
+    # failed request as off let Canvas take its cut on top of Studio's, and
+    # Studio never saw it (IST 2824, Fall 2026): the push clears Canvas's
+    # deduction whenever this is not a definite False.
+    parsed["canvas_late_on"] = (None if read_failed else
+                                bool(isinstance(canvas, dict)
+                                     and canvas.get("late_submission_deduction_enabled")))
     parsed["canvas_applies"] = False
     if parsed["canvas_late_on"] and (parsed.get("kind") or "none") == "none":
         interval = str(canvas.get("late_submission_interval") or "day").lower()

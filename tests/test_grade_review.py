@@ -517,8 +517,20 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
         page was still saying the written answers were a proposal."""
         body = self.src[self.src.index("function writtenOpen("):
                         self.src.index("function writtenOpenCount(")]
-        self.assertIn("gradeIsPosted(s) || (writtenScoresRecorded(s) && !reviewHold(s))", body)
+        self.assertIn("if (gradeIsPosted(s)) return false;", body)
         self.assertIn("This grade is in Canvas and students can see it.", self.src)
+
+    def test_written_scores_only_here_are_still_to_grade(self):
+        """The autograder scored the written answers on this computer, but
+        Canvas still holds only its automatic 50 of 150. The page was stamping
+        the assignment GRADED before anything had been pushed."""
+        body = self.src[self.src.index("function writtenOpen("):
+                        self.src.index("function writtenOpenCount(")]
+        self.assertIn("writtenScoresRecorded(s) && !reviewHold(s) && !automaticOnly(s)", body)
+        auto = self.src[self.src.index("function automaticOnly("):
+                        self.src.index("function writtenOpen(")]
+        self.assertIn("s.quiz_auto_score == null", auto)
+        self.assertIn("Math.abs(+s.canvas_score - +s.quiz_auto_score) < 0.005", auto)
 
     def test_a_score_that_stays_an_f_still_shows_it_moved_up(self):
         """Leaving F, or gaining points and still being an F, is a move up.

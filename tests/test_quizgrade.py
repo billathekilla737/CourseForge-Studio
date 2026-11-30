@@ -239,6 +239,25 @@ class AutomaticPartIsNotAConflict(unittest.TestCase):
         out, entry = self.merge({})
         self.assertIn("7", out["conflicts"])
 
+    def test_written_scores_only_here_keep_it_to_grade(self):
+        """Scored here, not pushed: Canvas is still waiting, so the
+        assignment is not graded and the student is still open."""
+        info = {"user_id": "7", "status": "pending_review", "canvas_score": 50,
+                "canvas_posted_at": "2026-11-20T10:00:00Z",
+                "quiz_needs_written": True, "quiz_auto_score": 50,
+                "quiz_review": [{"id": 31, "manual": True}]}
+        entry = {"source": "ai", "total": 123, "total_only": True,
+                 "scores": {"q31": 73}}
+        self.assertTrue(gradesync.student_still_open(info, entry))
+        self.assertFalse(gradesync.assignment_is_graded(
+            1, {"7": info}, True, students={"7": entry}))
+        # Pushed: Canvas now holds the whole grade, though the quiz can still
+        # say pending review. That is graded.
+        pushed = {**info, "canvas_score": 123}
+        self.assertFalse(gradesync.student_still_open(pushed, entry))
+        self.assertTrue(gradesync.assignment_is_graded(
+            0, {"7": pushed}, True, students={"7": entry}))
+
     def test_without_the_automatic_part_it_cannot_tell(self):
         self.assertFalse(gradesync.automatic_part_only(
             {"quiz_needs_written": True, "canvas_score": 50}))

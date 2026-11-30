@@ -2839,9 +2839,19 @@ function reviewHold(s) {
   if (answersAllBlank(s) && writtenScoresRecorded(s)) return false;
   return true;
 }
+/* Canvas holds exactly what it marked on its own, with the written answers
+   still open there. Scores for those answers on this computer do not change
+   that until they are pushed. Mirrors gradesync.automatic_part_only. */
+function automaticOnly(s) {
+  if (!s || !s.quiz_needs_written || s.quiz_auto_score == null || s.canvas_score == null) return false;
+  return Math.abs(+s.canvas_score - +s.quiz_auto_score) < 0.005;
+}
 function writtenOpen(s) {
   if (!s || s.status === 'unsubmitted') return false;
-  if (gradeIsPosted(s) || (writtenScoresRecorded(s) && !reviewHold(s))) return false;
+  if (gradeIsPosted(s)) return false;
+  // Scored here and in Canvas (posted or still hidden) is done. Scored here
+  // only is a proposal: Canvas is still waiting on the written answers.
+  if (writtenScoresRecorded(s) && !reviewHold(s) && !automaticOnly(s)) return false;
   if (s.quiz_needs_written) return true;
   if (s.status === 'pending_review' || s.canvas_state === 'pending_review') return true;
   return !!(s.quiz && s.quiz.workflow === 'pending_review');

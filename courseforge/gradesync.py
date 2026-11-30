@@ -348,13 +348,15 @@ def student_still_open(info: dict, entry: dict | None = None,
     waiting on the post. A quiz with its written answers unmarked, or a
     submission with no score at all, is. So is a resubmission (see
     is_resubmission): Canvas counts the new attempt as waiting until it is
-    graded.
+    graded. Written answers scored on this computer but not pushed are open
+    too: Canvas still holds only the automatic part.
     """
     if is_resubmission(info):
         return True
     recorded = (quizgrade.written_scores_recorded(entry, info)
                 and info.get("canvas_score") is not None
-                and not quizgrade.hold_for_review(entry, info))
+                and not quizgrade.hold_for_review(entry, info)
+                and not automatic_part_only(info))
     if whole_grade_posted(info, entry, rubric, possible) or recorded:
         return False
     return _quiz_still_open(info) or info.get("canvas_score") is None

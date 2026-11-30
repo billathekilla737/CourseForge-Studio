@@ -474,7 +474,21 @@ class LateTurnIn(Base):
     def test_ungraded_lists_only_work_that_was_turned_in(self):
         js = (Path(__file__).resolve().parents[1] / "courseforge" / "web" / "js"
               / "grade.js").read_text(encoding="utf-8")
-        self.assertIn("return s.status !== 'unsubmitted' && (!liveAtScan(s) || isResubmission(s));", js)
+        body = js[js.index("if (S.filter === 'ungraded')"):js.index("if (S.filter === 'resubmitted')")]
+        self.assertIn("if (s.status === 'unsubmitted') return false;", body)
+        self.assertIn("if (isResubmission(s)) return true;", body)
+        self.assertIn("return !liveAtScan(s) && !pushedAndPosted(s, e);", body)
+
+    def test_a_push_canvas_shows_leaves_ungraded_but_a_later_slider_does_not(self):
+        js = (Path(__file__).resolve().parents[1] / "courseforge" / "web" / "js"
+              / "grade.js").read_text(encoding="utf-8")
+        body = js[js.index("function pushedAndPosted"):js.index("const LATE_TURN_IN")]
+        # Pushed, and posted so students can see it.
+        self.assertIn("!e.pushed_at || e.synced_score == null", body)
+        self.assertIn("s.canvas_score == null || !s.canvas_posted_at", body)
+        # Canvas still holds what was pushed, and so does this machine.
+        self.assertIn("Math.abs(held - pushed) < 0.01", body)
+        self.assertIn("Math.abs(+s.canvas_score - pushed) < 0.01", body)
 
     def test_the_page_relabels_the_old_skip(self):
         js = (Path(__file__).resolve().parents[1] / "courseforge" / "web" / "js"

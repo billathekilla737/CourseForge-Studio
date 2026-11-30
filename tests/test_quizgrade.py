@@ -198,5 +198,53 @@ class PartialQuizIsNotAdopted(unittest.TestCase):
         self.assertIsNone(store.draft("1", "2")["students"].get("7"))
 
 
+class AutomaticPartIsNotAConflict(unittest.TestCase):
+    """Canvas holds 50 of 150 because the written answers are still open there;
+    the autograder gave 123 here and it has not been pushed. That is unpushed
+    work, not two people disagreeing."""
+
+    def merge(self, info, local=None):
+        store = Store(Path(tempfile.mkdtemp()))
+        entry = {"user_id": "7", "source": "ai", "total": 123, "total_only": True,
+                 "scores": {}}
+        entry.update(local or {})
+        store.save_draft("1", "2", {"students": {"7": entry}, "rubric": [],
+                                    "points_possible": 150})
+        out = gradesync.merge_canvas_grades(store, "1", "2", {"7": {
+            "canvas_score": 50, "status": "pending_review", "canvas_rubric": {},
+            "canvas_posted_at": "2026-11-20T10:00:00Z", **info}})
+        return out, store.draft("1", "2")["students"]["7"]
+
+    def test_the_automatic_score_is_kept_quiet(self):
+        out, entry = self.merge({"quiz_needs_written": True, "quiz_auto_score": 50})
+        self.assertEqual(out["conflicts"], [])
+        self.assertIn("7", out["kept"])
+        self.assertNotIn("conflict", entry)
+        self.assertEqual(entry["total"], 123)
+
+    def test_an_old_false_conflict_clears_on_the_next_pull(self):
+        out, entry = self.merge({"quiz_needs_written": True, "quiz_auto_score": 50},
+                                {"conflict": {"canvas_score": 50, "local_score": 123}})
+        self.assertNotIn("conflict", entry)
+        self.assertEqual(out["conflicts"], [])
+
+    def test_a_total_someone_entered_is_still_compared(self):
+        # Another machine pushed 110; Canvas leaves the pending flag behind.
+        out, entry = self.merge({"quiz_needs_written": True, "quiz_auto_score": 50,
+                                 "canvas_score": 110})
+        self.assertIn("7", out["conflicts"])
+        self.assertEqual(entry["conflict"]["canvas_score"], 110)
+
+    def test_a_finished_quiz_is_compared_as_before(self):
+        out, entry = self.merge({})
+        self.assertIn("7", out["conflicts"])
+
+    def test_without_the_automatic_part_it_cannot_tell(self):
+        self.assertFalse(gradesync.automatic_part_only(
+            {"quiz_needs_written": True, "canvas_score": 50}))
+        self.assertTrue(gradesync.automatic_part_only(
+            {"quiz_needs_written": True, "canvas_score": 50, "quiz_auto_score": 50.0}))
+
+
 if __name__ == "__main__":
     unittest.main()

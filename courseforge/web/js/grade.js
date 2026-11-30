@@ -4796,6 +4796,16 @@ function liveAtScan(s) {
   if (typeof s.scan_live === 'boolean') return s.scan_live;
   return s.canvas_score != null && !!s.canvas_posted_at;
 }
+/* Pushed from here since the scan, and finished: students can see it, Canvas
+   still holds what was pushed, and so does this machine. A slider moved after
+   the push puts the student back on the Ungraded list until the next push. */
+function pushedAndPosted(s, e) {
+  if (!s || !e || !e.pushed_at || e.synced_score == null) return false;
+  if (s.canvas_score == null || !s.canvas_posted_at) return false;
+  const pushed = +e.synced_score, held = finalOf(e);
+  return held != null && Math.abs(held - pushed) < 0.01
+    && Math.abs(+s.canvas_score - pushed) < 0.01;
+}
 const LATE_TURN_IN = 'turned in after grading';
 /* Graded once, then handed in again: the score Canvas holds is for an earlier
    attempt (often a placeholder zero). Mirrors gradesync.is_resubmission. */
@@ -4997,13 +5007,16 @@ function students() {
     const e = entryOf(s.user_id);
     if (S.filter === 'review') return reviewHold(s) || overlapHeld(s.user_id).length > 0;
     if (S.filter === 'human') return !!(e && (e.source === 'human' || e.source === 'canvas'));
-    // Not live on Canvas when the assignment was scanned. A slider score or a
-    // push since then does not take anyone off this list; a re-sync does.
-    // A resubmission is ungraded again, whatever was live at the scan. Only
-    // work that was turned in: a student with nothing in has no score either,
-    // but there is nothing to grade, and Missing is where they are listed.
+    // Not live on Canvas when the assignment was scanned. A slider score does
+    // not take anyone off this list, so it stays steady while you grade; a
+    // push that Canvas now shows does, and so does a re-sync. A resubmission
+    // is ungraded again, whatever was live at the scan. Only work that was
+    // turned in: a student with nothing in has no score either, but there is
+    // nothing to grade, and Missing is where they are listed.
     if (S.filter === 'ungraded') {
-      return s.status !== 'unsubmitted' && (!liveAtScan(s) || isResubmission(s));
+      if (s.status === 'unsubmitted') return false;
+      if (isResubmission(s)) return true;
+      return !liveAtScan(s) && !pushedAndPosted(s, e);
     }
     if (S.filter === 'resubmitted') return isResubmission(s);
     // The working set most of the time: whoever handed something in. Everyone

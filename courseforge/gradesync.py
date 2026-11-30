@@ -179,6 +179,16 @@ def merge_canvas_grades(store: Store, course_id, assignment_id,
                 out["in_sync"].append(uid)
                 continue
 
+            if automatic_part_only(info):
+                # Canvas marked the multiple choice and is waiting on the
+                # written answers. Nobody gave that score, so it cannot
+                # disagree with the grade here: the grade here is unpushed
+                # work, and the next push finishes the quiz on Canvas.
+                local.pop("conflict", None)
+                out.setdefault("quiz_open", []).append(uid)
+                out["kept"].append(uid)
+                continue
+
             base = local.get("synced_score")
             local_moved = base is None or not _same(lfinal, base)
             canvas_moved = base is None or not _same(cscore, base)
@@ -252,6 +262,20 @@ def posting_state(extracted: dict) -> dict:
             continue
         (live if info.get("canvas_posted_at") else hidden).append(str(uid))
     return {"hidden": hidden, "live": live}
+
+
+def automatic_part_only(info: dict) -> bool:
+    """True when the score Canvas holds is only a quiz's automatic part.
+
+    The written answers are still open there and the score is exactly what
+    Canvas marked on its own. A total that differs from the automatic part was
+    entered by someone (another machine's push leaves the pending flag behind),
+    so it is a grade and is compared like one. A scan from before the automatic
+    part was recorded cannot tell the two apart and is compared too.
+    """
+    if not info.get("quiz_needs_written"):
+        return False
+    return _same(info.get("canvas_score"), info.get("quiz_auto_score"))
 
 
 def _quiz_still_open(info: dict) -> bool:

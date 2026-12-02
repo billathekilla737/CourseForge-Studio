@@ -224,13 +224,18 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         return list(self.paged(f"/courses/{course_id}/assignments",
                                include=["assignment_visibility"], order_by="due_at"))
 
-    def assignments_with_overrides(self, course_id: int | str) -> list[dict]:
+    def assignments_with_overrides(self, course_id: int | str,
+                                   order_by: str | None = None) -> list[dict]:
         """Assignments plus their due-date overrides, in one read.
 
         One call per course, instead of one more call for every assignment.
+        A token that cannot manage assignments gets rows with no "overrides"
+        key at all; the caller must not read that as an empty list.
         """
-        return list(self.paged(f"/courses/{course_id}/assignments",
-                               include=["overrides"]))
+        params = {"include": ["overrides"]}
+        if order_by:
+            params["order_by"] = order_by
+        return list(self.paged(f"/courses/{course_id}/assignments", **params))
 
     def assignment(self, course_id: int | str, assignment_id: int | str) -> dict:
         return self.get(f"/courses/{course_id}/assignments/{assignment_id}")

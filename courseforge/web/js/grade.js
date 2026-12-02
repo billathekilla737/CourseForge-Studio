@@ -2795,14 +2795,32 @@ function editingNow() {
 function syncPrint(ws) {
   const ex = (ws && ws.extracted) || {}, st = ((ws && ws.draft) || {}).students || {};
   return JSON.stringify([
-    Object.keys(ex).sort().map(u => [ex[u].canvas_score, ex[u].canvas_posted_at,
+    Object.keys(ex).sort().map(u => [ex[u].canvas_score, ex[u].canvas_posted_at, ex[u].canvas_points_deducted,
       (st[u] || {}).source, (st[u] || {}).total, (st[u] || {}).final_total, !!(st[u] || {}).conflict])]);
 }
 /* The grade Canvas is showing is the one held here, not only the automatic
    part. A quiz can stay "pending review" after that, because the essays were
    never marked inside the quiz tool. The posted total is still the grade. */
+/* Points Canvas's own late policy took off the entered grade, or 0. Studio
+   takes the late penalty itself, so any cut here is a second one. */
+function canvasCut(s) {
+  if (!s || s.canvas_score == null) return 0;
+  if (s.canvas_late_status === 'none') return 0;
+  let cut = +(s.canvas_points_deducted || 0);
+  // A row with no deduction field still shows the cut in its two scores.
+  if (!(cut > 0.004) && s.canvas_shown_score != null)
+    cut = +s.canvas_score - +s.canvas_shown_score;
+  return cut > 0.004 ? cut : 0;
+}
+/* What the student actually sees in Canvas: the entered grade less any cut. */
+function canvasShown(s) {
+  if (!s || s.canvas_score == null) return null;
+  return s.canvas_shown_score != null ? +s.canvas_shown_score
+    : +s.canvas_score - canvasCut(s);
+}
 function gradeIsPosted(s) {
   if (!s || s.canvas_score == null || !s.canvas_posted_at || !S.ws) return false;
+  if (canvasCut(s)) return false;     // the student sees less than this grade
   const mine = finalOf(entryOf(s.user_id));
   if (mine == null) return false;
   return Math.abs(+mine - +s.canvas_score) < 0.05;
@@ -4651,6 +4669,16 @@ function openPush(only) {
       </select>
       <p class="hint" style="margin:-6px 0 12px">Claude's comments stay off unless you tick
         them on a student. "Every student's comment" is the old all-or-nothing dump.</p>
+      <label class="pushWhy"><input type="checkbox" id="pushWhy">
+        Include justifications on each rubric row and quiz question</label>
+      <p class="hint" style="margin:2px 0 12px">The purple notes are your record. Students can
+        read anything written into a rubric row or a question, so they stay here unless you tick this.</p>
+      <label class="pushForce"><input type="checkbox" id="pushForce">
+        Force push: overwrite what Canvas holds</label>
+      <p class="hint" style="margin:2px 0 12px">Writes every grade below again, even ones Canvas
+        seems to have already, and clears Canvas's late status first so its late policy can't cut
+        them. For fixing bad grades already on Canvas. Each student written may get a Canvas
+        notification. Comments already sent are still never repeated.</p>
       <div class="log" id="pushLog">Working out what would be written…</div>
       <div class="foot">
         <button class="btn" id="pushCancel">Cancel</button>
@@ -4660,6 +4688,13 @@ function openPush(only) {
   // Turning comments on or off changes what would be written, so the plan is
   // worked out again rather than left on screen describing the other setting.
   $('#pushComments').onchange = () => { $('#pushGo').disabled = true; plan(); };
+  $('#pushWhy').onchange = () => { $('#pushGo').disabled = true; plan(); };
+  // Off every time the dialog opens: the justifications are the instructor's
+  // record, and sending them has to be chosen for this push, not remembered.
+  const withWhy = () => !!($('#pushWhy') || {}).checked;
+  // Off every time too: overwriting what Canvas holds is a repair, not a habit.
+  const forced = () => !!($('#pushForce') || {}).checked;
+  $('#pushForce').onchange = () => { $('#pushGo').disabled = true; plan(); };
 
   /* The plan, every time this opens. It is the dry run under another name --
      the same read-only call, which is why it can just happen: what the roster
@@ -4673,7 +4708,8 @@ function openPush(only) {
     log.textContent = 'Working out what would be written…';
     try {
       const { job } = await api(`/a/${courseId}/${assignmentId}/push`,
-        { body: { dry_run: true, comments: $('#pushComments').value, only: scope } });
+        { body: { dry_run: true, comments: $('#pushComments').value,
+                  justifications: withWhy(), force: forced(), only: scope } });
       const poll = async () => {
         const info = await api('/jobs/' + job);
         const box = $('#pushLog');
@@ -4682,6 +4718,7 @@ function openPush(only) {
         if (info.state === 'error') { box.textContent = 'Failed: ' + info.error; return; }
         const r = info.result || {};
         const write = r.would_post || [], held = r.skipped || [];
+        const same = r.unchanged || [];
         // Held back first: the roster already shows every score, so the part
         // worth reading here is who is about to be left out -- a score you can
         // see is not proof it will be written. A curved score shows its
@@ -4692,19 +4729,32 @@ function openPush(only) {
             : r.comment_mode === 'selected'
               ? `SCORES + ${r.comments_n || 0} SELECTED COMMENT${(r.comments_n || 0) === 1 ? '' : 'S'}`
               : 'SCORES ONLY (no comments)'),
-          `WILL WRITE ${write.length} · HELD BACK ${held.length}`,
+          r.justifications ? 'JUSTIFICATIONS INCLUDED - students will see them on the rubric'
+            : 'Justifications stay here (not sent)',
+          r.force ? 'FORCE PUSH - every grade below is written again, over what Canvas holds' : '',
+          `WILL WRITE ${write.length} · HELD BACK ${held.length}`
+            + (same.length ? ` · ALREADY ON CANVAS ${same.length}` : ''),
+          // Canvas adds a comment every time one is sent, and each write pings
+          // the student, so a grade Canvas already shows is left alone.
+          same.length ? `\nALREADY ON CANVAS - same grade, nothing sent, no notification (${same.length}):\n`
+            + same.map(s => `  ${studentLabel(s)}: ${s.score}`).join('\n') : '',
+          !write.length && same.length && !held.length
+            ? '\nEvery grade here is already on Canvas. Change a grade to push it again.' : '',
           held.length ? '\nHELD BACK - nothing is written for these:\n'
             + held.map(s => `  ${studentLabel(s)}: ${s.why}`).join('\n') : '',
           write.length ? '\nWILL WRITE:\n'
             + write.map(s => `  ${studentLabel(s)}: ${s.score}`
               + (s.curved_by ? `   (${s.earned} earned ${s.curved_by > 0 ? '+' : ''}${
                   s.curved_by}${s.curved_by > 0 ? ' curve' : ' late'})` : '')
+              + (s.clear_late ? "   (clears Canvas's late cut first)" : '')
               + (s.rubric ? (s.rubric_differs
                   ? `   + rubric rows (${s.rubric_total} as graded)` : '   + rubric rows') : '')
-              + (s.comment ? '   + comment' : '')).join('\n') : '',
+              + (s.comment ? '   + comment'
+                : s.comment_already ? '   (comment already sent, not repeated)' : '')).join('\n') : '',
           // The rubric rows keep the points as graded; the score above is
           // written after them, so it is the grade Canvas keeps.
           r.rubric_note ? '\nNOTE: ' + r.rubric_note : '',
+          r.late_note ? '\nNOTE: ' + r.late_note : '',
         ].filter(Boolean).join('\n');
         $('#pushGo').disabled = !write.length;
       };
@@ -4720,6 +4770,8 @@ function openPush(only) {
 
   $('#pushGo').onclick = () => {
     const commentMode = ($('#pushComments') || {}).value || 'none';
+    const justifications = withWhy();
+    const force = forced();
 
     // The write runs as a job, and the server refuses the first attempt from
     // inside that job -- so the refusal arrives on the finished job, not on the
@@ -4730,7 +4782,7 @@ function openPush(only) {
     runJobConfirmed(
       scope ? `Pushing ${scope.length} grade(s) to Canvas` : 'Pushing grades to Canvas',
       token => api(`/a/${courseId}/${assignmentId}/push`,
-        { body: { dry_run: false, comments: commentMode, only: scope,
+        { body: { dry_run: false, comments: commentMode, justifications, force, only: scope,
                   show: true, confirm: token } }),
       async r => {
         const n = (r.posted || []).length, bad = (r.failed || []).length;
@@ -4752,6 +4804,9 @@ function openPush(only) {
         note: (commentMode === 'all' ? 'Every student comment will be written as well.'
               : commentMode === 'selected' ? 'Only comments you ticked on the student panel will be written.'
                             : 'Scores only, no comments.')
+              + (justifications ? ' Your justifications go on each rubric row, where students can read them.'
+                                : ' Your justifications stay here.')
+              + (force ? ' FORCE PUSH: every grade is written over what Canvas holds.' : '')
               + ' Students can see these grades as soon as they are posted.',
         // Cancelling restores the dialog underneath from markup alone, which
         // leaves it with no handlers at all, so put a live one back.
@@ -4812,6 +4867,7 @@ function liveAtScan(s) {
 function pushedAndPosted(s, e) {
   if (!s || !e || !e.pushed_at || e.synced_score == null) return false;
   if (s.canvas_score == null || !s.canvas_posted_at) return false;
+  if (canvasCut(s)) return false;     // Canvas cut it after the push: not done
   const pushed = +e.synced_score, held = finalOf(e);
   return held != null && Math.abs(held - pushed) < 0.01
     && Math.abs(+s.canvas_score - pushed) < 0.01;
@@ -5347,6 +5403,8 @@ function renderRoster() {
     // Is this grade in Canvas, and can the student see it? Quiet glyph: the
     // detail pane has the words.
     const postMark = (s.canvas_score == null || !s.canvas_posted_at) ? ''
+      : canvasCut(s)
+        ? `<span class="tag danger" title="Canvas's late policy took ${num(canvasCut(s))} more off: students see ${num(canvasShown(s))}. Push again to clear it.">Canvas −${num(canvasCut(s))}</span>`
       : writtenOpen(s)
         ? '<span class="postMark live" title="Automatic score only. Written answers are still to grade.">●</span>'
         : '<span class="postMark live" title="students can see this score">●</span>';
@@ -6016,6 +6074,13 @@ function canvasTag(s, e) {
   const mine = finalOf(e);
   const differs = mine != null && Math.abs(mine - s.canvas_score) >= 0.005;
   const when = fmtDate(s.canvas_graded_at);
+  // Canvas's own late policy cut the grade after it landed. Studio takes the
+  // late penalty itself, so this is a second penalty, and the score above is
+  // not what the student sees. Shown loudly: it used to be invisible here.
+  const cut = canvasCut(s);
+  if (cut) {
+    return `<span class="tag danger" title="Canvas's late policy took ${num(cut)} off after the grade was written. Studio already applied its own late penalty, so the student lost points twice. Push this student again: the push clears Canvas's cut first.">Canvas shows ${num(canvasShown(s))} · its late policy took −${num(cut)} on top of yours · push again to fix</span>`;
+  }
   const seen = s.canvas_posted_at ? ' · students can see it' : '';
   return `<span class="tag ${s.canvas_posted_at ? 'ok' : ''}" title="${when ? 'graded in Canvas ' + esc(when) : 'in the Canvas gradebook'}">Canvas: ${num(s.canvas_score)}${seen}${differs ? ' · differs from yours' : ''}</span>`;
 }

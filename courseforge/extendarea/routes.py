@@ -147,7 +147,10 @@ def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
         except CanvasError:
             tz_name = ""
         try:
-            assignments = app.client.assignments(cid)
+            # One read for the course, overrides included. Due-date order is
+            # what the old per-assignment read asked for, and ties in the plan
+            # keep it, so the confirmation fingerprint stays the same.
+            assignments = app.client.assignments_with_overrides(cid, order_by="due_at")
         except CanvasError as exc:
             failed.append({"course_id": cid, "course_label": label,
                            "error": str(exc)[:160]})
@@ -156,10 +159,14 @@ def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
         kept = 0
         for a in assignments:
             aid = str(a.get("id"))
-            try:
-                overrides = app.client.assignment_overrides(cid, aid)
-            except CanvasError:
-                overrides = []
+            overrides = a.pop("overrides", None)
+            if overrides is None:
+                # No key means the token can't see overrides in the list, not
+                # that there are none: ask for this assignment's on its own.
+                try:
+                    overrides = app.client.assignment_overrides(cid, aid)
+                except CanvasError:
+                    overrides = []
             if not extend.touches_window(a, overrides, here, sections,
                                          args["start"], args["end"], tz_name):
                 continue

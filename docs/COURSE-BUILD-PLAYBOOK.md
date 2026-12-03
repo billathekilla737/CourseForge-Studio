@@ -6,7 +6,7 @@ Written 2026-12-03. Instructor: Zachary Garris, Simulation and Game Design Techn
 
 ## 1. How to use this
 
-Give Claude this file and say which course to build or change. Claude should read it fully, then check the live Canvas shell before trusting anything in section 12, because course state changes.
+Give Claude this file and say which course to build or change. Claude should read it fully, then check the live Canvas shell before trusting the course snapshot in section 13, because course state changes. Every date must be looked up fresh (section 3).
 
 ## 2. Where things are
 
@@ -15,25 +15,28 @@ Give Claude this file and say which course to build or change. Claude should rea
 - CourseForge Studio repo: `billathekilla737/CourseForge-Studio-app`. Useful parts: `courseforge/content/check_style.py`, `check_quiz.py`, `courseforge/knowledge/academic-calendar.md`, `canvas-api-gotchas.md`.
 - Humanizer rules: `https://github.com/blader/humanizer` (`SKILL.md`), reachable through `raw.githubusercontent.com`.
 
-Spring 2027 courses:
-
-| Course | Canvas id | CRN | Format | Term | Meets |
-|---|---|---|---|---|---|
-| IMT 1213 Game Theory and Mechanics | 751974 | 24087 | Online | Jan 19 to Apr 29 (15-week online) | none |
-| IMT 2743 Immersive Design Principles | 752575 | 24012 | Hybrid | Jan 13 to May 7 (full term) | Tue 11:00 to 12:20, O109 |
-| IMT 1113 Intro to Animation and Sim Design | 752651 | 24016 | Hybrid | Jan 13 to May 7 | Mon 10:00 to 11:53, O109 |
-| IMT 1523 Intermediate 3D Modeling | 751468 | 24010 | Choice | Feb 1 to May 7 (13-week) | Tue 9:30 to 10:50, O109 |
-| IMT 2783 Audio for Simulation and Games | 752655 | 24011 | Choice | Feb 1 to May 7 (13-week) | Wed 10:00 to 11:53, O109 |
-| IST 2594 Advanced C# (online) | 751079 | 22302 | Online | Jan 19 to Apr 29 | not built |
-| CSC 1123 Computer Applications I (online) | 752858 | unknown | Online | unknown | not built |
-
-Courses scheduled Tuesday and Thursday meet on Tuesday only. Thursday at the same time is student work time with no class and no attendance.
-
-Spring 2027 breaks: Jan 18 (MLK), Feb 8 and 9 (Mardi Gras), Mar 15 to 19 (spring break), Mar 26. Full-term finals end May 7. Online 15-week grades are due Apr 30.
-
 Lab (room O109): every station has a high-end gaming laptop, two monitors and headphones. No licensed DAWs. Recording uses the laptop's built-in microphone. Meta Quest headsets and Unity are used for XR.
 
-## 3. What the instructor wants
+## 3. Dates: always look them up
+
+Never take a date from this file, from an earlier build, or from memory. Term starts, breaks, finals weeks and grade deadlines move every year. Pull them fresh for the term being built, and say in the report where each one came from.
+
+| What | Where to get it |
+|---|---|
+| Term start, breaks, finals week | The MGCCC academic calendar: `https://mgccc.edu/about/academic-calendar/` |
+| Online term begin and "classes end and grades due" dates | The MGCCC eLearning calendar: `https://mgccc.edu/elearning/elearning-calendar/` |
+| The same dates in a form scripts can read | `courseforge/knowledge/academic-calendar.md` in the Studio repo (its JSON block), used by `courseforge/courseops/calendar.py` and `due_dates.py`. It is a snapshot: confirm it against the two pages above and update it before relying on it. |
+| CRN, credit hours, format, term, meeting days, times and room | The instructor's registration schedule row for that course. Ask for it before writing a calendar or a session plan. |
+| Which term a shell belongs to | The Canvas course `start_at`. Do not use `end_at`: it is a padded access date and can sit two weeks past the real deadline. |
+| Withdrawal deadline | The academic calendar. Don't print the date in a syllabus; point to the calendar. |
+
+Other things that change and must be looked up, not copied from here: the state framework's current year and wording, which proctoring product each section uses, software version numbers, and Canvas course ids.
+
+If a source can't be reached from the session (the `mgccc.edu` pages are not on the cloud environment's allowed list as of this writing), ask for the host to be allowed or ask the instructor for the dates. Don't fill the gap with last year's.
+
+Once the dates are in hand, lay every meeting day against the breaks before writing anything. A holiday can remove a week's only class meeting.
+
+## 4. What the instructor wants
 
 These came from direct instruction or correction. Follow them without being asked again.
 
@@ -51,7 +54,7 @@ These came from direct instruction or correction. Follow them without being aske
 - **Unpublished always.** Never publish. Never use "publish all": instructor-only modules must stay hidden.
 - **Ask before editing wording the instructor cares about** (syllabus policy text). Show a preview first.
 
-## 4. Accountability rules (in every syllabus)
+## 5. Accountability rules (in every syllabus)
 
 - Weekly work is due at 11:59 PM Central, normally Monday. Two-day late window at 10 points per day, then it locks. Tests and the final have no late window.
 - A miss is a graded item that locks with nothing turned in. Two misses is a written warning. The third is a drop ("will be dropped", not "may").
@@ -61,7 +64,7 @@ These came from direct instruction or correction. Follow them without being aske
 - Zero-tolerance AI and cheating section, copied from the existing syllabi.
 - Professional Conduct section (added Dec 2026). It sits between Attendance and Participation and Tests and the Final Exam. It says a student "may be dropped" for unprofessional behavior, lists examples (disrespectful or harassing language; knowingly false statements or misrepresenting what another person said; disrupting class; refusing directions or lab safety rules; misusing equipment; on team projects, not communicating or doing agreed work), says disagreeing with someone is not unprofessional, points to the college complaint policy (instructor first, then the next step), and says a written warning usually comes first. Online courses drop the lab and team bullets. The reasoning: a drop must rest on dishonesty or abuse, never on the fact of a complaint, or it reads as retaliation.
 
-## 5. Course structure
+## 6. Course structure
 
 1. **Start Here** module: Welcome, Course Syllabus, How This Course Works, Course Calendar, Syllabus Quiz. The quiz has 15 questions at 1 point, unlimited attempts, and a module requirement of minimum score 15. Every other student module has Start Here as its prerequisite.
 2. **Lesson weeks**: one lesson page and one graded item (a quiz, or a project in project weeks).
@@ -72,7 +75,7 @@ These came from direct instruction or correction. Follow them without being aske
 
 Assignment groups with weights turned on. Used so far: Game Theory 5/30/5/40/20 (syllabus quiz, quizzes, prototype, tests, final); project-heavy courses 5/20 or 25/20 or 25/30/20.
 
-## 6. Lessons
+## 7. Lessons
 
 - 900 to 1,300 words, same HTML markup as existing pages (appendix).
 - A blue "This week:" callout stating what the student will be able to do.
@@ -81,7 +84,7 @@ Assignment groups with weights turned on. Used so far: Game Theory 5/30/5/40/20 
 - "Check yourself" questions with answers below, ungraded.
 - Campus lessons end the Try it with a line to do it before class and keep the files.
 
-## 7. Quizzes and tests
+## 8. Quizzes and tests
 
 - Weekly quiz: 10 multiple-choice at 10 points, two attempts, keep highest, no time limit, open notes. Four of the ten are about the Try it and can only be answered by doing it.
 - Unit test: 25 questions at 4 points, 45 minutes, one attempt, closed notes, opens at the start of its week, locks at its due time, correct answers hidden until it closes.
@@ -91,24 +94,24 @@ Assignment groups with weights turned on. Used so far: Game Theory 5/30/5/40/20 
 - **Spread stored correct-answer positions evenly across A to D**, no letter three times in a row, and set `shuffle_answers` true on every quiz.
 - Exactly one correct answer. Four distinct options.
 
-## 8. Hands-on work
+## 9. Hands-on work
 
 - Complete/incomplete (`pass_fail`, 100 points) with a numbered checklist of what must be visible.
 - Require the student's name in the artifact (on screen, on a card, spoken) so it can't be copied.
 - State outcomes that say "produce" or "create" are carried by these submissions.
 - Methods for auto-grading hands-on work: have the student do the work, then answer quiz questions whose answers exist only in their finished file; give starter files with a deterministic result; use the proctored test as a timed practical.
 
-## 9. Session plans (campus courses)
+## 10. Session plans (campus courses)
 
 One unpublished page per week, titled "Week N Session Plan: topic". Sections in order: At a glance (state outcome, session date and time, what's due); Students arrive having done; You need; the session as a Minutes | What happens | What you do table (three entry questions with answers, Try it debrief with the expected result, hands-on task, share-out and exit question); a Thursday work block card for Tuesday/Thursday courses, or project studio inside the session for longer ones; What to watch for; If time runs short; After class.
 
-- Plan to the real session length: 80 minutes for the Tuesday courses, about 110 for Monday and Wednesday.
+- Plan to the real session length from the schedule row, leaving a few minutes spare. In Spring 2027 that was 80 minutes for the Tuesday courses and about 110 for Monday and Wednesday.
 - The session for Week N is the meeting that falls inside Week N's calendar dates. Students read lesson N before it.
 - Weeks with no meeting (term start, holidays) get a short plan: why, what students do alone, what to post, where the essential activity is picked up.
 - The first meeting of a 13-week course falls on day two or three, so it's a cold start: do the Try it in class.
 - **Due dates were left after class on purpose.** Moving quizzes to before class would stack them on test deadlines. The entry questions are the readiness check.
 
-## 10. State outcomes: what was found
+## 11. State outcomes: what was found
 
 - IMT 1213: the state outcomes require a 2D engine prototype, sprite sheet animation, a team game and a compiled build. The course covers them lightly: a tools section, genres and interface sections, and a GDevelop prototype. The team game is the one sub-item left to the local 25%.
 - IMT 2743: the state title is "Integrated Extended Reality (XR) Experience". It's a team project course (proposal, planning documents, working XR build).
@@ -117,20 +120,34 @@ One unpublished page per week, titled "Week N Session Plan: topic". Sections in 
 - IMT 1523: materials, textures, UV mapping, node shaders, rendering with default lights and HDRI. The Fall intro course (IST 2824, Canvas 734975) already taught much of this and has its own problems (14 projects, 5-question recall quizzes, missing NURBS and deformers, inconsistent tests).
 - Animation and Game Theory overlap on game history and player motivation.
 
-## 11. Canvas technical notes
+## 12. Canvas technical notes
 
 - Page and description HTML: inline styles only, from the brand palette. Canvas adds a `<link>` and `<script>` wrapper on read; strip them before comparing or re-sending. Studio's style checker rejects `<em>`.
 - Unpublished Classic Quizzes return stale values on GET (question count, points, attempts). Trust the PUT response, or read `/quizzes/:id/questions`. Question `position` reads back empty while unpublished.
 - Create a quiz, then POST each question. Multiple choice needs `answers` with `answer_text` and `answer_weight` (100 or 0). Essay questions use `question_type: essay_question` with no answers; Canvas leaves the score incomplete until graded in SpeedGrader.
 - Gate: PUT the Syllabus Quiz module item with `completion_requirement {type: min_score, min_score: 15}`; PUT each other module with `prerequisite_module_ids`.
-- Dates: build them in `America/Chicago` and send ISO strings. Daylight time starts mid-March. Lock date for weekly work is due plus two days.
+- Dates: build them in `America/Chicago` with a time zone library and send ISO strings, so daylight time is handled for you. Lock date for weekly work is due plus two days.
 - Tests: `show_correct_answers_at` set to the lock time.
 - A course can hold its syllabus in two places: a page and the Syllabus tab (`syllabus_body`). Game Theory has both; keep them in sync.
 - Course thumbnail: copy the file into the new course (`POST /folders/:id/copy_file`), then set `course[image_id]`.
 - No Canvas late policy is set on any course. Turning one on would also dock a late Syllabus Quiz, which would block the 15/15 gate; remove that quiz's due date first.
 - After every write, read back and compare text. Capture all due and lock dates before a change and confirm they're identical after.
 
-## 12. State of each course on 2026-12-03
+## 13. State of each course on 2026-12-03
+
+This section is a record of one term. Don't reuse its ids, dates or times for another term.
+
+| Course | Canvas id | CRN | Format | Term | Meets |
+|---|---|---|---|---|---|
+| IMT 1213 Game Theory and Mechanics | 751974 | 24087 | Online | Jan 19 to Apr 29 (15-week online) | none |
+| IMT 2743 Immersive Design Principles | 752575 | 24012 | Hybrid | Jan 13 to May 7 (full term) | Tue 11:00 to 12:20, O109 |
+| IMT 1113 Intro to Animation and Sim Design | 752651 | 24016 | Hybrid | Jan 13 to May 7 | Mon 10:00 to 11:53, O109 |
+| IMT 1523 Intermediate 3D Modeling | 751468 | 24010 | Choice | Feb 1 to May 7 (13-week) | Tue 9:30 to 10:50, O109 |
+| IMT 2783 Audio for Simulation and Games | 752655 | 24011 | Choice | Feb 1 to May 7 (13-week) | Wed 10:00 to 11:53, O109 |
+| IST 2594 Advanced C# (online) | 751079 | 22302 | Online | Jan 19 to Apr 29 | not built |
+| CSC 1123 Computer Applications I (online) | 752858 | unknown | Online | unknown | not built |
+
+In Spring 2027, courses scheduled Tuesday and Thursday met on Tuesday only. Thursday at the same time was student work time with no class and no attendance. Ask whether that still holds.
 
 All five are built and unpublished.
 
@@ -142,7 +159,7 @@ All five are built and unpublished.
 
 Open items: Canvas late policy; proctoring setup for each Test 2; announcements; thumbnails for the four campus courses; whether O109 is open on Thursdays; the IMT 1113 hour split; a sixteenth Syllabus Quiz question on Professional Conduct (drafted, not added); every software activity needs one run on a lab laptop.
 
-## 13. Limits of the cloud session
+## 14. Limits of the cloud session
 
 - Game sites, software sites and most of the web are blocked. Blender, Audacity, GDevelop and Unity steps were written from memory and kept general. Game facts were checked against open-source code on GitHub where it existed.
 - Nothing was viewed as a rendered page.
@@ -150,7 +167,7 @@ Open items: Canvas late policy; proctoring setup for each Test 2; announcements;
 - Scratch files are temporary. The build scripts are not saved anywhere durable.
 - Parallel workers use a lot of the account's usage allowance. Three stopped mid-task once when the 5-hour limit was hit; they resume cleanly, but check Canvas state first.
 
-## 14. Mistakes made, so they aren't repeated
+## 15. Mistakes made, so they aren't repeated
 
 1. Rebuilt a course calendar from a summary instead of reading the Canvas shell, and got the weeks wrong. Read the shell first.
 2. Built Game Theory against the local syllabus outcomes before pulling the state outcomes. Pull the state framework before designing.
@@ -159,11 +176,12 @@ Open items: Canvas late policy; proctoring setup for each Test 2; announcements;
 5. Wrote session plans for assumed session lengths, then rewrote them when the real schedule arrived. Get days, times and CRNs before writing plans.
 6. Assumed credit hours from the state framework when the college's differ. Ask for the schedule row.
 7. Edited a page directly in Canvas when Studio may keep its own copy. Say so when that happens.
+8. Wrote one term's breaks and term dates into this playbook as if they were facts to reuse. Dates are looked up every time (section 3).
 
-## 15. Build order that works
+## 16. Build order that works
 
 1. Read the Canvas shell, the schedule row, last term's offering and the state framework.
-2. Lay out the calendar against real meeting dates and holidays.
+2. Pull the term dates and breaks from the academic calendar (section 3), then lay out the course calendar against the real meeting dates.
 3. Write lessons, then quizzes, then tests, then projects, then plans.
 4. Run `check_style`, `check_quiz`, the tells scan, and the length and position audit.
 5. Push unpublished. Read everything back and compare.

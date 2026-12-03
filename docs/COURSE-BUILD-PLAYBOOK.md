@@ -1,0 +1,272 @@
+# Course Build Playbook
+
+What was learned building the Spring 2027 courses with Claude. Hand this file back at the start of a new session so the next build starts from here.
+
+Written 2026-12-03. Instructor: Zachary Garris, Simulation and Game Design Technology, Mississippi Gulf Coast Community College (MGCCC).
+
+## 1. How to use this
+
+Give Claude this file and say which course to build or change. Claude should read it fully, then check the live Canvas shell before trusting anything in section 12, because course state changes.
+
+## 2. Where things are
+
+- Canvas host: `mgccc.instructure.com`. The cloud environment injects the API token; no key is needed in commands.
+- State curriculum source: `https://www.mccb.edu/curriculum/50.0411` (Mississippi Community College Board framework, Simulation and Animation Design, current year 2025). The host `www.mccb.edu` is on the environment's allowed list. Each course block has the description, hours and nested Student Learning Outcomes.
+- CourseForge Studio repo: `billathekilla737/CourseForge-Studio-app`. Useful parts: `courseforge/content/check_style.py`, `check_quiz.py`, `courseforge/knowledge/academic-calendar.md`, `canvas-api-gotchas.md`.
+- Humanizer rules: `https://github.com/blader/humanizer` (`SKILL.md`), reachable through `raw.githubusercontent.com`.
+
+Spring 2027 courses:
+
+| Course | Canvas id | CRN | Format | Term | Meets |
+|---|---|---|---|---|---|
+| IMT 1213 Game Theory and Mechanics | 751974 | 24087 | Online | Jan 19 to Apr 29 (15-week online) | none |
+| IMT 2743 Immersive Design Principles | 752575 | 24012 | Hybrid | Jan 13 to May 7 (full term) | Tue 11:00 to 12:20, O109 |
+| IMT 1113 Intro to Animation and Sim Design | 752651 | 24016 | Hybrid | Jan 13 to May 7 | Mon 10:00 to 11:53, O109 |
+| IMT 1523 Intermediate 3D Modeling | 751468 | 24010 | Choice | Feb 1 to May 7 (13-week) | Tue 9:30 to 10:50, O109 |
+| IMT 2783 Audio for Simulation and Games | 752655 | 24011 | Choice | Feb 1 to May 7 (13-week) | Wed 10:00 to 11:53, O109 |
+| IST 2594 Advanced C# (online) | 751079 | 22302 | Online | Jan 19 to Apr 29 | not built |
+| CSC 1123 Computer Applications I (online) | 752858 | unknown | Online | unknown | not built |
+
+Courses scheduled Tuesday and Thursday meet on Tuesday only. Thursday at the same time is student work time with no class and no attendance.
+
+Spring 2027 breaks: Jan 18 (MLK), Feb 8 and 9 (Mardi Gras), Mar 15 to 19 (spring break), Mar 26. Full-term finals end May 7. Online 15-week grades are due Apr 30.
+
+Lab (room O109): every station has a high-end gaming laptop, two monitors and headphones. No licensed DAWs. Recording uses the laptop's built-in microphone. Meta Quest headsets and Unity are used for XR.
+
+## 3. What the instructor wants
+
+These came from direct instruction or correction. Follow them without being asked again.
+
+- **Less writing, less grading.** Fall had too much writing, too many stacked assignments and too little accountability. Default to auto-graded work.
+- **One graded item a week per course**, about an hour. Two at most in a heavy week.
+- **Explain the why.** Lessons must give the reason an idea works (the psychology, the physics, the history), not just the definition.
+- **Humanizer rules and the banned-word list apply to everything students read.** No em or en dashes. Plain instructor voice.
+- **Hands-on work is complete/incomplete** against an exact checklist, so grading takes about a minute.
+- **Flipped classroom for campus courses.** Students read and do the activity before class. No lecture longer than 10 minutes.
+- **Finals include written questions.** 40 multiple-choice plus 4 written, 90 minutes.
+- **Only free software.** No FL Studio, Ableton or other licensed tools.
+- **Never mention laptop loans** on a student-facing page. The instructor lends laptops only on real need. Pages say: "If you don't have a computer you can use outside class, talk to me in the first week."
+- **State outcomes go in the syllabus word for word.** The instructor considers some of them poor and plans to get them changed, but courses must stay close to them. The framework says its content is about 75% of course time and 25% is local.
+- **The instructor has little audio experience.** Audio materials must be usable by a non-specialist.
+- **Unpublished always.** Never publish. Never use "publish all": instructor-only modules must stay hidden.
+- **Ask before editing wording the instructor cares about** (syllabus policy text). Show a preview first.
+
+## 4. Accountability rules (in every syllabus)
+
+- Weekly work is due at 11:59 PM Central, normally Monday. Two-day late window at 10 points per day, then it locks. Tests and the final have no late window.
+- A miss is a graded item that locks with nothing turned in. Two misses is a written warning. The third is a drop ("will be dropped", not "may").
+- Extensions only in writing, in advance.
+- Campus sections: two absences permitted, the third drops.
+- Final exam exemption: course grade of 90% or higher when the last unit test closes.
+- Zero-tolerance AI and cheating section, copied from the existing syllabi.
+- Professional Conduct section (added Dec 2026). It sits between Attendance and Participation and Tests and the Final Exam. It says a student "may be dropped" for unprofessional behavior, lists examples (disrespectful or harassing language; knowingly false statements or misrepresenting what another person said; disrupting class; refusing directions or lab safety rules; misusing equipment; on team projects, not communicating or doing agreed work), says disagreeing with someone is not unprofessional, points to the college complaint policy (instructor first, then the next step), and says a written warning usually comes first. Online courses drop the lab and team bullets. The reasoning: a drop must rest on dishonesty or abuse, never on the fact of a complaint, or it reads as retaliation.
+
+## 5. Course structure
+
+1. **Start Here** module: Welcome, Course Syllabus, How This Course Works, Course Calendar, Syllabus Quiz. The quiz has 15 questions at 1 point, unlimited attempts, and a module requirement of minimum score 15. Every other student module has Start Here as its prerequisite.
+2. **Lesson weeks**: one lesson page and one graded item (a quiz, or a project in project weeks).
+3. **Three units**, each ending in a review page and a unit test. Test 2 is proctored: Respondus for online, SmarterProctoring for campus.
+4. **Review week**: Final Exam Study Guide and an ungraded 25-question Practice Final.
+5. **Final Exam** module.
+6. **Instructor Only (do not publish)** module, last, no prerequisite: weekly session plans (campus courses), the final's written-question grading guide, and Instructor Notes where the subject is outside the instructor's field.
+
+Assignment groups with weights turned on. Used so far: Game Theory 5/30/5/40/20 (syllabus quiz, quizzes, prototype, tests, final); project-heavy courses 5/20 or 25/20 or 25/30/20.
+
+## 6. Lessons
+
+- 900 to 1,300 words, same HTML markup as existing pages (appendix).
+- A blue "This week:" callout stating what the student will be able to do.
+- Concept sections that include the why, with named research where Claude is confident of it.
+- A **Try it** activity with a deterministic result: a count, a value, or what happens when one thing changes. Prefer activities that need nothing but the free software or household items.
+- "Check yourself" questions with answers below, ungraded.
+- Campus lessons end the Try it with a line to do it before class and keep the files.
+
+## 7. Quizzes and tests
+
+- Weekly quiz: 10 multiple-choice at 10 points, two attempts, keep highest, no time limit, open notes. Four of the ten are about the Try it and can only be answered by doing it.
+- Unit test: 25 questions at 4 points, 45 minutes, one attempt, closed notes, opens at the start of its week, locks at its due time, correct answers hidden until it closes.
+- Final: 40 multiple-choice at 2 points plus 4 essay questions at 5 points, 90 minutes. Written questions come last, each gives a short situation and says "Answer in four to six sentences." The study guide carries two sample written questions with model answers. The instructor module carries a grading guide: model answer, what earns each point, weak answers.
+- **Write application questions, not recall.** A good question gives a new situation the lesson didn't contain and uses other course terms as wrong answers. "Why" questions that restate the lesson are still recall.
+- **Never let the longest option be the correct one by habit.** Keep it under about 25% per quiz (30% at most). Fix by lengthening a distractor.
+- **Spread stored correct-answer positions evenly across A to D**, no letter three times in a row, and set `shuffle_answers` true on every quiz.
+- Exactly one correct answer. Four distinct options.
+
+## 8. Hands-on work
+
+- Complete/incomplete (`pass_fail`, 100 points) with a numbered checklist of what must be visible.
+- Require the student's name in the artifact (on screen, on a card, spoken) so it can't be copied.
+- State outcomes that say "produce" or "create" are carried by these submissions.
+- Methods for auto-grading hands-on work: have the student do the work, then answer quiz questions whose answers exist only in their finished file; give starter files with a deterministic result; use the proctored test as a timed practical.
+
+## 9. Session plans (campus courses)
+
+One unpublished page per week, titled "Week N Session Plan: topic". Sections in order: At a glance (state outcome, session date and time, what's due); Students arrive having done; You need; the session as a Minutes | What happens | What you do table (three entry questions with answers, Try it debrief with the expected result, hands-on task, share-out and exit question); a Thursday work block card for Tuesday/Thursday courses, or project studio inside the session for longer ones; What to watch for; If time runs short; After class.
+
+- Plan to the real session length: 80 minutes for the Tuesday courses, about 110 for Monday and Wednesday.
+- The session for Week N is the meeting that falls inside Week N's calendar dates. Students read lesson N before it.
+- Weeks with no meeting (term start, holidays) get a short plan: why, what students do alone, what to post, where the essential activity is picked up.
+- The first meeting of a 13-week course falls on day two or three, so it's a cold start: do the Try it in class.
+- **Due dates were left after class on purpose.** Moving quizzes to before class would stack them on test deadlines. The entry questions are the readiness check.
+
+## 10. State outcomes: what was found
+
+- IMT 1213: the state outcomes require a 2D engine prototype, sprite sheet animation, a team game and a compiled build. The course covers them lightly: a tools section, genres and interface sections, and a GDevelop prototype. The team game is the one sub-item left to the local 25%.
+- IMT 2743: the state title is "Integrated Extended Reality (XR) Experience". It's a team project course (proposal, planning documents, working XR build).
+- IMT 1113: the state lists only IMT 1114 at 4 credits. The college runs 1113 at 3 credits. Lecture and lab split (2 and 2, 60 contact hours) is assumed.
+- IMT 2783: listed under a typo, "IMT 2738", in the course descriptions. Two one-line outcomes.
+- IMT 1523: materials, textures, UV mapping, node shaders, rendering with default lights and HDRI. The Fall intro course (IST 2824, Canvas 734975) already taught much of this and has its own problems (14 projects, 5-question recall quizzes, missing NURBS and deformers, inconsistent tests).
+- Animation and Game Theory overlap on game history and player motivation.
+
+## 11. Canvas technical notes
+
+- Page and description HTML: inline styles only, from the brand palette. Canvas adds a `<link>` and `<script>` wrapper on read; strip them before comparing or re-sending. Studio's style checker rejects `<em>`.
+- Unpublished Classic Quizzes return stale values on GET (question count, points, attempts). Trust the PUT response, or read `/quizzes/:id/questions`. Question `position` reads back empty while unpublished.
+- Create a quiz, then POST each question. Multiple choice needs `answers` with `answer_text` and `answer_weight` (100 or 0). Essay questions use `question_type: essay_question` with no answers; Canvas leaves the score incomplete until graded in SpeedGrader.
+- Gate: PUT the Syllabus Quiz module item with `completion_requirement {type: min_score, min_score: 15}`; PUT each other module with `prerequisite_module_ids`.
+- Dates: build them in `America/Chicago` and send ISO strings. Daylight time starts mid-March. Lock date for weekly work is due plus two days.
+- Tests: `show_correct_answers_at` set to the lock time.
+- A course can hold its syllabus in two places: a page and the Syllabus tab (`syllabus_body`). Game Theory has both; keep them in sync.
+- Course thumbnail: copy the file into the new course (`POST /folders/:id/copy_file`), then set `course[image_id]`.
+- No Canvas late policy is set on any course. Turning one on would also dock a late Syllabus Quiz, which would block the 15/15 gate; remove that quiz's due date first.
+- After every write, read back and compare text. Capture all due and lock dates before a change and confirm they're identical after.
+
+## 12. State of each course on 2026-12-03
+
+All five are built and unpublished.
+
+- **Game Theory**: 8 quizzes, 3 tests, GDevelop prototype, final. Games used: 2048, Nim, Cookie Clicker, rock-paper-scissors, Pig, A Dark Room, Hextris, tic-tac-toe.
+- **Immersive Design**: 7 quizzes, 4 team milestones (Proposal, Planning Packet, First Playable, Final Build), 15 session plans.
+- **Animation**: 7 quizzes, 4 Blender projects (Bouncing Ball, Overlapping Action, Original Shot, Portfolio Reel), 15 session plans.
+- **3D Modeling**: 5 quizzes, 3 projects (Material Set, Textured Asset, Two Renders), 12 session plans.
+- **Audio**: 8 quizzes, 3 projects (Clean Voice Line, Sound Effect Set, Game-Ready Sound Pack), 12 session plans, Instructor Notes.
+
+Open items: Canvas late policy; proctoring setup for each Test 2; announcements; thumbnails for the four campus courses; whether O109 is open on Thursdays; the IMT 1113 hour split; a sixteenth Syllabus Quiz question on Professional Conduct (drafted, not added); every software activity needs one run on a lab laptop.
+
+## 13. Limits of the cloud session
+
+- Game sites, software sites and most of the web are blocked. Blender, Audacity, GDevelop and Unity steps were written from memory and kept general. Game facts were checked against open-source code on GitHub where it existed.
+- Nothing was viewed as a rendered page.
+- Named studies, dates and numbers in lessons are from memory.
+- Scratch files are temporary. The build scripts are not saved anywhere durable.
+- Parallel workers use a lot of the account's usage allowance. Three stopped mid-task once when the 5-hour limit was hit; they resume cleanly, but check Canvas state first.
+
+## 14. Mistakes made, so they aren't repeated
+
+1. Rebuilt a course calendar from a summary instead of reading the Canvas shell, and got the weeks wrong. Read the shell first.
+2. Built Game Theory against the local syllabus outcomes before pulling the state outcomes. Pull the state framework before designing.
+3. Made the longest option the correct answer in up to 7 of 10 questions. Audit length bias before pushing.
+4. Wrote "why" questions that were recall with weak distractors. Use new scenarios and real course terms as distractors.
+5. Wrote session plans for assumed session lengths, then rewrote them when the real schedule arrived. Get days, times and CRNs before writing plans.
+6. Assumed credit hours from the state framework when the college's differ. Ask for the schedule row.
+7. Edited a page directly in Canvas when Studio may keep its own copy. Say so when that happens.
+
+## 15. Build order that works
+
+1. Read the Canvas shell, the schedule row, last term's offering and the state framework.
+2. Lay out the calendar against real meeting dates and holidays.
+3. Write lessons, then quizzes, then tests, then projects, then plans.
+4. Run `check_style`, `check_quiz`, the tells scan, and the length and position audit.
+5. Push unpublished. Read everything back and compare.
+6. Report what was built, what was assumed, and what couldn't be verified.
+
+## Appendix: HTML helpers
+
+These reproduce the page markup. Replace the course code and name.
+
+```python
+"""HTML helpers that reproduce the markup already used in the IMT 2743 shell."""
+import html
+
+WRAP = ("<div style=\"max-width: 980px; margin: 0 auto; font-family: Inter, 'Segoe UI', Roboto, Helvetica, Arial, "
+        "sans-serif; line-height: 1.55; color: #2c3a4d;\">")
+CARD = ('<div style="margin-top: 18px; padding: 18px; border-radius: 8px; border: 1px solid #d7dce3; '
+        'border-top: 4px solid #E9A821;">')
+
+
+def hero(eyebrow, title, sub):
+    return ('<div style="padding: 24px; border-radius: 8px; border: 1px solid #d7dce3; border-top: 5px solid #E9A821;">'
+            f'<div style="font-size: 13px;  color: #4b5563;">{eyebrow}</div>'
+            "<h2 style=\"margin: 6px 0 4px; font-size: 30px; font-family: Georgia, 'Times New Roman', serif; "
+            f'color: #061E3F;">{title}</h2>'
+            f'<p style="margin: 0; font-size: 15px; color: #4b5563;">{sub}</p></div>')
+
+
+def callout(label, text):
+    return ('<div style="margin-top: 18px; padding: 10px 12px; border-radius: 8px; border: 1px solid #d7dce3; '
+            f'border-left: 4px solid #236192; font-size: 14px;"><strong style="color: #061E3F;">{label}</strong> {text}</div>')
+
+
+def p(text):
+    return f'<p style="margin: 0 0 10px; font-size: 14px;">{text}</p>'
+
+
+def ul(*items):
+    lis = "".join(f'<li style="margin-bottom: 4px;">{i}</li>' for i in items)
+    return f'<ul style="margin: 0 0 10px; padding-left: 18px; font-size: 14px;">{lis}</ul>'
+
+
+def label(text):
+    return f'<div style="margin: 10px 0 4px; font-size: 14px;"><strong style="color: #061E3F;">{text}</strong></div>'
+
+
+def term(name, text):
+    return f'<div style="margin-bottom: 6px; font-size: 14px;"><strong style="color: #061E3F;">{name}:</strong> {text}</div>'
+
+
+def link(url, text):
+    return f'<a href="{url}" style="color: #1565C0; text-decoration: underline;">{text}</a>'
+
+
+def card(title, *blocks):
+    return (CARD + '<h3 style="margin: 0 0 12px; font-size: 19px; color: #061E3F;">'
+            f'<span style="border-bottom: 2px solid #E9A821; padding-bottom: 6px;">{title}</span></h3>'
+            + "".join(blocks) + "</div>")
+
+
+def alert(title, *blocks):
+    return ('<div style="margin-top: 18px; padding: 14px 16px; border-radius: 8px; border: 1px solid #f3c2c8; '
+            'border-left: 5px solid #C11F31;"><div style="font-size: 15px; color: #C11F31;  margin-bottom: 6px;">'
+            f'&#9888; {title}</div>' + "".join(blocks) + "</div>")
+
+
+def footer(where, nxt):
+    return ('<div style="margin-top: 18px; padding: 16px 18px; border-radius: 8px; border: 1px solid #d7dce3; '
+            'border-top: 5px solid #E9A821;"><div style="font-size: 14px;">IMT 2743 &middot; '
+            f'<strong>Immersive Design Principles</strong> &middot; {where}</div>'
+            f'<div style="margin-top: 8px; font-size: 13px;">{nxt}</div></div>')
+
+
+def page(eyebrow, title, sub, where, nxt, *blocks):
+    return WRAP + hero(f"IMT 2743 &middot; {eyebrow}", title, sub) + "".join(blocks) + footer(where, nxt) + "</div>"
+
+
+def check(questions, answers):
+    n = lambda xs: ul(*[f"{i}. {x}" for i, x in enumerate(xs, 1)])
+    return (card("Check yourself", p("Not graded. Try these before you scroll down to the answers."), n(questions))
+            + card("Answers", n(answers)))
+
+
+def quiz_desc(eyebrow, title, sub, where, nxt, *bullets):
+    return page(eyebrow, title, sub, where, nxt, card("How it works", ul(*bullets)))
+
+
+def Q(text, *answers):
+    """Multiple choice. The first answer is the correct one."""
+    return {"text": text, "type": "multiple_choice_question", "answers": list(answers)}
+
+
+def TF(text, truth):
+    return {"text": text, "type": "true_false_question", "truth": truth}
+
+
+def esc(s):
+    return html.escape(s, quote=False)
+
+
+def table(head, rows):
+    cell = 'border: 1px solid #d7dce3; padding: 6px; text-align: left; vertical-align: top;'
+    h = "".join(f'<th scope="col" style="{cell} color: #061E3F;">{x}</th>' for x in head)
+    r = "".join("<tr>" + "".join(f'<td style="{cell}">{x}</td>' for x in row) + "</tr>" for row in rows)
+    return (f'<table style="width: 100%; border-collapse: collapse; font-size: 14px; margin: 0 0 10px;">'
+            f'<thead><tr>{h}</tr></thead><tbody>{r}</tbody></table>')
+```

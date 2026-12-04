@@ -65,11 +65,12 @@ These came from direct instruction or correction. Follow them without being aske
 - Campus sections: two absences permitted, the third drops.
 - Final exam exemption: course grade of 90% or higher when the last unit test closes.
 - Zero-tolerance AI and cheating section, copied from the existing syllabi.
+- Communication section (added Dec 2026), right after Professional Conduct: workplace standard for all messages, correct grammar, no texting shorthand; emails about a problem must give the assignment, the problem, what was tried, and screenshots. Response time is stated as 48 hours, not counting weekends and college holidays, and not every message gets a reply. Don't call it college policy.
 - Professional Conduct section (added Dec 2026). It sits between Attendance and Participation and Tests and the Final Exam. It says a student "may be dropped" for unprofessional behavior, lists examples (disrespectful or harassing language; knowingly false statements or misrepresenting what another person said; disrupting class; refusing directions or lab safety rules; misusing equipment; on team projects, not communicating or doing agreed work), says disagreeing with someone is not unprofessional, points to the college complaint policy (instructor first, then the next step), and says a written warning usually comes first. Online courses drop the lab and team bullets. The reasoning: a drop must rest on dishonesty or abuse, never on the fact of a complaint, or it reads as retaliation.
 
 ## 6. Course structure
 
-1. **Start Here** module: Welcome, Course Syllabus, How This Course Works, Course Calendar, Syllabus Quiz. The quiz has 15 questions at 1 point, unlimited attempts, and a module requirement of minimum score 15. Every other student module has Start Here as its prerequisite.
+1. **Start Here** module: Welcome, Course Syllabus, How This Course Works, Course Calendar, Syllabus Quiz. The quiz has 19 questions at 1 point (15 on course rules, 4 on communication), unlimited attempts, and a module requirement of minimum score 19. Every other student module has Start Here as its prerequisite.
 2. **Lesson weeks**: one lesson page and one graded item (a quiz, or a project in project weeks).
 3. **Three units**, each ending in a review page and a unit test. Test 2 is proctored: Respondus for online, SmarterProctoring for campus.
 4. **Review week**: Final Exam Study Guide and an ungraded 25-question Practice Final.

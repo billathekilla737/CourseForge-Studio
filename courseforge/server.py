@@ -2590,6 +2590,9 @@ class App:
                       reviewed: bool = True) -> dict:
         """Approve (or un-approve) flagged entries so a push can include them.
 
+        The same mark covers an overlap flag: there is one "reviewed", whatever
+        the reason a student was held.
+
         push() refuses anything with needs_human unless human_ok is set, and
         until now nothing could set it: a flagged student could never be posted.
         This is that switch, in bulk.
@@ -2614,8 +2617,15 @@ class App:
             # Marking reviewed clears the review block, not a missing score:
             # push still has nothing to post for an ungraded student.
             (marked if curve.is_scored(entry) else no_score).append(name)
+        # A review is a review: looking at a student clears an overlap flag
+        # too, and un-marking puts it back. One mark, not two to remember.
+        flags = grader.mark_overlap_checked(
+            self.store, course_id, assignment_id, [str(u) for u in user_ids],
+            bool(reviewed))
         return {"ok": True, "reviewed": bool(reviewed), "marked": marked,
-                "no_score": no_score, "not_graded": not_graded}
+                "no_score": no_score, "not_graded": not_graded,
+                "overlap_cleared": flags["changed"],
+                "overlap_flags": flags["overlap_flags"]}
 
     # ---------------------------------------------------------- grade posting
     # A grade is visible when it is written. Holding grades for a later Post

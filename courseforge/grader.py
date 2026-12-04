@@ -2189,20 +2189,21 @@ def mark_overlap_checked(store: Store, course_id, assignment_id,
                          user_ids: list[str], checked: bool = True) -> dict:
     with store.lock:
         draft = store.draft(course_id, assignment_id)
-        flags = draft.setdefault("overlap_flags", {})
+        flags = draft.get("overlap_flags") or {}
         matches = flags.get("students") or {}
-        reviewed = flags.setdefault("reviewed", {})
-        changed = []
-        for uid in (str(u) for u in user_ids):
-            if uid not in matches:
-                continue
-            if checked:
-                reviewed[uid] = {"at": datetime.now().isoformat(timespec="seconds"),
-                                 "with": _match_sig(matches[uid])}
-            else:
-                reviewed.pop(uid, None)
-            changed.append(uid)
-        store.save_draft(course_id, assignment_id, draft)
+        changed = [uid for uid in dict.fromkeys(str(u) for u in user_ids) if uid in matches]
+        # Marking reviewed calls this for every student, flagged or not; with no
+        # flag among them there is nothing to write.
+        if changed:
+            draft["overlap_flags"] = flags
+            reviewed = flags.setdefault("reviewed", {})
+            for uid in changed:
+                if checked:
+                    reviewed[uid] = {"at": datetime.now().isoformat(timespec="seconds"),
+                                     "with": _match_sig(matches[uid])}
+                else:
+                    reviewed.pop(uid, None)
+            store.save_draft(course_id, assignment_id, draft)
     return {"ok": True, "checked": bool(checked), "changed": changed,
             "overlap_flags": flags}
 

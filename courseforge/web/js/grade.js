@@ -3685,20 +3685,6 @@ function ovTag(s) {
     esc(overlapMatchName(lv))}${lv.method === 'code' ? ' · code' : ''}</button>`;
 }
 
-async function doOverlapChecked(ids, checked) {
-  const { courseId, assignmentId } = S.ids;
-  try {
-    const r = await api(`/a/${courseId}/${assignmentId}/overlap_checked`,
-      { body: { only: ids.map(String), checked } });
-    S.ws.draft.overlap_flags = r.overlap_flags;
-    const n = (r.changed || []).length;
-    setStatus(checked
-      ? `overlap checked for ${n} — ${n === 1 ? 'it' : 'they'} can be pushed now`
-      : 'overlap flag put back', 'ok');
-    render();
-  } catch (err) { setStatus('could not mark: ' + err.message, 'err'); }
-}
-
 function overlapBox(s) {
   const flags = overlapFlags(), key = String(s.user_id);
   const matches = (flags.students || {})[key] || [];
@@ -3712,22 +3698,22 @@ function overlapBox(s) {
           : (m.longest_words ? ` · longest identical run ${num(m.longest_words)} words` : '')}${m.watched
         ? ' · <i>a pair you named in a note, so it is flagged at a lower bar</i>' : ''}</li>`).join('');
   if (mark) {
-    return `<div class="callout overlapFlag done">Overlap checked by you
+    return `<div class="callout overlapFlag done">Reviewed by you
       ${esc(fmtDate(mark.at) || '')}.<ul>${list}</ul>
       <div class="actionRow" style="margin:6px 0 0">
-        <button class="btn sm" id="ovUndo">Put the flag back</button></div></div>`;
+        <button class="btn sm" id="ovUndo">Un-mark reviewed</button></div></div>`;
   }
   const quote = (matches[0].passage || '').slice(0, 260);
   return `<div class="callout bad overlapFlag"><b>This submission matches another student's.</b>
       Found automatically when the class was measured. It is overlap, not a finding:
       look at the two side by side and decide. Push skips this student until you
-      mark it checked.
+      mark it reviewed.
       <ul>${list}</ul>
       ${quote ? `<div class="ovQuote">“${esc(quote)}${(matches[0].passage || '').length > 260 ? '…' : ''}”</div>` : ''}
       <div class="actionRow" style="margin:10px 0 0">
         <button class="btn sm" id="ovCompare">Compare with ${esc(overlapMatchName(matches[0]))}</button>
         <button class="btn sm" id="ovNote">Add a note…</button>
-        <button class="btn sm" id="ovOk">Mark overlap checked</button>
+        <button class="btn sm" id="ovOk">Mark reviewed</button>
       </div></div>`;
 }
 
@@ -5127,13 +5113,15 @@ function selectionState(ids) {
   const n = ids.length;
   const entries = ids.map(uid => entryOf(uid)).filter(Boolean);
   const canAI = !(S.health && S.health.claude && S.health.claude.logged_in === false);
-  const allOk = n > 0 && entries.length === n && entries.every(e => e && e.human_ok);
+  // One mark covers both holds, so "reviewed" means neither is left: a student
+  // marked before an overlap flag appeared still offers "Mark as reviewed".
+  const allOk = n > 0 && entries.length === n && entries.every(e => e && e.human_ok)
+    && ids.every(uid => !overlapHeld(uid).length);
   return {
     ids, n, entries, canAI, allOk,
     flagged: ids.filter(uid => reviewHold((S.ws.extracted || {})[String(uid)] || { user_id: uid })).length,
     blendIds: ids.filter(uid => hasBlendFile((S.ws.extracted || {})[String(uid)])),
     blenderOk: blenderFound(),
-    overlapHeld: ids.filter(uid => overlapHeld(uid).length).length,
     clashes: entries.filter(e => e && e.conflict).length,
   };
 }
@@ -5166,13 +5154,8 @@ function selectionItems(st) {
   items.push({ id: 'review',
                label: st.allOk ? 'Un-mark reviewed' : 'Mark as reviewed',
                bar: st.allOk ? 'Un-mark reviewed' : 'Mark reviewed',
-               title: st.allOk ? 'Put the review flag back on these'
-                               : 'Clears the review block so these can be pushed to Canvas' });
-  if (st.overlapHeld) {
-    items.push({ id: 'overlapOk', label: 'Mark overlap checked',
-                 bar: 'Overlap checked',
-                 title: 'You looked at the matching submissions. Lets push include these' });
-  }
+               title: st.allOk ? 'Put the review flag back on these, overlap flags included'
+                               : 'Clears the review block, and any overlap flag, so these can be pushed to Canvas' });
   items.push({ id: 'insights', label: 'Insights',
                title: 'Charts and a written read for just these students' });
   items.push({ id: 'overlap', label: 'Overlap check',
@@ -5203,7 +5186,6 @@ function runSelectionAction(name, ids) {
     return;
   }
   if (name === 'overlap') return doOverlap(st.ids);
-  if (name === 'overlapOk') return doOverlapChecked(st.ids.filter(uid => overlapHeld(uid).length), true);
   if (name === 'curve') return openCurve(st.ids);
   if (name === 'push') return openPush(st.ids);
 }
@@ -5262,6 +5244,9 @@ function onRowClick(ev, index, uid) {
     for (let i = from; i <= to; i++) S.picked.add(String(list[i].user_id));
     S.sel = index;
   } else if (ev.ctrlKey || ev.metaKey) {
+    // Ctrl-click after a plain click means "this one and that one", the way
+    // Explorer works: keep the student already open in the selection.
+    if (!S.picked.size && list[S.sel]) S.picked.add(String(list[S.sel].user_id));
     const key = String(uid);
     if (S.picked.has(key)) S.picked.delete(key); else S.picked.add(key);
     S.sel = index; S.anchor = index;
@@ -5332,6 +5317,10 @@ async function doMarkReviewed(reviewed, only) {
     }
     if ((r.not_graded || []).length) {
       msg += `; ${r.not_graded.length} not graded yet, nothing to mark`;
+    }
+    if ((r.overlap_cleared || []).length) {
+      const k = r.overlap_cleared.length;
+      msg += reviewed ? `; overlap flag cleared on ${k}` : `; overlap flag back on ${k}`;
     }
     setStatus(msg, 'ok');
     render();
@@ -5908,10 +5897,10 @@ function renderDetail() {
       ${overlapLevel(s.user_id) ? `<button class="btn ovBtn ${esc(overlapLevel(s.user_id).level)}" id="btnSide"
         title="Their work beside ${esc(overlapMatchName(overlapLevel(s.user_id)))}'s, matching wording highlighted">Overlap check: ${
         esc(overlapMatchName(overlapLevel(s.user_id)))}</button>` : ''}
-      ${e.needs_human || e.human_ok ? `<button class="btn" id="btnReviewOne"
-        title="${e.human_ok ? 'Put the review flag back'
-                            : 'Clears the review block so this can be pushed'}">${
-        e.human_ok ? 'Un-mark reviewed' : 'Mark reviewed'}</button>` : ''}
+      ${e.needs_human || e.human_ok || overlapHeld(s.user_id).length ? `<button class="btn" id="btnReviewOne"
+        title="${(e.human_ok && !overlapHeld(s.user_id).length) ? 'Put the review flag back'
+          : 'Clears the review block, and any overlap flag, so this can be pushed'}">${
+        (e.human_ok && !overlapHeld(s.user_id).length) ? 'Un-mark reviewed' : 'Mark reviewed'}</button>` : ''}
       ${s.status === 'unsubmitted' ? `<button class="btn" id="btnRemindOne"
         title="Send this student a Canvas message about the missing work">Remind this student</button>` : ''}
       <a class="btn" target="_blank" rel="noopener" href="${sgUrl(s.user_id)}">SpeedGrader ↗</a>
@@ -6029,7 +6018,7 @@ function renderDetail() {
   if (remindOne) remindOne.onclick = () =>
     openRemind(S.ids.courseId, S.ids.assignmentId, [String(s.user_id)]);
   const one = $('#btnReviewOne');
-  if (one) one.onclick = () => doMarkReviewed(!e.human_ok, [String(s.user_id)]);
+  if (one) one.onclick = () => doMarkReviewed(!(e.human_ok && !overlapHeld(s.user_id).length), [String(s.user_id)]);
   $('#btnAsk').onclick = () => openAsk(s);
   $('#btnNote').onclick = () => openNote(s);
   const ovMatches = overlapHeld(s.user_id);
@@ -6039,9 +6028,9 @@ function renderDetail() {
   if (ovNote) ovNote.onclick = () => openNote(s, { kind: 'integrity', about: ovMatches[0].with,
     text: `${sharePct(ovMatches[0].containment)} of this submission's wording matches ${overlapMatchName(ovMatches[0])}'s.` });
   const ovOk = $('#ovOk');
-  if (ovOk) ovOk.onclick = () => doOverlapChecked([String(s.user_id)], true);
+  if (ovOk) ovOk.onclick = () => doMarkReviewed(true, [String(s.user_id)]);
   const ovUndo = $('#ovUndo');
-  if (ovUndo) ovUndo.onclick = () => doOverlapChecked([String(s.user_id)], false);
+  if (ovUndo) ovUndo.onclick = () => doMarkReviewed(false, [String(s.user_id)]);
   const ovTagBtn = $('#ovTag');
   if (ovTagBtn) ovTagBtn.onclick = () =>
     openSideBySide(s.user_id, overlapLevel(s.user_id).with);

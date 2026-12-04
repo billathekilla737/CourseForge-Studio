@@ -26,13 +26,16 @@ Never take a date from this file, from an earlier build, or from memory. Term st
 | Term start, breaks, finals week | The MGCCC academic calendar: `https://mgccc.edu/about/academic-calendar/` |
 | Online term begin and "classes end and grades due" dates | The MGCCC eLearning calendar: `https://mgccc.edu/elearning/elearning-calendar/` |
 | The same dates in a form scripts can read | `courseforge/knowledge/academic-calendar.md` in the Studio repo (its JSON block), used by `courseforge/courseops/calendar.py` and `due_dates.py`. It is a snapshot: confirm it against the two pages above and update it before relying on it. |
-| CRN, credit hours, format, term, meeting days, times and room | The instructor's registration schedule row for that course. Ask for it before writing a calendar or a session plan. |
+| CRN, credit hours, format, term, meeting days, times and room | The MyGulfCoast schedule page, `https://mygulfcoast.mgccc.edu/pages/all-schedules`: choose Harrison County Campus and type Garris in the filter box. If that can't be read, ask the instructor for the schedule rows. |
+| Final grades due to the college | The academic calendar's "final grades due" lines. Online terms and campus terms have different dates. |
 | Which term a shell belongs to | The Canvas course `start_at`. Do not use `end_at`: it is a padded access date and can sit two weeks past the real deadline. |
 | Withdrawal deadline | The academic calendar. Don't print the date in a syllabus; point to the calendar. |
 
 Other things that change and must be looked up, not copied from here: the state framework's current year and wording, which proctoring product each section uses, software version numbers, and Canvas course ids.
 
-If a source can't be reached from the session (the `mgccc.edu` pages are not on the cloud environment's allowed list as of this writing), ask for the host to be allowed or ask the instructor for the dates. Don't fill the gap with last year's.
+The cloud environment allows `mgccc.edu`, `www.mgccc.edu` and `mygulfcoast.mgccc.edu` (added Dec 2026). If a source still can't be reached, ask for the host to be allowed or ask the instructor for the dates. Don't fill the gap with last year's.
+
+**Finals close a week before grades are due.** The grades-due date on the academic calendar is the instructor's deadline to turn grades in to the college, not the students' deadline. Every final exam must close at least seven days before it, so there is time to grade the written questions and submit. Close Test 3 on the Friday before final week, so exemption notices go out over the weekend, then open the final on Monday and close it Thursday at 11:59 PM. On campus, the last class meeting falls in final week and is the review session.
 
 Once the dates are in hand, lay every meeting day against the breaks before writing anything. A holiday can remove a week's only class meeting.
 
@@ -88,7 +91,7 @@ Assignment groups with weights turned on. Used so far: Game Theory 5/30/5/40/20 
 
 - Weekly quiz: 10 multiple-choice at 10 points, two attempts, keep highest, no time limit, open notes. Four of the ten are about the Try it and can only be answered by doing it.
 - Unit test: 25 questions at 4 points, 45 minutes, one attempt, closed notes, opens at the start of its week, locks at its due time, correct answers hidden until it closes.
-- Final: 40 multiple-choice at 2 points plus 4 essay questions at 5 points, 90 minutes. Written questions come last, each gives a short situation and says "Answer in four to six sentences." The study guide carries two sample written questions with model answers. The instructor module carries a grading guide: model answer, what earns each point, weak answers.
+- Final: 40 multiple-choice at 2 points plus 4 essay questions at 5 points, 90 minutes. It closes at least a week before final grades are due to the college (section 3). Written questions come last, each gives a short situation and says "Answer in four to six sentences." The study guide carries two sample written questions with model answers. The instructor module carries a grading guide: model answer, what earns each point, weak answers.
 - **Write application questions, not recall.** A good question gives a new situation the lesson didn't contain and uses other course terms as wrong answers. "Why" questions that restate the lesson are still recall.
 - **Never let the longest option be the correct one by habit.** Keep it under about 25% per quiz (30% at most). Fix by lengthening a distractor.
 - **Spread stored correct-answer positions evenly across A to D**, no letter three times in a row, and set `shuffle_answers` true on every quiz.
@@ -137,6 +140,8 @@ One unpublished page per week, titled "Week N Session Plan: topic". Sections in 
 
 This section is a record of one term. Don't reuse its ids, dates or times for another term.
 
+Spring 2027 final exams, moved in Dec 2026 to close a week before grades were due: Game Theory final open Mon Apr 19 to Thu Apr 22 (online grades due Fri Apr 30 at noon); the four campus courses' finals open Mon Apr 26 to Thu Apr 29 (campus grades due Fri May 7 at noon). Test 3 closes the Friday before.
+
 | Course | Canvas id | CRN | Format | Term | Meets |
 |---|---|---|---|---|---|
 | IMT 1213 Game Theory and Mechanics | 751974 | 24087 | Online | Jan 19 to Apr 29 (15-week online) | none |
@@ -177,6 +182,7 @@ Open items: Canvas late policy; proctoring setup for each Test 2; announcements;
 6. Assumed credit hours from the state framework when the college's differ. Ask for the schedule row.
 7. Edited a page directly in Canvas when Studio may keep its own copy. Say so when that happens.
 8. Wrote one term's breaks and term dates into this playbook as if they were facts to reuse. Dates are looked up every time (section 3).
+9. Scheduled finals to close two days before grades were due. The grades-due date is the instructor's deadline, so finals close a week earlier (section 3).
 
 ## 16. Build order that works
 

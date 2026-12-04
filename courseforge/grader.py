@@ -559,6 +559,10 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
         really_submitted = bool(sub.get("submitted_at")) or bool(sub.get("attempt"))
         if not really_submitted and quizgrade.was_submitted(sub, assignment):
             really_submitted = True
+        if really_submitted and quizgrade.publisher_zero(sub, assignment):
+            # A zero on a publisher project, often one left from before an
+            # extension, is not a submission.
+            really_submitted = False
         entry = {
             "user_id": uid,
             "name": name,

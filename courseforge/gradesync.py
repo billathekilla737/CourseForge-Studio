@@ -403,6 +403,8 @@ def work_status(sub: dict, assignment: dict | None = None) -> str | None:
     really = bool(sub.get("submitted_at")) or bool(sub.get("attempt"))
     if not really and quizgrade.was_submitted(sub, assignment):
         really = True
+    if really and quizgrade.publisher_zero(sub, assignment):
+        really = False
     return sub.get("workflow_state") if really else "unsubmitted"
 
 

@@ -46,6 +46,33 @@ def was_submitted(sub: dict | None, assignment: dict | None = None) -> bool:
     return False
 
 
+def publisher_zero(sub: dict | None, assignment: dict | None = None) -> bool:
+    """True when a publisher assignment's only sign of work is a zero.
+
+    A Pearson or Cengage project lives in the publisher's site; Canvas only
+    gets its score. A zero there is what the missing-submission policy posts,
+    or what the publisher sends for past-due work, and it stays after the
+    student is given an extension (the extension just turns Canvas's
+    "missing" off). Students who opened the file and turned in nothing land
+    here too. None of them turned anything in, so none should show as a
+    submission. The zero is still shown beside the student.
+    """
+    if not isinstance(sub, dict):
+        return False
+    if "external_tool" not in ((assignment or {}).get("submission_types") or []):
+        return False
+    if sub.get("attachments") or str(sub.get("body") or "").strip() or sub.get("media_comment"):
+        return False
+    # A launch URL is on every tool submission and says nothing, but a Canvas
+    # Studio recording is work this page can play.
+    if "instructuremedia" in str(sub.get("external_tool_url") or ""):
+        return False
+    try:
+        return float(sub.get("score")) == 0
+    except (TypeError, ValueError):
+        return False
+
+
 def is_quiz(assignment: dict | None) -> bool:
     if not assignment:
         return False

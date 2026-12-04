@@ -1090,12 +1090,16 @@ function finishJob(J, info) {
   J.msg = 'Done.';
   announce(J.title + ': done');
   paintJob(J);
-  if (J.node && J.opts.autoClose) closeJobNode(J);
+  // autoClose may be a function of the result, so a run that finished with
+  // something to read (a student who failed) can keep its dialog up.
+  const close = typeof J.opts.autoClose === 'function'
+    ? !!J.opts.autoClose(info.result) : !!J.opts.autoClose;
+  if (J.node && close) closeJobNode(J);
   if (J.docked) {
     setStatus(J.title + ' — done', 'ok');
     // The chip is the only receipt a docked job has, so it lingers long enough
     // to be noticed and clicked, unless the job was meant to be invisible.
-    if (J.opts.autoClose) dockDrop(J);
+    if (close) dockDrop(J);
     else setTimeout(() => { if (J.finished && !J.node) dockDrop(J); }, 9000);
   }
   if (J.onDone) J.onDone(info.result);

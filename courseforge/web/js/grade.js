@@ -3272,8 +3272,20 @@ function doGrade(only) {
     : `${S.health.model}, ${visionModel()} for work with images`;
   const label = only ? `Grading ${n} student${n === 1 ? '' : 's'} with ${pair}`
     : `Auto-grading ${n} students with ${pair}`;
+  // The dialog closes itself when grading finishes cleanly: the roster is the
+  // receipt. If a student failed, it stays up so the failure is read.
+  const failedIn = draft => {
+    const rows = (draft && draft.students) || {};
+    const ids = only ? only.map(String) : Object.keys(rows);
+    return ids.filter(uid => (rows[uid] || {}).source === 'error').length;
+  };
   runJob(label, () => api(`/a/${courseId}/${assignmentId}/grade`, { body: { only } }),
-    () => openAssignment(courseId, assignmentId), { stoppable: true });
+    async draft => {
+      const bad = failedIn(draft);
+      await openAssignment(courseId, assignmentId);
+      if (bad) setStatus(`grading done; ${bad} student${bad === 1 ? '' : 's'} failed, see the log`, 'err');
+    },
+    { stoppable: true, autoClose: draft => !failedIn(draft) });
 }
 async function setModel(model, key = 'model') {
   const previous = S.health[key];

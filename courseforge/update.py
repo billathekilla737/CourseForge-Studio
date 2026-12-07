@@ -404,6 +404,18 @@ def _put_back(root: Path, saved: Path | None, paths: list) -> None:
             shutil.copy2(copy, root / path)
 
 
+def _newest(cfg) -> str:
+    """The branch head on GitHub right now, or "" if it cannot be asked."""
+    try:
+        repo, branch = _repo(cfg), _branch(cfg)
+        with _get(f"{API}/repos/{repo}/commits/{branch}", _token(cfg)) as resp:
+            head = json.loads(resp.read().decode("utf-8"))
+    except Exception:  # noqa: BLE001  the version the window saw still installs
+        return ""
+    sha = str((head or {}).get("sha") or "") if isinstance(head, dict) else ""
+    return sha if len(sha) == 40 and all(c in "0123456789abcdef" for c in sha.lower()) else ""
+
+
 def _uses_git(root: Path) -> bool:
     """A checkout git can actually read. A folder with .git copied onto a
     machine without git falls back to the zip path and its stamp."""
@@ -470,6 +482,15 @@ def apply(cfg, status: Status, root: Path | None = None,
     except ValueError as exc:
         return {"ok": False, "restart": False, "message": str(exc)}
     sha = status.latest_sha or status.latest
+    # The window checked when it opened, which can be hours ago. Installing
+    # what it saw then meant installing a version already behind: restart,
+    # "a newer version is available" again, and again while updates were
+    # coming out close together. Take the newest there is now.
+    newest = _newest(cfg)
+    if newest and newest[:7] != str(sha or "")[:7]:
+        log("a newer version came out since this window opened; getting that one…")
+        sha = newest
+    shown = newest[:7] if newest else (status.latest or "")
     if not sha:
         return {"ok": False, "restart": False,
                 "message": "No revision to fetch."}
@@ -534,9 +555,9 @@ def apply(cfg, status: Status, root: Path | None = None,
                     "message": f"Could not write the new files: {exc}. The app "
                                f"may be half-updated; re-run the update."}
 
-    write_stamp(root, status.latest or "")
+    write_stamp(root, shown)
     return {"ok": True, "restart": True,
-            "message": f"Updated to {status.latest or 'the latest version'}. "
+            "message": f"Updated to {shown or 'the latest version'}. "
                        f"{count} file(s) written. Restart to run it."}
 
 
@@ -558,9 +579,15 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
     if code != 0:
         return fail(f"git could not fetch the update: {_last_line(err)}")
 
-    # The revision the check reported, so the window installs what it showed.
-    # If the branch was rewound since and that commit is gone, take the head.
+    # The revision asked for, or the fetched head when that is newer on the
+    # same branch: a version that came out after the check is the one to
+    # install, or the next start offers an update again. If the branch was
+    # rewound and the commit is gone, the head.
     target = _target(root, sha)
+    if target != "FETCH_HEAD":
+        code, _out, _err = _run_git(root, "merge-base", "--is-ancestor", target, "FETCH_HEAD")
+        if code == 0:
+            target = _git(root, "rev-parse", "FETCH_HEAD").strip() or target
 
     # Asked before anything on disk changes, so a refusal leaves it exactly
     # as it was.

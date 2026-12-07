@@ -214,6 +214,22 @@ class AGoodUpdate(Base):
         self.assertEqual(stamp["revision"], "bbbbbbb")
         self.assertEqual(update.current_revision(self.tmp), "bbbbbbb")
 
+    def test_an_unzipped_copy_gets_the_newest_not_what_the_window_saw(self):
+        newest = "c" * 40
+        asked = []
+
+        def fake(url, token="", accept=""):
+            asked.append(url)
+            if "/commits/" in url:
+                return FakeResponse(json.dumps({"sha": newest}).encode())
+            return FakeResponse(archive())
+        self.addCleanup(setattr, update, "_get", update._get)
+        update._get = fake
+        out = update.apply(self.cfg, self.ready(), root=self.tmp)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertTrue(any(u.endswith("/zipball/" + newest) for u in asked), asked)
+        self.assertEqual(update.current_revision(self.tmp), "ccccccc")
+
     def test_a_folder_with_no_stamp_and_no_git_knows_nothing(self):
         self.assertEqual(update.current_revision(self.tmp), "")
 
@@ -584,6 +600,27 @@ class AGitCheckout(unittest.TestCase):
                          b"desktop edit\n")
         # A refusal leaves nothing staged behind it.
         self.assertEqual(git(self.work, "diff", "--cached", "--name-only"), "")
+
+    # Reported December 2026: update, restart, "a newer version is available"
+    # again, twice. The window checked once when it opened and installed that
+    # version, while newer ones had come out since.
+    def test_a_version_that_came_out_after_the_check_is_the_one_installed(self):
+        self.commit_upstream("README.md", b"first update\n")
+        status = update.check(self.cfg, root=self.work)
+        newer = self.commit_upstream("README.md", b"second update\n")
+        out = update.apply(self.cfg, status, root=self.work)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertEqual(self.head(self.work), newer)
+        self.assertFalse(update.check(self.cfg, root=self.work).available)
+
+    def test_the_newest_is_installed_even_when_github_cannot_be_asked_again(self):
+        self.commit_upstream("README.md", b"first update\n")
+        status = update.check(self.cfg, root=self.work)
+        newer = self.commit_upstream("README.md", b"second update\n")
+        update._get = lambda *a, **k: (_ for _ in ()).throw(OSError("offline"))
+        out = update.apply(self.cfg, status, root=self.work)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertEqual(self.head(self.work), newer)
 
     def test_it_fetches_the_pinned_repo_not_origin(self):
         src = Path(update.__file__).read_text(encoding="utf-8")

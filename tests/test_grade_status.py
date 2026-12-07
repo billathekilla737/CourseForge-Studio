@@ -337,7 +337,11 @@ class CanvasRead(unittest.TestCase):
         self.assertTrue(all(m == "GET" for m, _ in urls))
         self.assertTrue(all(u.startswith("/courses/101/students/submissions?") for _, u in urls))
         self.assertIn("student_ids%5B%5D=all", urls[0][1])
-        self.assertNotIn("include", urls[0][1])
+        # The comments come along, and nothing else: a student who put the work
+        # in the comment box has no submission, and is waiting all the same.
+        self.assertIn("include%5B%5D=submission_comments", urls[0][1])
+        for heavier in ("rubric_assessment", "submission_history", "include%5B%5D=user"):
+            self.assertNotIn(heavier, urls[0][1])
         # A dropped student's ungraded post is not work to grade: Canvas's own
         # count and the full sync both leave inactive enrollments out.
         self.assertTrue(all("enrollment_state=active" in u for _, u in urls))

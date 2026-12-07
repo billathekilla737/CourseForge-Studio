@@ -18,6 +18,7 @@ to draft.json and extracted.json.
 """
 from __future__ import annotations
 
+import re
 from datetime import datetime
 
 from . import curve, quizgrade
@@ -362,6 +363,50 @@ def student_still_open(info: dict, entry: dict | None = None,
     return _quiz_still_open(info) or info.get("canvas_score") is None
 
 
+# ------------------------------------------------- work turned in as a comment
+# Some students paste a link, or attach the file, in the comment box on the
+# submission instead of submitting. Canvas does not count that as a hand-in, so
+# they read as missing. The instructor asked for that work to be graded.
+_URL = re.compile(r"https?://[^\s<>\"'\)\]]+", re.I)
+
+
+def comment_work(sub: dict | None) -> list[dict]:
+    """The student's own submission comments that carry work: a link, or a
+    file attached to the comment. A comment with words only ("sorry it is
+    late") is not work, and neither is anything the instructor wrote."""
+    if not isinstance(sub, dict):
+        return []
+    uid = str(sub.get("user_id") or "")
+    out = []
+    for c in sub.get("submission_comments") or []:
+        if not isinstance(c, dict) or not uid or str(c.get("author_id") or "") != uid:
+            continue
+        text = str(c.get("comment") or "")
+        links = [u.rstrip(".,;:!?") for u in _URL.findall(text)]
+        files = [a for a in (c.get("attachments") or []) if isinstance(a, dict) and a.get("url")]
+        if links or files:
+            out.append({"at": c.get("created_at"), "text": text, "links": links,
+                        "attachments": files})
+    return out
+
+
+def handed_in_at(sub: dict | None):
+    """When the work came in: the submission, or else the first comment that
+    carried work."""
+    if not isinstance(sub, dict):
+        return None
+    if sub.get("submitted_at"):
+        return sub["submitted_at"]
+    stamps = sorted(str(w["at"]) for w in comment_work(sub) if w.get("at"))
+    return stamps[0] if stamps else None
+
+
+def comment_work_at(sub: dict | None):
+    """The latest comment that carried work, or None."""
+    stamps = sorted(str(w["at"]) for w in comment_work(sub) if w.get("at"))
+    return stamps[-1] if stamps else None
+
+
 def is_resubmission(info: dict) -> bool:
     """True when the score Canvas holds was given to an earlier attempt.
 
@@ -369,9 +414,18 @@ def is_resubmission(info: dict) -> bool:
     zero. Canvas says so with grade_matches_current_submission. A row read
     before that field was kept here falls back on the dates: back in the
     "submitted" state with a submit time after the grade.
+
+    Work posted in a comment after the grade counts too: Canvas has no
+    attempt for it, so the grade it holds (usually the missing-work zero) is
+    for nothing the student turned in.
     """
     if not isinstance(info, dict) or info.get("canvas_score") is None:
         return False
+    later = info.get("comment_work_at")
+    if later:
+        graded = info.get("canvas_graded_at")
+        if not graded or str(later) > str(graded):
+            return True
     match = info.get("canvas_grade_matches")
     if match is not None:
         return match is False
@@ -405,6 +459,10 @@ def work_status(sub: dict, assignment: dict | None = None) -> str | None:
         really = True
     if really and quizgrade.publisher_zero(sub, assignment):
         really = False
+    if not really and comment_work(sub):
+        # Turned in through the comment box. Canvas still calls it
+        # unsubmitted, or graded when a missing-work zero was posted.
+        return "graded" if sub.get("workflow_state") == "graded" else "submitted"
     return sub.get("workflow_state") if really else "unsubmitted"
 
 

@@ -574,6 +574,15 @@
     return '';
   }
 
+  /* Outside links a student posted in the comment box. Not fetched by the
+     Studio; here to click. Only http(s), and opened away from this page. */
+  function linksBox(r) {
+    const links = (r.comment_links || []).filter(u => /^https?:\/\//i.test(u));
+    if (!links.length) return '';
+    return `<p class="gaLinks">Links in their comment, not opened by the grader: ${links.map(u =>
+      `<a href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(clip(u, 70))}</a>`).join(' · ')}</p>`;
+  }
+
   function scoreText(r) {
     if (r.score == null) return '<span class="gaScore none">no score</span>';
     // Grades this app posts are whole points, so 16.5 earned posts as 17.
@@ -589,6 +598,7 @@
     const out = [];
     const graded = r.state === 'review' || r.state === 'approved';
     if (r.resubmitted) out.push('<span class="pill warn">resubmitted</span>');
+    if (r.by_comment) out.push('<span class="pill warn" title="Some or all of the work was posted in the comment box on the submission. It was graded; the comment asks them to use the submission box next time.">work in a comment</span>');
     if (r.late) out.push(`<span class="pill" title="${esc(r.late_note)}">late</span>`);
     if (graded && r.flagged && r.why) out.push(`<span class="pill warn" title="${esc(r.why)}">flagged: ${esc(clip(r.why, 60))}</span>`);
     else if (graded && r.flagged && !r.overlap_with.length) out.push('<span class="pill warn">flagged</span>');
@@ -629,7 +639,7 @@
     let body = '';
     if (r.state === 'no_score' || r.state === 'failed') {
       const reason = String(r.unscored_reason || r.why || 'No score was drafted').replace(/[.\s]+$/, '');
-      body = `<p class="gaWhy">${esc(reason)}. Open the student page to grade this one.</p>`;
+      body = `<p class="gaWhy">${esc(reason)}. Open the student page to grade this one.</p>${linksBox(r)}`;
     } else if (r.state === 'on_canvas') {
       body = '';
     } else {
@@ -654,7 +664,8 @@
         ${crit.length ? `<details class="gaRubric"><summary>${esc(clip(brief, 140))}</summary>
           <table><thead><tr><th>Criterion</th><th class="num">Points</th><th>Why</th></tr></thead>
           <tbody>${rubricRows}</tbody></table></details>` : ''}
-        ${r.flags && r.flags.length ? `<p class="gaFlags">${r.flags.map(f => esc(f)).join(' · ')}</p>` : ''}`;
+        ${r.flags && r.flags.length ? `<p class="gaFlags">${r.flags.map(f => esc(f)).join(' · ')}</p>` : ''}
+        ${linksBox(r)}`;
     }
     return `<article class="gaRow is-${esc(r.state)}" data-aid="${esc(a.id)}" data-uid="${esc(r.user_id)}">
       <div class="gaHead">${head(cid, a, r)}</div>

@@ -280,10 +280,12 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
 
     def grading_states(self, course_id: int | str, assignment_ids: list,
                        chunk: int = 20) -> list[dict]:
-        """Submission rows for several assignments at once, nothing attached.
+        """Submission rows for several assignments at once, with their comments.
 
         Workflow state, score, posted_at and the submit stamps are enough to
-        tell whether an assignment is graded. One course-wide call per twenty
+        tell whether an assignment is graded. The comments come along because a
+        student who put the work in the comment box has no submission and is
+        still waiting (gradesync.comment_work). One course-wide call per twenty
         assignments, instead of a full sync of each one. Reads only.
 
         Active enrollments only. Without that, `student_ids[]=all` also
@@ -294,9 +296,12 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         ids = [str(a) for a in assignment_ids if str(a).strip()]
         out: list[dict] = []
         for start in range(0, len(ids), max(1, chunk)):
+            # The comments too: a student who put the work in the comment box
+            # has no submission, and is waiting all the same.
             out.extend(self.paged(f"/courses/{course_id}/students/submissions",
                                   student_ids=["all"], enrollment_state="active",
-                                  assignment_ids=ids[start:start + chunk]))
+                                  assignment_ids=ids[start:start + chunk],
+                                  include=["submission_comments"]))
         return out
 
     def discussion_view(self, course_id: int | str, topic_id: int | str) -> dict:

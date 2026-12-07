@@ -356,6 +356,30 @@ for your review. Only a deliverable that was not turned in, or a flaw it can
 actually see, costs points. Student names are kept out of filenames sent to
 the model too, including ones joined with underscores (`Jacy_Ladner_Lantern.blend`).
 
+**Work turned in through a comment.** Some students paste a link, or attach
+the file, in the comment box on the submission instead of submitting. Canvas
+does not count that as a hand-in, so they used to show as missing. A student's
+own comment with a link or an attached file now counts as handing in: the
+first such comment is the hand-in time, so lateness is judged by it, and a
+grade Canvas already holds from before it (usually the missing-work zero) is
+treated like a resubmission and graded. Words alone ("sorry it is late") are
+not work, and your own comments never count.
+
+- Files attached to the comment, and links to files on your Canvas, are
+  downloaded and read like attachments.
+- Links to anywhere else (Google Drive, YouTube, Sketchfab) are **not
+  fetched**: a student's choice of address is not something to download onto
+  your computer. They are listed on the student page and in the Grade all
+  queue to click. Claude is told it could not open them, does not deduct for
+  what only they would show, and flags the student for you. A student whose
+  work is only an outside link is left for you to grade.
+- Claude grades the work without taking points off for where it was put, and
+  this sentence is added after its comment: *"Next time, please turn your work
+  in through the assignment's submission box (upload the file, or paste the
+  link there) instead of in a comment."* That comment is ticked to send, so the
+  push delivers it. It is added even to a full-marks grade with no other
+  comment, and is ready on a student left for you to grade by hand.
+
 A late submission is still graded as if it were on time. After the scores come
 back, the Studio reads this course's syllabus (the late-work section, not the
 opening) and applies that rule: 10% per day, a flat percent, or no late work

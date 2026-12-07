@@ -124,7 +124,8 @@ def light_infos(subs, assignment: dict | None = None,
         info.update({
             "user_id": uid,
             "status": gradesync.work_status(sub, assignment),
-            "submitted_at": sub.get("submitted_at"),
+            "submitted_at": gradesync.handed_in_at(sub),
+            "comment_work_at": gradesync.comment_work_at(sub),
             **gradesync.canvas_grade_fields(sub, None),
         })
         out[uid] = info

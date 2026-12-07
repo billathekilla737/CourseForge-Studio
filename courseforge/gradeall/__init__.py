@@ -988,6 +988,9 @@ def row_for(uid: str, entry: dict | None, info: dict | None, draft: dict) -> dic
         "graded_at": entry.get("graded_at"),
         "cost_usd": entry.get("cost_usd"),
         "conflict": bool(entry.get("conflict")),
+        # Work posted in the comment box: a tag, and the outside links to open.
+        "by_comment": bool(info.get("comment_work")),
+        "comment_links": [u for w in info.get("comment_work") or [] for u in w.get("links") or []],
     }
 
 

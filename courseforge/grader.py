@@ -312,6 +312,61 @@ def sync_assignment(cfg: Config, client: CanvasClient, store: Store,
 LARGE_CHOICES = ("all", "skip", "ask")
 
 
+def _comment_files(work: list[dict], cfg) -> tuple[list[dict], list[str]]:
+    """(Canvas files to download, links to anywhere else) from comment work.
+
+    A file attached to a comment, or a link to a file on this Canvas, is
+    downloaded and read like an attachment. Anything else is a link to the
+    outside world, and the student's choice of address is not something to
+    fetch onto the instructor's computer: it is listed for the instructor.
+    """
+    files: list[dict] = []
+    outside: list[str] = []
+    seen: set[str] = set()
+    hosts = getattr(cfg, "canvas_hosts", None)
+    for w in work or []:
+        for att in w.get("attachments") or []:
+            key = f"a{att.get('id') or len(seen)}"
+            if key in seen:
+                continue
+            seen.add(key)
+            files.append({"key": key, "url": att.get("url"), "size": att.get("size"),
+                          "name": att.get("display_name") or att.get("filename") or ""})
+        links = w.get("links") or []
+        html = "".join(f'<a href="{u}">{u}</a>' for u in links)
+        canvas = rce_file_refs(html, cfg.base_url, hosts) if links else []
+        inside = set()
+        for ref in canvas:
+            key = f"f{ref['file_id']}"
+            inside.update(u for u in links if f"/files/{ref['file_id']}" in u)
+            if key in seen:
+                continue
+            seen.add(key)
+            files.append({"key": key, "url": ref["url"], "size": 0, "name": ref.get("name") or ""})
+        for url in links:
+            if url not in inside and url not in outside:
+                outside.append(url)
+    return files, outside
+
+
+def _seconds_between(due, at) -> int:
+    """How many seconds `at` is after `due`; 0 when either is missing."""
+    def when(v):
+        text = str(v or "").strip()
+        if not text:
+            return None
+        try:
+            return datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    a, b = when(due), when(at)
+    if not a or not b:
+        return 0
+    if a.tzinfo is None or b.tzinfo is None:
+        a, b = a.replace(tzinfo=None), b.replace(tzinfo=None)
+    return int((b - a).total_seconds())
+
+
 def _attachment_dest(adir: Path, uid: str, att: dict, sdir: Path | None = None) -> Path:
     """files/<uid> - <name>/<file>. A copy an older sync left flat, as
     files/<uid>_<file>, is used where it is until the migration moves it."""
@@ -467,8 +522,33 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
         failed: list[str] = []
         rce_refs = (rce_file_refs(sub.get("body"), cfg.base_url, getattr(cfg, "canvas_hosts", None))
                     if _turned_in(sub) else [])
+        # Work the student put in the comment box instead of the submission:
+        # files attached to the comment, Canvas files it links to, and links
+        # to anywhere else, which are listed but never fetched.
+        in_comments = gradesync.comment_work(sub)
+        comment_files, comment_links = _comment_files(in_comments, cfg)
         sdir = (_student_dir(store, course_id, assignment_id, uid, sub)
-                if _turned_in(sub) and (sub.get("attachments") or rce_refs) else None)
+                if (_turned_in(sub) and (sub.get("attachments") or rce_refs)) or comment_files
+                else None)
+        labels: dict[str, str] = {}
+        for ref in comment_files:
+            safe = _file_name(ref["name"]) or f"file_{ref['key']}"
+            dest = sdir / f"comment{ref['key']}_{safe}"
+            want = int(ref.get("size") or 0)
+            if not dest.exists():
+                if choice == "skip" and want > MAX_DOWNLOAD_BYTES:
+                    failed.append(f"{safe} (from a comment; skipped: {_mb(want)} is over the "
+                                  f"{_mb(MAX_DOWNLOAD_BYTES)} limit)")
+                    continue
+                try:
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    client.download(ref["url"], dest)
+                except Exception as exc:  # noqa: BLE001
+                    progress(f"  could not download {safe} from a comment")
+                    failed.append(f"{safe} (from a comment, {exc})")
+                    continue
+            files.append(dest)
+            labels[str(dest)] = f"{safe} (attached to a comment)"
         if _turned_in(sub):
             for att in (sub.get("attachments") or []):
                 safe = _file_name(att.get("filename") or "") or "file"
@@ -533,7 +613,6 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
         # A zipped folder of scripts is one attachment holding the whole
         # submission, so unpack it and grade the contents rather than reporting
         # "no text extractor for .zip".
-        labels: dict[str, str] = {}
         for archive in [f for f in list(files) if f.suffix.lower() in ARCHIVE_EXT]:
             try:
                 # Next to the archive: the student's folder, or files/ for a
@@ -557,7 +636,7 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             # from an older sync; show the student's own filename either way.
             if part.label.startswith(f"{uid}_"):
                 part.label = part.label[len(uid) + 1:]
-            part.label = re.sub(r"^rce\d+_", "", part.label)
+            part.label = re.sub(r"^(rce|comment)\w*?\d+_", "", part.label)
         for note in failed:
             # Surface download failures as an unreadable part so the UI and the
             # grading prompt both know something is missing, rather than
@@ -574,6 +653,7 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             # A zero on a publisher project, often one left from before an
             # extension, is not a submission.
             really_submitted = False
+        by_comment = bool(in_comments) and not really_submitted
         entry = {
             "user_id": uid,
             "name": name,
@@ -613,6 +693,30 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             "sheets": [], "models": [],
             "_files_dir": str(adir / "files"),
         }
+        if in_comments:
+            entry["comment_work"] = [{"at": w.get("at"), "text": w.get("text") or "",
+                                      "links": [u for u in w.get("links") or []
+                                                if u in comment_links]}
+                                     for w in in_comments]
+            entry["comment_work_at"] = gradesync.comment_work_at(sub)
+            for url in comment_links:
+                entry["parts"].append({
+                    "label": f"Link in a submission comment: {url}", "kind": LINKED_KIND,
+                    "note": "it points outside Canvas, so nothing was downloaded. Open it "
+                            "and grade what it shows yourself",
+                    "words": 0, "text": "", "path": None,
+                    "data": {"video": False, "url": url}})
+        if by_comment:
+            # Canvas has no submission, so its own status, time and late flag
+            # describe nothing. The first comment with work in it is the hand-in.
+            at = gradesync.handed_in_at(sub)
+            entry["status"] = "graded" if sub.get("workflow_state") == "graded" else "submitted"
+            entry["submitted_at"] = at
+            due = sub.get("cached_due_date") or assignment.get("due_at")
+            late_s = _seconds_between(due, at)
+            entry["late"] = late_s > 0
+            entry["seconds_late"] = max(0, late_s)
+            entry["by_comment"] = True
         if really_submitted and "external_tool" in (assignment.get("submission_types") or []):
             entry["external_tool"] = True
         if uid in discussion:
@@ -907,6 +1011,26 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     lines.append(work if work.strip() else "(nothing submitted)")
     lines.append("")
 
+    if entry.get("comment_work"):
+        lines.append("## Work the student put in a submission comment")
+        lines.append(
+            "This student turned in some or all of the work through the comment "
+            "box on the submission instead of the submission itself. Grade it as "
+            "part of the submission, and do not take points off for where it was "
+            "put. Files attached to or linked from those comments on this Canvas "
+            "are read above with the rest of the work. A link to anywhere else "
+            "could not be opened here: do not deduct for what only it would show, "
+            "say in the rationale that you could not open it, and set needs_human "
+            "true. Do not mention in your comment where the work was turned in; a "
+            "sentence about that is added to the comment for you.")
+        own = entry.get("name") or ""
+        for w in entry["comment_work"]:
+            said = str(w.get("text") or "").strip()
+            if pseud is not None:
+                said = pseud.scrub(pseud.scrub_roster(said), own_name=own)
+            lines.append(f"- comment posted {w.get('at') or ''}: {said[:2000]}")
+        lines.append("")
+
     facts = image_facts(entry.get("images") or [], pseud, entry.get("name") or "")
     if facts:
         lines.append("## Measured from the image files the student submitted")
@@ -1082,6 +1206,12 @@ def safe_filename(name: str, pseud, own_name: str = "") -> str:
     return clean + (f".{ext}" if ext else "")
 
 
+COMMENT_SUBMISSION_NOTE = (
+    "Next time, please turn your work in through the assignment's submission box "
+    "(upload the file, or paste the link there) instead of in a comment.")
+COMMENT_WORK_FLAG = "work was turned in through a submission comment"
+
+
 # An image no bigger than this on either side is texture-sized: its colours
 # are counted. Bigger ones are screenshots and renders, where a count says
 # nothing about what the student made.
@@ -1161,8 +1291,16 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         videos = entry.get("videos") or []
         elsewhere = [p.get("label") for p in entry.get("parts") or []
                      if isinstance(p, dict) and p.get("kind") == LINKED_KIND]
+        links = [((p.get("data") or {}).get("url")) for p in entry.get("parts") or []
+                 if isinstance(p, dict) and p.get("kind") == LINKED_KIND
+                 and (p.get("data") or {}).get("url")]
         if entry.get("status") == "unsubmitted":
             reason = "no submission"
+        elif links and not videos:
+            # The address is kept as typed: lower-casing it breaks a Drive link.
+            reason = ("the work is a link in a submission comment, which this tool does "
+                      f"not open: {links[0]} - open it and grade it yourself")
+            videos = []
         elif elsewhere and not videos:
             reason = f"{elsewhere[0].lower()} - open it in SpeedGrader and grade it yourself"
             videos = elsewhere
@@ -1179,6 +1317,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         # describes the students who did the work rather than the ones who did
         # not. Posting a zero is a policy decision for the instructor to make in
         # Canvas, not something to assume during grading.
+        # Left to the instructor because the work is only a link in a comment:
+        # the reminder is ready, so a hand grade sends it too.
+        remind = bool(entry.get("comment_work")) and entry.get("status") != "unsubmitted"
         return {
             **base,
             "source": "auto-skip",
@@ -1186,7 +1327,8 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             "total": None,
             "unscored_reason": reason,
             "rationales": {},
-            "comment": "",
+            "comment": COMMENT_SUBMISSION_NOTE if remind else "",
+            **({"post_comment": True} if remind else {}),
             # The reason already names the video, so it is not repeated here.
             "flags": [reason] + ([f"{len(entry.get('images', []))} image(s) to read"]
                                  if entry.get("images") else []),
@@ -1208,6 +1350,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         reason = ("could not read " + "; ".join(broken)
                   + " - re-sync the assignment, then re-grade this student")
         _item(progress, label, "skipped", reason[:80], finished=True)
+        # Left to the instructor because the work is only a link in a comment:
+        # the reminder is ready, so a hand grade sends it too.
+        remind = bool(entry.get("comment_work")) and entry.get("status") != "unsubmitted"
         return {
             **base,
             "source": "auto-skip",
@@ -1215,7 +1360,8 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             "total": None,
             "unscored_reason": reason,
             "rationales": {},
-            "comment": "",
+            "comment": COMMENT_SUBMISSION_NOTE if remind else "",
+            **({"post_comment": True} if remind else {}),
             "flags": ["document could not be read"],
             "confidence": "low",
             "needs_human": True,
@@ -1406,6 +1552,16 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
                       for cid, text in rationales.items()}
         spend += float(edited.get("cost_usd") or 0.0)
 
+    # Asked for by the instructor: work found in a comment is graded, and the
+    # student is asked to use the submission box next time. Added after the
+    # editing pass, in the instructor's words, so it is always the same.
+    if entry.get("comment_work"):
+        # Full marks usually comes back with no comment at all (nothing cost
+        # points), and that student is just as much one to remind.
+        comment = (comment.rstrip() + " " + COMMENT_SUBMISSION_NOTE
+                   if comment.strip() else COMMENT_SUBMISSION_NOTE)
+        flags = [*flags, COMMENT_WORK_FLAG] if COMMENT_WORK_FLAG not in flags else flags
+
     confidence = ("low" if (repaired or missing)
                   else str(data.get("confidence") or "medium"))
     if entry.get("videos_read"):
@@ -1429,6 +1585,10 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         "images_sent": len(images),
         "humanized": edited,
     }
+    if entry.get("comment_work"):
+        # The note has to reach the student to do its job, so this comment is
+        # ticked to send. Every other Claude comment stays off until ticked.
+        out["post_comment"] = True
     if grade_written:
         out["quiz_auto_score"] = quiz.get("auto_score")
         out["quiz_written_score"] = round(

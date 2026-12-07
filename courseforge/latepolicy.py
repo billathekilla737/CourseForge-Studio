@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from typing import Callable
 
+from . import runblock
+
 # Titles and bodies that are how this course treats late work — not "later in
 # the term" and not a guess.
 LATE_HINT = re.compile(
@@ -376,8 +378,37 @@ def _name_variants(student: dict) -> list[str]:
     return [n for n in sorted(found, key=len, reverse=True) if n]
 
 
-def waives_everyone(instructions: str) -> bool:
+def _claude_reading(instructions: str) -> tuple[str, dict | None]:
+    """(the words the phrase rules still read, Claude's reading of the rest).
+
+    A Grade all block that carries a reading of its own words is settled by
+    that reading: Claude read those words once, before the run, and the
+    instructor saw what it understood. Only the assignment's own notes are
+    left to the phrase rules then. A block with no reading, or a reading of
+    other words, is read by the phrase rules like everything else.
+    """
     text = instructions or ""
+    if runblock.BEGIN not in text:
+        return text, None
+    own, _said, reading = runblock.split(text)
+    return (own, reading) if reading else (text, None)
+
+
+def _named(names: list, student: dict) -> bool:
+    wanted = {" ".join(str(n).split()).lower() for n in names or [] if str(n).strip()}
+    if not wanted or not student:
+        return False
+    have = {v.lower() for v in _name_variants(student)}
+    nick = _nick(student)
+    if nick:
+        have.add(nick.lower())
+    return bool(wanted & have)
+
+
+def waives_everyone(instructions: str) -> bool:
+    text, reading = _claude_reading(instructions)
+    if reading and reading["scope"] == "all":
+        return True
     if _DONT_WAIVE.search(text):
         return False
     for match in _WAIVE_ALL.finditer(text):
@@ -411,11 +442,16 @@ def waiver(instructions: str, student: dict | None, *, addressed: bool = False) 
 
     A name in the instructions ("ignore Jane Doe's tardy submission") lifts
     only that person. A sentence with no name lifts the whole assignment.
+    A Grade all block Claude has read goes by that reading (_claude_reading).
     """
-    text = instructions or ""
+    text, reading = _claude_reading(instructions)
+    student = student or {}
+    if reading and reading["scope"] == "all":
+        return "Late penalty waived for this run by your instructions."
+    if reading and reading["scope"] == "some" and _named(reading["names"], student):
+        return "Late penalty waived for this student by your instructions."
     if not text.strip():
         return ""
-    student = student or {}
     needles = list(_name_variants(student))
     nick = _nick(student)
     # A one-word nickname is not a full name, so it is not in the list above.

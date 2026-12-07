@@ -40,7 +40,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from .. import curve, gradesync, grader, llm, quizgrade
+from .. import curve, gradesync, grader, latepolicy, llm, nicknames, quizgrade, runblock
+from ..pseudonym import Pseudonymizer
 
 FILE = "grade_all.json"
 
@@ -53,9 +54,11 @@ SKIP_OFFLINE = "Nothing is turned in online for this one."
 
 
 # The marked block in an assignment's instructions that Grade all owns.
-BLOCK_BEGIN = "[Grade all: for every assignment in the run]"
-BLOCK_END = "[end of Grade all instructions]"
+BLOCK_BEGIN = runblock.BEGIN
+BLOCK_END = runblock.END
 MAX_INSTRUCTIONS = 8000
+# Readings of instruction texts kept in grade_all.json, newest last.
+KEEP_READINGS = 20
 
 
 class Refused(RuntimeError):
@@ -103,24 +106,15 @@ def _same(a, b) -> bool:
 
 # ---------------------------------------------------------------- instructions
 def split_instructions(text: str) -> tuple[str, str]:
-    """(the assignment's own instructions, the Grade all block's text)."""
-    text = str(text or "")
-    start = text.find(BLOCK_BEGIN)
-    if start < 0:
-        return text.strip(), ""
-    end = text.find(BLOCK_END, start)
-    inner = text[start + len(BLOCK_BEGIN):end if end >= 0 else len(text)]
-    rest = text[:start] + (text[end + len(BLOCK_END):] if end >= 0 else "")
-    return rest.strip(), inner.strip()
+    """(the assignment's own instructions, the Grade all block's words)."""
+    own, said, _reading = runblock.split(text)
+    return own, said
 
 
-def merge_instructions(own: str, block: str) -> str:
-    """An assignment's instructions with the Grade all block at the end."""
-    own, block = str(own or "").strip(), str(block or "").strip()
-    if not block:
-        return own
-    marked = f"{BLOCK_BEGIN}\n{block}\n{BLOCK_END}"
-    return f"{own}\n\n{marked}" if own else marked
+def merge_instructions(own: str, block: str, reading: dict | None = None) -> str:
+    """An assignment's instructions with the Grade all block at the end, and
+    Claude's reading of the block's words when there is one."""
+    return runblock.compose(own, block, reading)
 
 
 def _clean(text) -> str:
@@ -128,7 +122,7 @@ def _clean(text) -> str:
     if len(text) > MAX_INSTRUCTIONS:
         raise Refused(f"The instructions are {len(text)} characters long; keep them "
                       f"under {MAX_INSTRUCTIONS}.")
-    if BLOCK_BEGIN in text or BLOCK_END in text:
+    if BLOCK_BEGIN in text or BLOCK_END in text or runblock.READ_PREFIX in text:
         raise Refused("The instructions contain Grade all's own marker line. Take it out "
                       "and try again.")
     return text
@@ -155,25 +149,153 @@ def _save_instructions(app, course_id, assignment_id, text: str) -> bool:
     return changed
 
 
-def set_run_instructions(app, course_id, assignment_ids, text) -> list[str]:
+def set_run_instructions(app, course_id, assignment_ids, text,
+                         reading: dict | None = None) -> list[str]:
     """Put this run's instructions into each assignment, replacing an older
-    block. Empty text takes the block out. Returns the ids that changed."""
+    block. Empty text takes the block out. With `reading` (Claude's, of these
+    words), the block records it and the late waiver follows it. Returns the
+    ids that changed."""
     text = _clean(text)
+    keep = reading if reading and reading.get("source") == "claude" else None
     changed = []
     for aid in assignment_ids:
         own, _old = split_instructions(app.store.instructions(course_id, aid))
-        if _save_instructions(app, course_id, aid, merge_instructions(own, text)):
+        if _save_instructions(app, course_id, aid, merge_instructions(own, text, keep)):
             changed.append(str(aid))
     return changed
 
 
 def set_notes(app, course_id, assignment_id, text) -> dict:
     """An assignment's own notes, edited from the plan. The Grade all block
-    in the same file is kept as it is."""
+    in the same file, with its reading, is kept exactly as it is."""
     text = _clean(text)
-    _own, block = split_instructions(app.store.instructions(course_id, assignment_id))
-    _save_instructions(app, course_id, assignment_id, merge_instructions(text, block))
+    current = app.store.instructions(course_id, assignment_id)
+    _save_instructions(app, course_id, assignment_id, runblock.with_own(current, text))
     return {"ok": True, "assignment_id": str(assignment_id), "notes": text}
+
+
+# ------------------------------------------------- Claude reads the late part
+READ_SYSTEM = (
+    "You read an instructor's grading instructions for a batch grading run and "
+    "report one thing: what they say about late penalties. You never see student "
+    "work. Reply with JSON only.")
+
+READ_PROMPT = """These are the instructor's own instructions for grading every assignment in this run.
+Students, where named, appear as tags like S-014.
+
+<instructions>
+{text}
+</instructions>
+
+Question: do these instructions lift the late penalty (points taken off because work was handed in late)?
+
+Reply with JSON only:
+{{"late": "all" | "some" | "none", "students": ["S-014"], "why": "one short sentence that quotes the words you went by"}}
+
+- "all": no late penalty for anyone. For example "ignore late grades", "do not take off any points for submissions being late", "grade it all as if it were on time".
+- "some": lifted only for the students named. List their tags in "students".
+- "none": nothing about lateness, keep the penalty, or unclear. When unsure, answer "none" and say in "why" what was unclear.
+Lateness is the only question. Leniency about anything else (file names, formatting, length) is not a late waiver."""
+
+
+def _summary(reading: dict) -> str:
+    scope, names = reading.get("scope"), reading.get("names") or []
+    if scope == "all":
+        return "Late penalty: waived for every assignment in this run."
+    if scope == "some":
+        shown = " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+        return f"Late penalty: waived only for {shown}."
+    return ("Late penalty: not waived. It applies as the syllabus says, unless an "
+            "assignment's own notes lift it.")
+
+
+def _roster(app, course_id) -> list:
+    """The class list on this computer, fetched once if it is not here yet:
+    names in the instructions are swapped for tags against it."""
+    roster = app.store.students(course_id) or []
+    if roster:
+        return roster
+    roster = app.client.students(course_id) or []
+    if roster:
+        app.store.save_students(course_id, roster)
+    return roster
+
+
+def _phrase_reading(text: str, key: str, why: str) -> dict:
+    reading = {"key": key, "scope": "all" if latepolicy.waives_everyone(text) else "none",
+               "names": [], "source": "phrases", "error": why}
+    reading["summary"] = (
+        f"Claude could not read these instructions just now ({why}). The built-in "
+        f"phrase rules will be used instead. " + _summary(reading))
+    return reading
+
+
+def read_instructions(app, course_id, text, log=None) -> dict:
+    """What this run's instructions say about late penalties, as Claude reads
+    them. One call for the whole run, from the instructor's words alone, with
+    names swapped for tags. Kept per wording, so the run uses the reading the
+    instructor saw. If Claude cannot be asked, the phrase rules answer, and
+    that is not kept: the next look asks Claude again.
+    """
+    log = log or (lambda *_a, **_k: None)
+    text = _clean(text)
+    if not text:
+        return {"key": "", "scope": "none", "names": [], "source": "empty",
+                "summary": "No instructions for this run. Each assignment goes by its "
+                           "own notes and the syllabus."}
+    key = runblock.key_of(text)
+    store, cfg = app.store, app.cfg
+    batch = load(store, course_id)
+    readings = batch.get("readings") if isinstance(batch.get("readings"), dict) else {}
+    if isinstance(readings.get(key), dict) and readings[key].get("source") == "claude":
+        return readings[key]
+
+    private = bool(getattr(cfg, "pseudonymize", True))
+    try:
+        roster = _roster(app, course_id) if private else []
+    except Exception as exc:  # noqa: BLE001
+        return _phrase_reading(text, key, f"the class list could not be read, so the "
+                                          f"instructions were not sent: {_first(exc)}")
+    if private and not roster:
+        return _phrase_reading(text, key, "the class list is empty here, so the "
+                                          "instructions were not sent")
+    pseud = Pseudonymizer(roster, enabled=private)
+    sent = nicknames.redact(pseud.scrub_roster(text), pseud) if private else text
+    log("Reading your instructions for anything about late work")
+    try:
+        model = getattr(cfg, "humanize_model", "") or "sonnet"
+        out = llm.run(READ_PROMPT.format(text=sent), model=model, timeout_s=180,
+                      system=READ_SYSTEM, expect_json=True)
+        data = out.data if isinstance(getattr(out, "data", None), dict) else llm.parse_json(out.text)
+    except llm.NotLoggedIn as exc:
+        return _phrase_reading(text, key, f"Claude is not signed in: {_first(exc)}")
+    except Exception as exc:  # noqa: BLE001
+        return _phrase_reading(text, key, _first(exc))
+    if not isinstance(data, dict) or data.get("late") not in ("all", "some", "none"):
+        return _phrase_reading(text, key, "its answer could not be read")
+
+    names = []
+    for item in data.get("students") or []:
+        who = pseud.identities.get(str(item).strip(), {}).get("name") if private else str(item)
+        if who and who not in names:
+            names.append(who)
+    scope = data["late"]
+    if scope == "some" and not names:
+        scope = "none"
+    reading = {"key": key, "scope": scope, "names": names if scope == "some" else [],
+               "why": str(data.get("why") or "")[:300], "source": "claude"}
+    if private and reading["why"]:
+        # Its sentence quotes the tags it was shown; the page shows names.
+        for tag, who in pseud.identities.items():
+            reading["why"] = reading["why"].replace(tag, who.get("name") or tag)
+    reading["summary"] = _summary(reading)
+    readings[key] = reading
+    for old in list(readings)[:-KEEP_READINGS]:
+        readings.pop(old, None)
+    batch = load(store, course_id)
+    batch["readings"] = readings
+    save(store, course_id, batch)
+    return reading
 
 
 # ------------------------------------------------------------------- the file
@@ -395,6 +517,10 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     if not wanted:
         raise Refused("None of the picked assignments can be graded here.")
     text = None if instructions is None else _clean(instructions)
+    # The reading shown on the ask screen, from the cache; asked here only if
+    # the page never got one. Before the queue file is loaded below, because
+    # asking saves into that file.
+    reading = read_instructions(app, course_id, text, log) if text else None
 
     started_at = _now()
     since = _when(started_at)
@@ -404,7 +530,10 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     batch["stopped"] = False
     if text is not None:
         batch["instructions"] = text
-        changed = set_run_instructions(app, course_id, wanted, text)
+        batch["reading"] = reading
+        if reading:
+            log(reading.get("summary") or "")
+        changed = set_run_instructions(app, course_id, wanted, text, reading)
         if changed:
             log(f"Instructions for this run {'added to' if text else 'taken out of'} "
                 f"{len(changed)} assignment(s)")
@@ -624,6 +753,7 @@ def queue(app, course_id) -> dict:
     return {"course_id": str(course_id), "started_at": batch.get("started_at"),
             "finished_at": batch.get("finished_at"), "stopped": bool(batch.get("stopped")),
             "instructions": str(batch.get("instructions") or ""),
+            "reading": batch.get("reading") if isinstance(batch.get("reading"), dict) else None,
             "assignments": out, "counts": _counts(out)}
 
 

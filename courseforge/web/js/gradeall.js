@@ -164,12 +164,13 @@
         <p class="hint">Read for every assignment below, on top of its own notes. They
           override the rubric where the two disagree, the same as the instructions box on an
           assignment page, and they stay on each assignment for later re-grades until the next
-          run replaces them. "Ignore late grades" (or "don't take points off for late work")
-          lifts the late penalty for every assignment in the run. Names are swapped for tags
-          before anything is sent.</p>
+          run replaces them. Claude reads what you write here for anything about late work and
+          says below what it understood; that reading decides the late penalty for the run.
+          Names are swapped for tags before anything is sent.</p>
         <textarea id="gaInstr" rows="5" maxlength="8000"
-          placeholder="For example: Ignore late grades. Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
+          placeholder="For example: Do not take off any points for submissions being late. Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
           esc(state.text || '')}</textarea>
+        <p id="gaLate" class="gaLate" aria-live="polite"></p>
       </section>
       <div class="gaNotesHead">Each assignment's own notes</div>
       <table class="gaPlanTable gaNotesTable"><tbody>${chosen.map(a => `<tr>
@@ -192,15 +193,65 @@
         <button class="btn primary" id="gaStart" type="button">Start grading ${esc(plural(n, 'submission'))}</button>
       </div>`;
     const box = $('#gaInstr');
-    box.oninput = () => { state.text = box.value; };
+    const start = $('#gaStart');
+    const late = $('#gaLate');
     wireNotes(dialog, cid, plan.assignments || []);
     $('#gaBack').onclick = () => { state.text = box.value; paintPick(dialog, cid, plan, state); };
     $('#gaPlanCancel').onclick = () => closeModal();
-    $('#gaStart').onclick = () => {
+
+    /* Claude reads the box once per wording, a moment after typing stops.
+       Start waits for that reading, so the run never goes by words nobody
+       has seen understood. The server keeps the reading per wording and the
+       run uses the same one. */
+    let timer = null, seq = 0;
+    const paintReading = r => {
+      const cls = r.source === 'phrases' ? 'warn' : r.scope === 'none' || r.source === 'empty' ? '' : 'good';
+      late.className = 'gaLate ' + cls;
+      late.innerHTML = `<b>${esc(r.summary || '')}</b>${r.why
+        ? `<span class="gaWhyRead">Claude's reading: ${esc(r.why)}</span>` : ''}${
+        r.source === 'claude' ? '<span class="gaWhyRead">Not what you meant? Reword it and it is read again.</span>' : ''}`;
+    };
+    const readNow = async () => {
+      const text = box.value.trim();
+      const mine = ++seq;
+      if (!text) {
+        paintReading({ source: 'empty', summary: "No instructions for this run. Each assignment goes by its own notes and the syllabus." });
+        start.disabled = false;
+        return;
+      }
+      start.disabled = true;
+      late.className = 'gaLate';
+      late.textContent = 'Claude is reading your instructions for anything about late work…';
+      try {
+        const { job } = await api(base(cid) + '/read', { body: { text } });
+        const info = await pollJob(job);
+        if (mine !== seq || !dialog.isConnected) return;
+        if (!info || info.state !== 'done') throw new Error((info && info.error) || 'no answer');
+        paintReading(info.result || {});
+      } catch (err) {
+        if (mine !== seq || !dialog.isConnected) return;
+        paintReading({ source: 'phrases', summary: 'Could not ask Claude (' + firstLine(err.message)
+          + '). The built-in phrase rules will decide the late penalty.' });
+      }
+      start.disabled = false;
+    };
+    box.oninput = () => {
+      state.text = box.value;
+      start.disabled = true;
+      seq++;
+      late.className = 'gaLate';
+      late.textContent = 'Waiting for you to finish typing…';
+      clearTimeout(timer);
+      timer = setTimeout(readNow, 900);
+    };
+    start.onclick = () => {
+      if (start.disabled) return;
+      clearTimeout(timer);
       const text = box.value.trim();
       closeModal();
       startRun(cid, ids, n, chosen.length, text);
     };
+    readNow();
     box.focus();
   }
 
@@ -363,9 +414,12 @@
       </div>`;
 
     const sections = assignments.map(a => section(cid, a)).filter(Boolean).join('');
+    const read = data.reading && data.reading.summary
+      ? `<p class="gaRunRead">${esc(data.reading.summary)}</p>` : '';
     const told = data.instructions
-      ? `<details class="gaRunInstr"><summary>Instructions for the last run</summary>
-          <p>${esc(data.instructions)}</p></details>` : '';
+      ? `<details class="gaRunInstr"><summary>Instructions for the last run${
+          data.reading && data.reading.scope === 'all' ? ' · late penalty waived' : ''}</summary>
+          <p>${esc(data.instructions)}</p>${read}</details>` : '';
     host.innerHTML = stats + told + chips + (sections || `<p class="hint gaNone">No one here matches
       this filter.</p>`);
     wire(cid);

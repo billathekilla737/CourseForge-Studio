@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from courseforge import confirm, gradeall, grader
+from courseforge import confirm, gradeall, grader, latepolicy
 from tests.test_grade_review import bare_app
 
 RUBRIC = [{"id": "c1", "label": "Form", "points": 10.0, "ratings": []},
@@ -369,6 +369,110 @@ class IgnoreLateGradesForTheRun(unittest.TestCase):
         self.assertIn("penalty waived by the instructor", prompt)
 
 
+class ClaudeReadsTheLatePart(unittest.TestCase):
+    """Asked for after a phrase list missed "Do not take off any points for
+    submissions being late." Claude reads the run's instructions once, before
+    the run, from the instructor's words alone; its reading is what applies."""
+
+    ROSTER = [{"id": 7, "name": "Aedan Ford", "sortable_name": "Ford, Aedan"},
+              {"id": 8, "name": "Jane Doe", "sortable_name": "Doe, Jane"}]
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = bare_app(self.tmp)
+        self.app.cfg.pseudonymize = True
+        store = self.app.store
+        store.save_students("1", self.ROSTER)
+        late = lambda uid, name: {**info(uid), "name": name, "late": True,  # noqa: E731
+                                  "seconds_late": 2 * 86400}
+        store.save_extracted("1", "10", {"7": late("7", "Aedan Ford"), "8": late("8", "Jane Doe")})
+        penalty = {"applied": True, "points": 72, "summary": "late work is not accepted"}
+        store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20, "students": {
+            "7": scored("7", total=18, late_penalty=dict(penalty)),
+            "8": scored("8", total=18, late_penalty=dict(penalty))}})
+        self.sent = []
+
+    def claude(self, answer):
+        def run(prompt, **_k):
+            self.sent.append(prompt)
+            return type("R", (), {"data": answer, "text": ""})()
+        return mock.patch.object(gradeall.llm, "run", side_effect=run)
+
+    def penalty(self, uid):
+        return self.app.store.draft("1", "10")["students"][uid]["late_penalty"]
+
+    def apply(self, text, answer):
+        with self.claude(answer):
+            reading = gradeall.read_instructions(self.app, "1", text)
+        gradeall.set_run_instructions(self.app, "1", ["10"], text, reading)
+        return reading
+
+    def test_wording_no_phrase_rule_knows_is_still_understood(self):
+        text = "Late stuff is fine this once, full marks either way."
+        self.assertFalse(latepolicy.waives_everyone(text))
+        reading = self.apply(text, {"late": "all", "students": [], "why": "late stuff is fine"})
+        self.assertEqual(reading["summary"], "Late penalty: waived for every assignment in this run.")
+        self.assertFalse(self.penalty("7")["applied"])
+        self.assertFalse(self.penalty("8")["applied"])
+
+    def test_claude_saying_no_stands_even_where_a_phrase_would_match(self):
+        text = "Ignore late grades from the snow day only if they emailed me first."
+        self.apply(text, {"late": "none", "students": [], "why": "conditional"})
+        self.assertTrue(self.penalty("7")["applied"])
+
+    def test_one_named_student_only(self):
+        text = "Jane Doe had an extension, so nothing off for her being late."
+        reading = self.apply(text, {"late": "some", "students": ["S-002"], "why": "S-002 had an extension"})
+        self.assertEqual(reading["names"], ["Jane Doe"])
+        self.assertIn("Jane Doe", reading["why"])
+        self.assertTrue(self.penalty("7")["applied"])
+        self.assertFalse(self.penalty("8")["applied"])
+
+    def test_names_never_reach_claude(self):
+        self.apply("Jane Doe had an extension.", {"late": "some", "students": ["S-002"], "why": ""})
+        self.assertNotIn("Jane", self.sent[0])
+        self.assertIn("S-002", self.sent[0])
+
+    def test_it_is_asked_once_per_wording(self):
+        with self.claude({"late": "all", "students": [], "why": "x"}):
+            gradeall.read_instructions(self.app, "1", "Ignore late grades.")
+            gradeall.read_instructions(self.app, "1", "Ignore late grades.")
+        self.assertEqual(len(self.sent), 1)
+
+    def test_no_claude_falls_back_to_the_phrase_rules_and_says_so(self):
+        with mock.patch.object(gradeall.llm, "run", side_effect=RuntimeError("timed out")):
+            reading = gradeall.read_instructions(
+                self.app, "1", "Do not take off any points for submissions being late.")
+        self.assertEqual(reading["source"], "phrases")
+        self.assertEqual(reading["scope"], "all")
+        self.assertIn("could not read", reading["summary"])
+        gradeall.set_run_instructions(self.app, "1", ["10"],
+                                      "Do not take off any points for submissions being late.",
+                                      reading)
+        self.assertFalse(self.penalty("7")["applied"])
+
+    def test_editing_the_words_on_the_assignment_drops_the_reading(self):
+        self.apply("Late stuff is fine this once.", {"late": "all", "students": [], "why": ""})
+        text = self.app.store.instructions("1", "10")
+        edited = text.replace("Late stuff is fine this once.", "Grade the .blend first.")
+        self.assertEqual(latepolicy.waiver(edited, {"name": "Aedan Ford"}), "")
+        self.assertIn("waived", latepolicy.waiver(text, {"name": "Aedan Ford"}))
+
+    def test_the_run_writes_the_reading_the_page_showed(self):
+        app = FakeApp(self.tmp, ROWS)
+        app.store = self.app.store
+        app.cfg = self.app.cfg
+        with self.claude({"late": "all", "students": [], "why": "x"}):
+            gradeall.read_instructions(app, "1", "Late stuff is fine.")
+        with mock.patch.object(grader, "sync_assignment", return_value={}), \
+                mock.patch.object(grader, "grade_assignment", return_value={}), \
+                mock.patch.object(gradeall.llm, "run", side_effect=AssertionError("asked twice")):
+            gradeall.run(app, "1", ["10"], None, "Late stuff is fine.")
+        self.assertIn("read by Claude: waived for everyone", app.store.instructions("1", "10"))
+        self.assertEqual(gradeall.queue(app, "1")["reading"]["scope"], "all")
+
+
 class RecordingCanvas:
     def __init__(self):
         self.grades: list[tuple] = []
@@ -490,8 +594,15 @@ class ThePageIsWired(unittest.TestCase):
         self.assertIn("paintAsk(dialog, cid, plan, state)", pick)
         self.assertNotIn("startRun(", pick)
         self.assertIn('id="gaInstr"', ask)
-        self.assertIn("$('#gaStart').onclick", ask)
+        self.assertIn("const start = $('#gaStart');", ask)
+        self.assertIn("start.onclick", ask)
         self.assertIn("startRun(cid, ids, n, chosen.length, text)", ask)
+
+    def test_start_waits_for_claudes_reading(self):
+        ask = self.ga[self.ga.index("function paintAsk("):self.ga.index("function notesButton(")]
+        self.assertIn('id="gaLate"', ask)
+        self.assertIn("/read'", ask)
+        self.assertIn("start.disabled = true", ask)
 
     def test_the_plan_sends_its_instructions(self):
         self.assertIn('id="gaInstr"', self.ga)

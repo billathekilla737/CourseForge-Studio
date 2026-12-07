@@ -520,17 +520,38 @@ than working through one assignment at a time.
    points off for file names"), and each ticked assignment's own notes, with
    **Edit notes** (or **Add notes**) to read or change them right there.
    **Back** returns to the list with your text kept, and only **Start
-   grading** begins the run. Both kinds of instruction are the same
-   kind of instruction as the box on an assignment page: they override the
-   rubric where the two disagree, "ignore late grades" (or "don't take points
-   off for late work", "no late penalty", "grade it as if it were on time")
-   lifts the late penalty, and names are swapped for tags before anything is
-   sent. The run's
-   text is saved into each ticked assignment's instructions as a marked block
-   (`[Grade all: for every assignment in the run]`), so a later re-grade of one
-   student follows the same rules. The next Grade all replaces that block
-   rather than adding another, an empty box takes it out of the assignments
-   that run touches, and the box opens with what you wrote last time.
+   grading** begins the run. Both kinds of instruction are the same kind as
+   the box on an assignment page: they override the rubric where the two
+   disagree, and names are swapped for tags before anything is sent.
+
+   **The late penalty is decided by reading, not by phrase.** A moment after
+   you stop typing, Claude reads the run's instructions (your words only,
+   names swapped for tags, never any student's work) and the line under the
+   box says what it understood: *waived for every assignment in this run*,
+   *waived only for Jane Doe*, or *not waived*, with the words it went by.
+   **Start grading** waits for that line, and the run goes by it. Reword the
+   box and it is read again. If Claude cannot be reached, the line says so and
+   the built-in phrase rules decide instead ("ignore late grades", "don't take
+   points off for late work", "no late penalty").
+
+   The run's text and Claude's reading are saved into each ticked
+   assignment's instructions as a marked block:
+
+   ```
+   [Grade all: for every assignment in the run]
+   Do not take off any points for submissions being late.
+   [late penalty, read by Claude: waived for everyone | 3f2a9c1d]
+   [end of Grade all instructions]
+   ```
+
+   So a later re-grade of one student, the repricing when the assignment is
+   opened, and the push all follow the same reading. The code at the end ties
+   the reading to those exact words: edit them on the assignment page and the
+   reading is set aside, and the phrase rules read the new words. An
+   assignment's own notes, outside the block, are always read by the phrase
+   rules. The next Grade all replaces the block rather than adding another,
+   an empty box takes it out of the assignments that run touches, and the box
+   opens with what you wrote last time.
 2. **The run.** Each ticked assignment is synced, then only the submissions
    still open are graded, through the same grader as **Auto-grade**: the rubric,
    your custom instructions, the syllabus late rule and the humanizer all

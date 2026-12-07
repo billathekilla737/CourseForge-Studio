@@ -92,3 +92,9 @@
 .gaNotesTable td{padding:6px 10px;vertical-align:middle}
 .gaNotesPreview{font-size:12px}
 .gaNotesBtn{text-align:right;white-space:nowrap}
+.gaLate{margin:8px 0 0;padding:8px 10px;border-radius:7px;font-size:12.5px;background:var(--bg);
+  border:1px solid var(--line);min-height:1.5em}
+.gaLate.good{background:var(--accent-soft);border-color:var(--accent);color:var(--accent)}
+.gaLate.warn{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
+.gaWhyRead{display:block;font-weight:400;color:var(--muted);margin-top:2px}
+.gaRunRead{margin:6px 0 0;font-size:12px}

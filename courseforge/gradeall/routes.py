@@ -4,6 +4,7 @@
     POST /api/courses/<cid>/grade-all/plan            a job: what would be graded (reads only)
     POST /api/courses/<cid>/grade-all/run   {assignment_ids, instructions}
                                                       a job, stoppable: sync and grade
+    POST /api/courses/<cid>/grade-all/read  {text}  a job: Claude reads the late part
     POST /api/courses/<cid>/grade-all/notes {assignment_id, text}
                                                       one assignment's own instructions
     POST /api/courses/<cid>/grade-all/approve {items: [{assignment_id, user_ids}], reviewed}
@@ -49,6 +50,15 @@ def run(req):
     text = None if text is None else str(text)
     return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log, text),
                    cancellable=True)
+
+
+@route("POST", "/api/courses/{cid}/grade-all/read", area=AREA)
+def read(req):
+    """A job: Claude reads the run's instructions for what they say about late
+    work. The instructions only, names swapped for tags; never student work."""
+    app, cid = req.app, req.params["cid"]
+    text = str((req.body or {}).get("text") or "")
+    return req.job("grade-all.read", lambda log: gradeall.read_instructions(app, cid, text, log))
 
 
 @route("POST", "/api/courses/{cid}/grade-all/notes", area=AREA)

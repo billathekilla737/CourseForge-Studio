@@ -2203,7 +2203,11 @@ class App:
                                                            what this machine has.
         """
         draft = self.store.draft(course_id, assignment_id)
-        if not draft or not (draft.get("students") or {}):
+        # Synced is synced_at, not "has students": a fresh sync on a second
+        # computer has an empty draft until something is graded or pushed,
+        # and that is exactly when the other computer's work should come in.
+        # It used to read as "not synced yet", so nothing was ever picked up.
+        if not draft or not (draft.get("synced_at") or draft.get("students")):
             return {"did": "nothing", "why": "not synced yet"}
 
         status = self.handoff_status(course_id, assignment_id)
@@ -2217,6 +2221,10 @@ class App:
         if remote and int(remote["rev"]) > int(local["rev"]) and not local["unsent"]:
             out = self.handoff_fetch(course_id, assignment_id, log, gated=False)
             return {"did": "picked_up", **out}
+
+        if not (draft.get("students") or {}):
+            # Nothing graded here and nothing newer there: nothing to carry.
+            return {"did": "nothing", "why": "nothing graded here yet"}
 
         if not status["enabled"] or local["unsent"] or local["blend_unsent"]:
             out = self.handoff_send(course_id, assignment_id, log=log)

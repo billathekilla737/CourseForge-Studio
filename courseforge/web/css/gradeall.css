@@ -98,3 +98,6 @@
 .gaLate.warn{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 .gaWhyRead{display:block;font-weight:400;color:var(--muted);margin-top:2px}
 .gaRunRead{margin:6px 0 0;font-size:12px}
+.gaSort{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
+.gaSort select{padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius);
+  background:var(--panel);color:var(--ink);font-size:12.5px}

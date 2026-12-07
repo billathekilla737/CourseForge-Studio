@@ -797,6 +797,9 @@ def queue(app, course_id) -> dict:
     """Everything the review screen draws."""
     store = app.store
     batch = load(store, course_id)
+    # Canvas's "Last, First", so a surname of two words sorts by its first.
+    sortable = {str(s.get("id")): s.get("sortable_name") or ""
+                for s in (store.students(course_id) or []) if isinstance(s, dict)}
     out = []
     for aid in batch["order"]:
         slot_ = batch["assignments"].get(aid)
@@ -807,6 +810,8 @@ def queue(app, course_id) -> dict:
         entries = draft.get("students") or {}
         rows = [row_for(str(uid), entries.get(str(uid)), extracted.get(str(uid)), draft)
                 for uid in slot_.get("students") or []]
+        for row in rows:
+            row["sortable_name"] = sortable.get(row["user_id"], "")
         rows.sort(key=_by_surname)
         out.append({
             "id": str(aid), "name": slot_.get("name") or draft.get("assignment_name") or aid,
@@ -827,6 +832,11 @@ def queue(app, course_id) -> dict:
 
 
 def _by_surname(row: dict):
+    """Last name, then first. Canvas's sortable name when there is one."""
+    sortable = str(row.get("sortable_name") or "")
+    if "," in sortable:
+        last, first = (part.strip().lower() for part in sortable.split(",", 1))
+        return (last, first)
     words = str(row.get("name") or "").split()
     return (words[-1].lower() if words else "", " ".join(words).lower())
 

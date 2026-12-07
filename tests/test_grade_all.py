@@ -610,6 +610,17 @@ class OnePush(unittest.TestCase):
                               confirm_token=asked.exception.token)
         self.assertEqual(self.canvas.grades, [])
 
+    def test_last_names_sort_by_canvas_sortable_name(self):
+        # A two-word surname sorts by its first word, not its last.
+        self.app.store.save_students("1", [
+            {"id": 5, "name": "Ana De La Cruz", "sortable_name": "De La Cruz, Ana"},
+            {"id": 6, "name": "Ben Carter", "sortable_name": "Carter, Ben"}])
+        self.app.store.save_extracted("1", "10", {"5": {**info("5"), "name": "Ana De La Cruz"},
+                                                  "6": {**info("6"), "name": "Ben Carter"}})
+        lab = next(a for a in gradeall.queue(self.app, "1")["assignments"] if a["id"] == "10")
+        self.assertEqual([r["name"] for r in lab["students"]], ["Ben Carter", "Ana De La Cruz"])
+        self.assertEqual(lab["students"][1]["sortable_name"], "De La Cruz, Ana")
+
     def test_a_pushed_grade_shows_as_on_canvas(self):
         self.approve("11", "1")
         with self.assertRaises(confirm.ConfirmRequired) as asked:
@@ -670,6 +681,14 @@ class ThePageIsWired(unittest.TestCase):
         self.assertIn("const start = $('#gaStart');", ask)
         self.assertIn("start.onclick", ask)
         self.assertIn("startRun(cid, ids, n, chosen.length, text)", ask)
+
+    def test_the_queue_can_be_sorted_and_remembers_it(self):
+        for option in ("'last'", "'last-desc'", "'first'", "'grade-desc'", "'grade-asc'",
+                       "'flagged'", "'late'"):
+            self.assertIn("{ id: " + option, self.ga)
+        self.assertIn('id="gaSort"', self.ga)
+        self.assertIn(".sort(orderBy(S.ga.sort))", self.ga)
+        self.assertIn("localStorage.setItem(SORT_KEY", self.ga)
 
     def test_start_waits_for_claudes_reading(self):
         ask = self.ga[self.ga.index("function paintAsk("):self.ga.index("function notesButton(")]

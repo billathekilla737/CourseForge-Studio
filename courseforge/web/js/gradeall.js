@@ -15,9 +15,21 @@
 (function () {
   'use strict';
 
-  S.ga = S.ga || { cid: null, data: null, filter: null, query: '' };
+  S.ga = S.ga || { cid: null, data: null, filter: null, query: '', sort: null };
 
   const FILTER_KEY = 'cf.gradeAllFilter';
+  const SORT_KEY = 'cf.gradeAllSort';
+  /* Within each assignment: scores out of different totals do not belong in
+     one ranking, so the sections stay and each is ordered the same way. */
+  const SORTS = [
+    { id: 'last', label: 'Last name A–Z' },
+    { id: 'last-desc', label: 'Last name Z–A' },
+    { id: 'first', label: 'First name A–Z' },
+    { id: 'grade-desc', label: 'Grade, highest first' },
+    { id: 'grade-asc', label: 'Grade, lowest first' },
+    { id: 'flagged', label: 'Flagged first' },
+    { id: 'late', label: 'Late first' },
+  ];
   const FILTERS = [
     { id: 'review', label: 'To review', states: ['review'] },
     { id: 'approved', label: 'Approved', states: ['approved'] },
@@ -326,6 +338,11 @@
     if (S.ga.filter == null) {
       try { S.ga.filter = localStorage.getItem(FILTER_KEY) || null; } catch (_) { S.ga.filter = null; }
     }
+    if (S.ga.sort == null) {
+      let saved = null;
+      try { saved = localStorage.getItem(SORT_KEY); } catch (_) { /* private mode */ }
+      S.ga.sort = SORTS.some(o => o.id === saved) ? saved : 'last';
+    }
     showView('area');
     await courseCrumbs(cid, [{ label: 'Grade', href: `#/c/${cid}/grade` }, { label: 'Grade all' }]);
     if (!stillHere(cid)) return;
@@ -358,7 +375,37 @@
     const f = FILTERS.find(x => x.id === S.ga.filter) || FILTERS[FILTERS.length - 1];
     const q = (S.ga.query || '').trim().toLowerCase();
     return (a.students || []).filter(r => (!f.states || f.states.includes(r.state))
-      && (!q || studentLabel(r).toLowerCase().includes(q)));
+      && (!q || studentLabel(r).toLowerCase().includes(q))).sort(orderBy(S.ga.sort));
+  }
+
+  /* Last name from Canvas's "Last, First" when there is one, else the last
+     word of the name. */
+  function lastKey(r) {
+    const sortable = String(r.sortable_name || '');
+    if (sortable.includes(',')) return sortable.toLowerCase();
+    const words = String(r.name || '').trim().split(/\s+/);
+    return (words.pop() || '').toLowerCase() + ', ' + words.join(' ').toLowerCase();
+  }
+  const firstKey = r => String(studentLabel(r) || r.name || '').toLowerCase();
+  const byLast = (a, b) => lastKey(a).localeCompare(lastKey(b));
+  /* A missing score is not a zero: it sorts after every real grade, either way. */
+  const pctOf = r => (r.score == null || !(+r.possible > 0)) ? null : r.score / r.possible;
+
+  function orderBy(id) {
+    const grade = dir => (a, b) => {
+      const x = pctOf(a), y = pctOf(b);
+      if (x == null || y == null) return (x == null) - (y == null) || byLast(a, b);
+      return dir * (x - y) || byLast(a, b);
+    };
+    switch (id) {
+      case 'last-desc': return (a, b) => byLast(b, a);
+      case 'first': return (a, b) => firstKey(a).localeCompare(firstKey(b)) || byLast(a, b);
+      case 'grade-desc': return grade(-1);
+      case 'grade-asc': return grade(1);
+      case 'flagged': return (a, b) => (!!b.flagged - !!a.flagged) || byLast(a, b);
+      case 'late': return (a, b) => (!!b.late - !!a.late) || byLast(a, b);
+      default: return byLast;
+    }
   }
 
   function paint(cid) {
@@ -411,6 +458,10 @@
         </div>
         <input type="search" id="gaSearch" placeholder="Find a student…" autocomplete="off"
           aria-label="Find a student" value="${esc(S.ga.query || '')}">
+        <label class="gaSort">Sort
+          <select id="gaSort" aria-label="Sort the students in each assignment">${SORTS.map(o => `
+            <option value="${o.id}"${S.ga.sort === o.id ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}
+          </select></label>
       </div>`;
 
     const sections = assignments.map(a => section(cid, a)).filter(Boolean).join('');
@@ -571,6 +622,16 @@
         paint(cid);
       };
     });
+    const sortBox = $('#gaSort');
+    if (sortBox) {
+      sortBox.onchange = () => {
+        S.ga.sort = sortBox.value;
+        try { localStorage.setItem(SORT_KEY, S.ga.sort); } catch (_) { /* private mode */ }
+        paint(cid);
+        const again = $('#gaSort');
+        if (again) again.focus();
+      };
+    }
     const search = $('#gaSearch');
     if (search) {
       search.oninput = () => {

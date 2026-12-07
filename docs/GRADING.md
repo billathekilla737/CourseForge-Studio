@@ -591,6 +591,12 @@ than working through one assignment at a time.
    "reviewed" mark as the roster's, so approving here and approving on the
    assignment page are one thing. **Approve the N unflagged shown** does a whole
    assignment's clean rows at once; flagged ones still need you one at a time.
+   **Sort** orders the students inside each assignment: last name A–Z or Z–A
+   (by Canvas's "Last, First", so "De La Cruz" sorts under D), first name,
+   grade highest or lowest first (by percentage, with no-score rows last either
+   way), flagged first, or late first. Assignments stay in their own sections,
+   since scores out of different totals do not belong in one ranking. The
+   choice is remembered.
 4. **The push.** **Push N approved grades…** plans every approved grade
    read-only, grouped by assignment, then asks once. Each assignment's own push
    then checks its part against what you confirmed and sends nothing for it if a

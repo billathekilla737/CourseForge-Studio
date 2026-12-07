@@ -443,11 +443,29 @@
         <a class="btn sm" href="#/c/${esc(cid)}/a/${esc(a.id)}">Open the assignment</a>
       </div>
       ${a.error ? `<div class="callout bad">${esc(a.error)}</div>` : ''}
+      ${blenderNote(a.blender)}
       ${a.not_reached ? `<div class="callout">${plural(a.not_reached, 'submission')} here
         ${a.not_reached === 1 ? 'was' : 'were'} not graded before the run stopped. Grade all
         again picks ${a.not_reached === 1 ? 'it' : 'them'} up.</div>` : ''}
       ${rows.map(r => card(cid, a, r)).join('')}
     </section>`;
+  }
+
+  /* What the Blender pass did for this assignment, when it matters: a .blend
+     that was not read was graded from screenshots, and that is worth knowing
+     before approving its grades. */
+  function blenderNote(b) {
+    if (!b) return '';
+    if (b.missing) {
+      return `<div class="callout bad">Blender is not on this computer, so ${plural(b.students || 0, '.blend submission')}
+        here ${(b.students || 0) === 1 ? 'was' : 'were'} graded from screenshots only. Install Blender (or set
+        <code>blender_path</code> in config.json), then run Grade all again.</div>`;
+    }
+    if (b.error) return `<div class="callout bad">The Blender pass failed (${esc(b.error)}), so .blend files
+      here were graded from screenshots only.</div>`;
+    if (b.failed) return `<div class="callout">${plural(b.failed, '.blend file')} here could not be read by
+      Blender; those students were graded from their screenshots.</div>`;
+    return '';
   }
 
   function scoreText(r) {

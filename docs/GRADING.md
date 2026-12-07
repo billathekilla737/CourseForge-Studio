@@ -339,6 +339,23 @@ For each student the prompt contains:
    pasted inside those Office files, and scanned PDFs are sent as images and
    graded from what is on the page. Video is not sent; you watch that.
 
+Image files are measured before they are sent. Each submitted picture's size
+goes into the prompt, and for texture-sized images (up to 1024 pixels a side)
+so does the exact number of distinct colours, read from the file. The model is
+told to use those numbers and never to count colours off a screenshot, which
+blurs and compresses a texture into shades it does not have. A 64 x 64
+pixel-art texture once lost most of a criterion for "about 20 shades" counted
+off a UV screenshot.
+
+What the model cannot check is not held against the student. When a
+criterion turns on something it cannot verify (a file that was submitted but
+would not open, a setting only that file records, a detail too small to make
+out in a picture), it scores what it can see, gives the benefit of the doubt on
+the rest, says in the rationale what it could not check, and flags the student
+for your review. Only a deliverable that was not turned in, or a flaw it can
+actually see, costs points. Student names are kept out of filenames sent to
+the model too, including ones joined with underscores (`Jacy_Ladner_Lantern.blend`).
+
 A late submission is still graded as if it were on time. After the scores come
 back, the Studio reads this course's syllabus (the late-work section, not the
 opening) and applies that rule: 10% per day, a flat percent, or no late work
@@ -555,7 +572,14 @@ than working through one assignment at a time.
 2. **The run.** Each ticked assignment is synced, then only the submissions
    still open are graded, through the same grader as **Auto-grade**: the rubric,
    your custom instructions, the syllabus late rule and the humanizer all
-   apply. A sync in a batch never stops to ask about a large download: files
+   apply. Before grading, it runs the **Blender pass** on the students it is
+   about to grade, the same as the button on an assignment page, so a .blend is
+   read rather than graded from screenshots. Files already read and unchanged
+   are reused. If Blender is not on the computer, the run goes ahead and the
+   review queue says, on that assignment, that its .blend submissions were
+   graded from screenshots only. A Claude draft made before its student's
+   .blend was read is graded again; a grade you edited by hand is kept.
+   A sync in a batch never stops to ask about a large download: files
    over the limit (videos, almost always) are skipped, and **Re-sync** on the
    assignment asks again. The run can be stopped like any grading run; what
    finished before the stop is kept and the rest is picked up next time.

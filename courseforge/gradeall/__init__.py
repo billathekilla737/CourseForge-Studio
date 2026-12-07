@@ -40,7 +40,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from .. import curve, gradesync, grader, latepolicy, llm, nicknames, quizgrade, runblock
+from .. import blender, curve, gradesync, grader, latepolicy, llm, nicknames, quizgrade, runblock
 from ..pseudonym import Pseudonymizer
 
 FILE = "grade_all.json"
@@ -424,7 +424,33 @@ def drafted_for_this_attempt(entry: dict | None, info: dict | None,
     return bool(stamps) and max(stamps) >= sent
 
 
-def targets(extracted: dict, draft: dict) -> tuple[list[str], list[str]]:
+def read_after_grading(adir: Path | None, uid: str, info: dict | None,
+                       entry: dict | None) -> bool:
+    """True when Claude's draft was made before the student's .blend was read.
+
+    Grade all once skipped the Blender pass, so those drafts were graded from
+    screenshots with every .blend reported as unreadable. Once the file has
+    been read, the draft is out of date. A grade edited by hand is the
+    instructor's and is never counted here.
+    """
+    entry, info = entry or {}, info or {}
+    if adir is None or entry.get("source") != "claude":
+        return False
+    graded = _when(entry.get("graded_at"))
+    if graded is None:
+        return False
+    for _part, path in blender.blend_parts(info):
+        stats = blender.result_dir(Path(adir), uid, path.stem) / "stats.json"
+        try:
+            read_at = datetime.fromtimestamp(stats.stat().st_mtime).astimezone()
+        except OSError:
+            continue
+        if read_at > graded:
+            return True
+    return False
+
+
+def targets(extracted: dict, draft: dict, adir: Path | None = None) -> tuple[list[str], list[str]]:
     """(to grade, already drafted) among the submissions still open."""
     draft = draft if isinstance(draft, dict) else {}
     entries = draft.get("students") if isinstance(draft.get("students"), dict) else {}
@@ -434,7 +460,8 @@ def targets(extracted: dict, draft: dict) -> tuple[list[str], list[str]]:
         uid = str(info.get("user_id") or "")
         if not uid:
             continue
-        if drafted_for_this_attempt(entries.get(uid), info, rubric, possible):
+        if (drafted_for_this_attempt(entries.get(uid), info, rubric, possible)
+                and not read_after_grading(adir, uid, info, entries.get(uid))):
             ready.append(uid)
         else:
             grade.append(uid)
@@ -546,6 +573,7 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
                "due_at": row.get("due_at"),
                "students": list(prior.get("students") or []),
                "graded": [], "ready": [], "not_reached": [], "error": None,
+               "blender": None,
                "run_at": started_at}
         batch["assignments"][aid] = out
         if aid not in batch["order"]:
@@ -591,11 +619,20 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
         save(store, course_id, batch)
         raise grader.JobStopped("Stopped before grading began. Nothing was graded.")
 
-    # 2. Who is still open in each, and who is already drafted.
+    # 2. The .blend files, read the way the Blender pass button reads them,
+    # for everyone still open. Without this every .blend reached the grader
+    # as "could not be converted" and was judged from screenshots.
+    for aid in synced:
+        if stopped():
+            break
+        _blender_pass(app, course_id, report[aid], log)
+
+    # 3. Who is still open in each, and who is already drafted.
     work: list[tuple[str, list[str]]] = []
     for aid in synced:
         slot_ = report[aid]
-        grade, ready = targets(store.extracted(course_id, aid), store.draft(course_id, aid))
+        grade, ready = targets(store.extracted(course_id, aid), store.draft(course_id, aid),
+                               store.assignment_dir(course_id, aid))
         slot_["ready"] = ready
         keep(slot_, ready)
         if grade:
@@ -603,7 +640,7 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     total = sum(len(g) for _, g in work)
     save(store, course_id, batch)
 
-    # 3. Grade. The bar counts students across the whole run now.
+    # 4. Grade. The bar counts students across the whole run now.
     halted = False
     if total:
         log(f"Grading {total} submission(s) across {len(work)} assignment(s)", 0, total)
@@ -650,6 +687,37 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     log(f"Done: {result['graded']} graded, {result['ready']} already drafted, "
         "all waiting for your review", total or 1, total or 1)
     return result
+
+
+def _blender_pass(app, course_id, slot_: dict, log) -> None:
+    """Read the open students' .blend files. Files already read and unchanged
+    are reused, so this costs time only on new ones. What happened goes on the
+    slot for the queue to show."""
+    store, aid, name = app.store, slot_["id"], slot_["name"]
+    extracted = store.extracted(course_id, aid) or {}
+    draft = store.draft(course_id, aid) or {}
+    entries = draft.get("students") or {}
+    rubric, possible = draft.get("rubric") or [], draft.get("points_possible")
+    open_ = gradesync.open_submissions(extracted, entries, rubric, possible)
+    uids = [str(i.get("user_id")) for i in open_ if any(blender.blend_parts(i))]
+    if not uids:
+        return
+    try:
+        blender.find_blender(getattr(app.cfg, "blender_path", "") or "")
+    except blender.BlenderError:
+        slot_["blender"] = {"missing": True, "students": len(uids)}
+        log(f"{name}: Blender is not on this computer, so {len(uids)} .blend "
+            "submission(s) will be graded from their screenshots only")
+        return
+    log(f"{name}: reading {len(uids)} student(s)' .blend files with Blender")
+    try:
+        out = blender.process_assignment(app.cfg, store, course_id, aid, only=uids,
+                                         progress=_quiet(log, name))
+    except Exception as exc:  # noqa: BLE001  grading still goes ahead
+        slot_["blender"] = {"error": _first(exc), "students": len(uids)}
+        log(f"{name}: the Blender pass failed: {_first(exc)}")
+        return
+    slot_["blender"] = {"students": len(uids), "failed": int((out or {}).get("failed") or 0)}
 
 
 def _settle(store, course_id, slot_: dict, grade: list[str], since) -> None:
@@ -747,6 +815,7 @@ def queue(app, course_id) -> dict:
             "rubric": _rubric(draft, store.assignment(course_id, aid)),
             "students": rows,
             "error": slot_.get("error"),
+            "blender": slot_.get("blender") if isinstance(slot_.get("blender"), dict) else None,
             "not_reached": len(slot_.get("not_reached") or []),
             "run_at": slot_.get("run_at"),
         })

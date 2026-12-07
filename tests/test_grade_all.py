@@ -234,6 +234,79 @@ class TheRun(unittest.TestCase):
         self.assertEqual(self.graded, [])
 
 
+class TheBlenderPassRunsToo(unittest.TestCase):
+    """Reported: every .blend in a Grade all run reached the grader as
+    "could not be opened", because the Blender pass was a separate button
+    that Grade all never pressed."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = FakeApp(self.tmp, ROWS)
+        store = self.app.store
+        adir = store.assignment_dir("1", "10")
+        self.blend = adir / "files" / "lantern.blend"
+        self.blend.parent.mkdir(parents=True, exist_ok=True)
+        self.blend.write_bytes(b"BLENDER")
+        part = {"label": "lantern.blend", "path": str(self.blend)}
+        store.save_extracted("1", "10", {"5": {**info("5"), "parts": [part]},
+                                         "6": {**info("6"), "parts": []}})
+        store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20, "students": {}})
+        self.graded = []
+
+    def run_with(self, find, process=None):
+        def grade(cfg, store, course_id, aid, only=None, **_k):
+            self.graded.append(list(only))
+        with mock.patch.object(grader, "sync_assignment", return_value={}), \
+                mock.patch.object(grader, "grade_assignment", side_effect=grade), \
+                mock.patch.object(gradeall.blender, "find_blender", side_effect=find), \
+                mock.patch.object(gradeall.blender, "process_assignment",
+                                  side_effect=process or (lambda *a, **k: {"failed": 0})) as proc:
+            gradeall.run(self.app, "1", ["10"])
+        return proc
+
+    def test_the_open_blend_students_are_read_before_grading(self):
+        proc = self.run_with(lambda *_a: "/usr/bin/blender")
+        self.assertEqual(proc.call_args.kwargs["only"], ["5"])
+        self.assertEqual(self.graded, [["5", "6"]])
+
+    def test_no_blender_is_said_and_grading_goes_ahead(self):
+        def missing(*_a):
+            raise gradeall.blender.BlenderMissing()
+        proc = self.run_with(missing)
+        proc.assert_not_called()
+        self.assertEqual(self.graded, [["5", "6"]])
+        lab = gradeall.queue(self.app, "1")["assignments"][0]
+        self.assertTrue(lab["blender"]["missing"])
+
+    def test_a_draft_made_before_the_blend_was_read_is_graded_again(self):
+        adir = self.app.store.assignment_dir("1", "10")
+        early = scored("5", graded=60)                      # graded an hour ago
+        self.app.store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20,
+                                              "students": {"5": early}})
+        self.app.store.save_extracted("1", "10", {"5": {**info("5", submitted=120),
+                                                        "parts": [{"path": str(self.blend)}]}})
+        stats = gradeall.blender.result_dir(adir, "5", "lantern") / "stats.json"
+        stats.parent.mkdir(parents=True, exist_ok=True)
+        stats.write_text("{}")                              # read just now
+        grade, ready = gradeall.targets(self.app.store.extracted("1", "10"),
+                                        self.app.store.draft("1", "10"), adir)
+        self.assertEqual((grade, ready), (["5"], []))
+
+    def test_a_hand_edited_grade_is_kept_even_so(self):
+        adir = self.app.store.assignment_dir("1", "10")
+        mine = scored("5", source="human", graded=60, edited_at=local(30))
+        self.app.store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20,
+                                              "students": {"5": mine}})
+        self.app.store.save_extracted("1", "10", {"5": {**info("5", submitted=120),
+                                                        "parts": [{"path": str(self.blend)}]}})
+        stats = gradeall.blender.result_dir(adir, "5", "lantern") / "stats.json"
+        stats.parent.mkdir(parents=True, exist_ok=True)
+        stats.write_text("{}")
+        self.assertEqual(gradeall.targets(self.app.store.extracted("1", "10"),
+                                          self.app.store.draft("1", "10"), adir), ([], ["5"]))
+
+
 class InstructionsBeforeTheRun(unittest.TestCase):
     """Typed in the plan, read for every ticked assignment, and kept where an
     assignment's own instructions live so a later re-grade, the late waiver

@@ -222,6 +222,17 @@ judgment. You never invent content the student did not write.
 If the work is missing, unreadable, or too fragmentary to judge, say so and set
 needs_human to true rather than guessing at a score.
 
+Something you cannot check is not something the student got wrong. When a
+criterion turns on a detail you cannot verify from what you were given (a file
+that was submitted but would not open, a setting only that file records, a
+detail too small or too blurry to make out in a picture), do not deduct for it.
+Score the tier the evidence you can see supports, give the benefit of the doubt
+on the part you cannot see, say in that rationale what you could not check, and
+set needs_human to true. Only a deliverable that was not submitted at all, or a
+defect you can actually see, costs points. Never estimate a count (colours,
+triangles, pixels, sizes) from a screenshot when the prompt gives a measured
+number.
+
 {HUMANIZE_RULES}
 
 Reply with a single JSON object and nothing else. No preamble, no code fence."""
@@ -848,12 +859,14 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     if entry.get("filenames"):
         files = list(entry["filenames"])
         if pseud is not None:
-            files = [pseud.scrub(f, own_name=entry.get("name") or "") for f in files]
+            files = [safe_filename(f, pseud, entry.get("name") or "") for f in files]
         meta.append("files: " + ", ".join(files))
     lines.append(" | ".join(meta))
     if entry.get("unreadable"):
         lines.append("NOTE - these parts could not be converted to text: "
-                     + "; ".join(entry["unreadable"]))
+                     + "; ".join(entry["unreadable"])
+                     + ". They were submitted; you cannot read them. Do not take "
+                       "points off for anything only they would show.")
     blend = blend_report_present(entry)
     if entry.get("images") and len((entry.get("text") or "").split()) < 40 and not blend:
         lines.append(
@@ -893,6 +906,18 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
         work = work[:MAX_WORK_CHARS] + "\n\n[...truncated for length...]"
     lines.append(work if work.strip() else "(nothing submitted)")
     lines.append("")
+
+    facts = image_facts(entry.get("images") or [], pseud, entry.get("name") or "")
+    if facts:
+        lines.append("## Measured from the image files the student submitted")
+        lines.append(
+            "Exact, read from the files themselves by this tool, not estimated "
+            "from a picture. Use these for any question of an image's size or how "
+            "many colours it uses. A screenshot or render is resampled and "
+            "compressed, which adds in-between shades the file does not have, so "
+            "never count colours from a screenshot when the file is measured here.")
+        lines += facts
+        lines.append("")
 
     if blend:
         lines.append("## The .blend file")
@@ -1034,6 +1059,68 @@ def read_videos(entry: dict, progress: Progress = _noop, label: str = "") -> dic
             "video_sheets": sheets[:VIDEO_SHEETS_MAX],
             "videos_read": read_labels,
             "videos": [v for v in entry.get("videos") or [] if v not in read_labels]}
+
+
+def safe_filename(name: str, pseud, own_name: str = "") -> str:
+    """A filename as a model may see it: no student's name in it.
+
+    Name matching works on whole words, and in "Jacy_Ladner_texture.png" the
+    underscores make the name part of one long word, so it went through. The
+    name is looked for with underscores, dashes and dots read as spaces; if
+    anything is found, that spaced-out, scrubbed form is what is sent.
+    """
+    text = str(name or "")
+    stem, dot, ext = text.rpartition(".")
+    if not dot:
+        stem, ext = text, ""
+    spaced = re.sub(r"[_\-.]+", " ", stem).strip()
+    if not spaced or not getattr(pseud, "enabled", False):
+        return pseud.scrub(text, own_name=own_name) if pseud is not None else text
+    clean = pseud.scrub(pseud.scrub_roster(spaced), own_name=own_name)
+    if clean == spaced:
+        return pseud.scrub(text, own_name=own_name)
+    return clean + (f".{ext}" if ext else "")
+
+
+# An image no bigger than this on either side is texture-sized: its colours
+# are counted. Bigger ones are screenshots and renders, where a count says
+# nothing about what the student made.
+COUNT_COLOURS_UP_TO = 1024
+
+
+def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12) -> list[str]:
+    """Size, format and, for texture-sized images, the exact number of colours,
+    measured from each submitted image file. Asked for after a 64 x 64 pixel-art
+    texture lost points for "about 20 shades" counted off a UV screenshot."""
+    try:
+        from PIL import Image
+    except Exception:  # noqa: BLE001  no Pillow: the model looks for itself
+        return []
+    out: list[str] = []
+    for raw in list(paths)[:limit]:
+        path = Path(raw)
+        if not path.is_file():
+            continue
+        name = path.name
+        if pseud is not None:
+            name = safe_filename(name, pseud, own_name)
+        try:
+            with Image.open(path) as im:
+                w, h = im.size
+                kind = im.format or path.suffix.lstrip(".").upper()
+                if max(w, h) > COUNT_COLOURS_UP_TO:
+                    out.append(f"- {name}: {w} x {h} px {kind}, screenshot or render "
+                               "size, colours not counted")
+                    continue
+                colours = im.convert("RGBA").getcolors(maxcolors=w * h) or []
+        except Exception:  # noqa: BLE001  a file Pillow cannot open is skipped
+            continue
+        shown = {c[:3] for _n, c in colours if c[3] > 0}
+        clear = any(c[3] == 0 for _n, c in colours)
+        out.append(f"- {name}: {w} x {h} px {kind}, exactly {len(shown)} distinct "
+                   f"colour{'s' if len(shown) != 1 else ''}"
+                   + (" (plus fully transparent pixels)" if clear else ""))
+    return out
 
 
 def blend_report_present(entry: dict) -> bool:

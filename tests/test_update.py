@@ -507,6 +507,84 @@ class AGitCheckout(unittest.TestCase):
         self.assertEqual((self.work / "docs" / "new.md").read_bytes(), b"mine\n")
         self.assertEqual(self.head(self.work), before)
 
+    # Reported December 2026: a desktop checkout at f241ac5 held six edited
+    # files and one new one, uncommitted. The session that made them moved to
+    # the cloud and committed them upstream (5a76d0f), so every byte was on
+    # GitHub, and the updater still refused: "work that exists nowhere else".
+    def carry_over(self):
+        """Upstream commits what this checkout holds uncommitted, then moves on."""
+        server = self.work / "courseforge" / "server.py"
+        server.write_bytes(b"desktop edit\n")
+        tests = self.work / "tests" / "test_new.py"
+        tests.parent.mkdir(parents=True, exist_ok=True)
+        tests.write_bytes(b"new test\n")
+        for name, body in (("courseforge/server.py", b"desktop edit\n"),
+                           ("tests/test_new.py", b"new test\n")):
+            path = self.up / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        git(self.up, "add", "-A")
+        git(self.up, "commit", "-qm", "carry over the desktop edits")
+        return self.commit_upstream("README.md", b"later\n")
+
+    def test_edits_already_upstream_do_not_block(self):
+        new = self.carry_over()
+        status = update.check(self.cfg, root=self.work)
+        self.assertTrue(status.available)
+        self.assertTrue(status.can_apply, status.why_not)
+        self.assertIn("already holds", status.why_not)
+        out = update.apply(self.cfg, status, root=self.work)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertEqual(self.head(self.work), new)
+        self.assertEqual(git(self.work, "status", "--porcelain"), "")
+        self.assertEqual((self.work / "courseforge" / "server.py").read_bytes(),
+                         b"desktop edit\n")
+
+    def test_a_copy_of_each_replaced_file_is_kept(self):
+        self.carry_over()
+        update.apply(self.cfg, update.check(self.cfg, root=self.work), root=self.work)
+        kept = list((self.work / ".git" / "courseforge-update-backup").rglob("*.py"))
+        self.assertEqual(sorted(p.name for p in kept), ["server.py", "test_new.py"])
+
+    def test_an_older_upstream_version_counts_too(self):
+        self.commit_upstream("courseforge/server.py", b"v2\n")
+        new = self.commit_upstream("courseforge/server.py", b"v3\n")
+        (self.work / "courseforge" / "server.py").write_bytes(b"v2\n")
+        out = update.apply(self.cfg, update.check(self.cfg, root=self.work),
+                           root=self.work)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertEqual(self.head(self.work), new)
+        self.assertEqual((self.work / "courseforge" / "server.py").read_bytes(), b"v3\n")
+
+    def test_windows_line_endings_on_an_upstream_copy_count(self):
+        git(self.work, "config", "core.autocrlf", "true")
+        new = self.commit_upstream("courseforge/server.py", b"one\ntwo\n")
+        (self.work / "courseforge" / "server.py").write_bytes(b"one\r\ntwo\r\n")
+        status = update.check(self.cfg, root=self.work)
+        self.assertTrue(status.can_apply, status.why_not)
+        out = update.apply(self.cfg, status, root=self.work)
+        self.assertTrue(out["ok"], out["message"])
+        self.assertEqual(self.head(self.work), new)
+
+    def test_one_real_edit_among_upstream_ones_still_blocks_and_names_it(self):
+        self.carry_over()
+        mine = self.work / "courseforge" / "launcher.py"
+        mine.write_bytes(b"my work\n")
+        before = self.head(self.work)
+        status = update.check(self.cfg, root=self.work)
+        self.assertFalse(status.can_apply)
+        self.assertIn("courseforge/launcher.py", status.why_not)
+        self.assertNotIn("server.py", status.why_not)
+        out = update.apply(self.cfg, update.Status(latest_sha=self.upstream_head),
+                           root=self.work)
+        self.assertFalse(out["ok"])
+        self.assertEqual(self.head(self.work), before)
+        self.assertEqual(mine.read_bytes(), b"my work\n")
+        self.assertEqual((self.work / "courseforge" / "server.py").read_bytes(),
+                         b"desktop edit\n")
+        # A refusal leaves nothing staged behind it.
+        self.assertEqual(git(self.work, "diff", "--cached", "--name-only"), "")
+
     def test_it_fetches_the_pinned_repo_not_origin(self):
         src = Path(update.__file__).read_text(encoding="utf-8")
         body = src[src.index("def _apply_git("):src.index("def _last_line(")]

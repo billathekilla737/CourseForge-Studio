@@ -19,6 +19,11 @@ What that has to survive:
     refused with a sentence rather than handled cleverly. "Changed" means the
     content differs from HEAD, not that git status lists it: a file rewritten
     with LF endings over a CRLF checkout is listed but holds nothing to lose.
+    Nor does a file whose exact content is already in the commits being
+    installed: edits made on this machine and committed upstream from
+    somewhere else (a session that moved to the cloud took them along) are
+    upstream work, not local work. Those are copied into the checkout's
+    .git folder and then replaced by the update; anything else still refuses.
   * **Being offline, or blocked.** A check that fails must leave the window
     looking exactly as it did, because the point of the app is not updating it.
     Every failure here is reported into the status object and never raised at
@@ -266,6 +271,8 @@ def check(cfg, root: Path | None = None) -> Status:
             # is news; ahead is not.
             status.available = False
 
+    if status.available and not status.can_apply and _uses_git(root):
+        _reconsider(status, root, repo, branch)
     if status.available:
         status.notes = _notes(repo, status.current, status.latest, _token(cfg))
     return status
@@ -283,6 +290,118 @@ def _guard_local_edits(status: Status, root: Path) -> bool:
         f"({shown}). Updating would overwrite work that exists nowhere else, so "
         f"it is left alone. Commit or stash, then update again.")
     return False
+
+
+def _shown(paths: list) -> str:
+    return ", ".join(paths[:3]) + (f" and {len(paths) - 3} more" if len(paths) > 3 else "")
+
+
+def _reconsider(status: Status, root: Path, repo: str, branch: str) -> None:
+    """The guard refused on changed files. Fetch, and see whether every one of
+    them already holds a version the update brings. Only the network decides
+    that, so it is asked here, after the check reached GitHub."""
+    code, _out, _err = _run_git(root, "fetch", "--no-tags", _fetch_url(repo), branch,
+                                timeout=120)
+    if code != 0:
+        return                      # keep the refusal: it is the safe answer
+    target = _target(root, status.latest_sha)
+    dirty = dirty_files(root)
+    upstream, local = _already_upstream(root, target, dirty)
+    if local:
+        status.why_not = (
+            f"This folder is a git checkout with {len(local)} change(s) that are "
+            f"not on GitHub ({_shown(local)}). Updating would overwrite work that "
+            f"exists nowhere else, so it is left alone. Commit or stash, then "
+            f"update again.")
+        return
+    status.can_apply = True
+    status.why_not = (
+        f"{len(upstream)} file(s) here were changed outside an update "
+        f"({_shown(upstream)}), and the new version already holds each of those "
+        f"changes, so nothing is lost. Update puts the new version in their "
+        f"place and keeps a copy of each inside the .git folder.")
+
+
+def _target(root: Path, sha: str) -> str:
+    """The revision the check reported, or the fetched head if it is gone."""
+    code, full, _err = _run_git(root, "rev-parse", "--verify", "--quiet",
+                                f"{sha}^{{commit}}")
+    return full.strip() if sha and code == 0 and full.strip() else "FETCH_HEAD"
+
+
+def _versions_on_the_way(root: Path, target: str, paths: list) -> dict:
+    """Every version (blob id) each path takes in the commits HEAD..target."""
+    seen: dict = {p: set() for p in paths}
+    if not paths:
+        return seen
+    code, out, _err = _run_git(root, "-c", "core.quotePath=false", "log", "--format=",
+                               "--raw", "--no-abbrev", "--no-renames",
+                               f"HEAD..{target}", "--", *paths, timeout=60)
+    if code != 0:
+        return seen
+    for line in out.splitlines():
+        if not line.startswith(":") or "\t" not in line:
+            continue
+        meta, path = line.split("\t", 1)
+        parts = meta.split()
+        if len(parts) >= 4 and path in seen and set(parts[3]) != {"0"}:
+            seen[path].add(parts[3])
+    return seen
+
+
+def _already_upstream(root: Path, target: str, paths: list) -> tuple:
+    """(already upstream, only here) for files that differ from HEAD.
+
+    A file counts as upstream when its content, hashed the way `git add`
+    would store it (line endings converted), is one of the versions the
+    commits being installed give that path. A deleted file, an unreadable
+    one, or anything else is only here, and blocks.
+    """
+    present = [p for p in paths if (root / p).is_file()]
+    hashes: dict = {}
+    if present:
+        code, out, _err = _run_git(root, "hash-object", "--", *present, timeout=60)
+        ids = out.split()
+        if code == 0 and len(ids) == len(present):
+            hashes = dict(zip(present, ids))
+    ways = _versions_on_the_way(root, target, present)
+    upstream, local = [], []
+    for path in paths:
+        blob = hashes.get(path)
+        (upstream if blob and blob in ways.get(path, set()) else local).append(path)
+    return upstream, local
+
+
+def _in_the_way(root: Path, target: str) -> list:
+    """Files the update adds that are already on disk, untracked."""
+    out = _git(root, "-c", "core.quotePath=false", "diff", "--name-only",
+               "--no-renames", "--diff-filter=A", "HEAD", target)
+    return [p for p in out.splitlines() if p and (root / p).is_file()]
+
+
+def _set_aside(root: Path, paths: list) -> Path | None:
+    """Copy files into the checkout's git folder before they are replaced."""
+    gitdir = _git(root, "rev-parse", "--absolute-git-dir").strip()
+    if not gitdir or not paths:
+        return None
+    dest = Path(gitdir) / "courseforge-update-backup" / datetime.now().strftime("%Y%m%d-%H%M%S")
+    for path in paths:
+        src = root / path
+        if src.is_file():
+            copy = dest / path
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, copy)
+    return dest
+
+
+def _put_back(root: Path, saved: Path | None, paths: list) -> None:
+    if not saved:
+        return
+    for path in paths:
+        copy = saved / path
+        if copy.is_file():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(copy, root / path)
 
 
 def _uses_git(root: Path) -> bool:
@@ -336,9 +455,15 @@ def apply(cfg, status: Status, root: Path | None = None,
     # status object the caller handed in. A destructive step does not get to
     # rely on somebody else having asked the question earlier.
     fresh = Status()
-    if not status.can_apply or not _guard_local_edits(fresh, root):
+    clean = _guard_local_edits(fresh, root)
+    if not status.can_apply:
         return {"ok": False, "restart": False,
                 "message": status.why_not or fresh.why_not}
+    # A changed file in a checkout may hold nothing but upstream work, and
+    # only git can tell, after the fetch (see _apply_git). An unzipped folder
+    # has no history to ask, so there a change always refuses.
+    if not clean and not _uses_git(root):
+        return {"ok": False, "restart": False, "message": fresh.why_not}
 
     try:
         repo = _repo(cfg)
@@ -420,7 +545,9 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
 
     Fast-forward only: a checkout with its own commits is somebody's work, and
     merging into it or resetting it is a decision for them, not for a button.
-    The caller has already confirmed nothing differs from HEAD.
+    A file that differs from HEAD, or an untracked one where the update puts a
+    file, is replaced only when its content is already one of the versions
+    being installed; anything else refuses before the folder is touched.
     """
     def fail(message: str) -> dict:
         return {"ok": False, "restart": False, "message": message}
@@ -433,9 +560,42 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
 
     # The revision the check reported, so the window installs what it showed.
     # If the branch was rewound since and that commit is gone, take the head.
-    code, full, _err = _run_git(root, "rev-parse", "--verify", "--quiet",
-                                f"{sha}^{{commit}}")
-    target = full.strip() if code == 0 and full.strip() else "FETCH_HEAD"
+    target = _target(root, sha)
+
+    # Asked before anything on disk changes, so a refusal leaves it exactly
+    # as it was.
+    code, _out, _err = _run_git(root, "merge-base", "--is-ancestor", "HEAD", target)
+    if code == 1:
+        return fail("This checkout has commits of its own that are not on "
+                    "GitHub, so it cannot simply move forward. Nothing was "
+                    "changed; use git pull and settle it there.")
+    dirty = dirty_files(root)
+    upstream, local = _already_upstream(root, target, dirty)
+    if local:
+        return fail(f"This folder is a git checkout with {len(local)} change(s) "
+                    f"that are not on GitHub ({_shown(local)}). Updating would "
+                    f"overwrite work that exists nowhere else, so it is left "
+                    f"alone. Commit or stash, then update again.")
+    loose = _in_the_way(root, target)
+    loose_up, loose_local = _already_upstream(root, target, loose)
+    if loose_local:
+        return fail(f"Files that git does not track are in the way of the "
+                    f"update ({_shown(loose_local)}). Move them out of the folder, "
+                    f"then update again. Nothing was changed.")
+    replaced = upstream + loose_up
+    saved = None
+    if replaced:
+        # Their content is in the history being installed, so nothing is lost
+        # by replacing them. A copy goes into .git all the same.
+        saved = _set_aside(root, replaced)
+        log(f"{len(replaced)} file(s) here already match the new version; replacing them…")
+        if upstream:
+            _run_git(root, "checkout", "HEAD", "--", *upstream)
+        for path in loose_up:
+            try:
+                (root / path).unlink()
+            except OSError:
+                pass
 
     # Files that only differ from HEAD in their cached size -- LF rewritten over
     # a CRLF checkout -- make the merge refuse as if they were edits. Re-adding
@@ -447,6 +607,9 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
     before = head_sha(root)
     code, out, err = _run_git(root, "merge", "--ff-only", "--no-edit", target,
                               timeout=120)
+    if code != 0 and replaced:
+        # Put the folder back the way it was found.
+        _put_back(root, saved, replaced)
     if code != 0:
         text = f"{out}\n{err}"
         if "untracked working tree files would be overwritten" in text:
@@ -467,8 +630,10 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
     if after == before:
         return {"ok": True, "restart": False,
                 "message": f"Already at {after[:7]}; nothing to update."}
+    kept = (f" {len(replaced)} file(s) changed here already matched it; a copy "
+            f"of each is in {saved}." if replaced and saved else "")
     return {"ok": True, "restart": True,
-            "message": f"Updated to {after[:7]} with git. Restart to run it."}
+            "message": f"Updated to {after[:7]} with git.{kept} Restart to run it."}
 
 
 def _last_line(text: str) -> str:

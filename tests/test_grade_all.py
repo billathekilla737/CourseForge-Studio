@@ -1,0 +1,376 @@
+"""Grade all: one run across a course's open work, one queue, one push.
+
+Asked for before finals 2026: "combine all of the ungraded assignments and
+resubmissions into one large batch run at once, and then perform a manual
+review of that batch run." The choices made with the instructor:
+
+* work nobody turned in is left alone (no zeros are drafted);
+* the plan lists what would run and every row can be unticked first;
+* publisher and other external-tool assignments are skipped;
+* review happens in one queue across assignments, and only approved grades
+  are pushed, in one push with one confirmation.
+"""
+from __future__ import annotations
+
+import shutil
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest import mock
+
+from courseforge import confirm, gradeall, grader
+from tests.test_grade_review import bare_app
+
+RUBRIC = [{"id": "c1", "label": "Form", "points": 10.0, "ratings": []},
+          {"id": "c2", "label": "Finish", "points": 10.0, "ratings": []}]
+
+
+def local(minutes_ago: int) -> str:
+    """A timestamp as this machine writes one: local, no zone."""
+    return (datetime.now() - timedelta(minutes=minutes_ago)).isoformat(timespec="seconds")
+
+
+def utc(minutes_ago: int) -> str:
+    """A timestamp as Canvas writes one."""
+    from datetime import timezone
+    when = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def info(uid, status="submitted", submitted=30, **canvas):
+    return {"user_id": uid, "name": f"Student {uid}", "status": status,
+            "submitted_at": utc(submitted) if submitted is not None else None, **canvas}
+
+
+def scored(uid, total=16, source="claude", graded=10, **extra):
+    a = round(total / 2, 2)
+    entry = {"user_id": uid, "source": source, "scores": {"c1": a, "c2": total - a},
+             "total": total, "comment": "Clean edges; the bevel on the lid is missing.",
+             **extra}
+    if graded is not None:
+        entry["graded_at"] = local(graded)
+    return entry
+
+
+ROWS = [
+    {"id": 10, "name": "Lab 2", "due_at": "2026-11-20T05:59:00Z", "graded": False,
+     "waiting": 3, "resubmitted": 1, "submission_types": ["online_upload"], "has_rubric": True},
+    {"id": 11, "name": "Lab 1", "due_at": "2026-11-10T05:59:00Z", "graded": False,
+     "waiting": 2, "resubmitted": 0, "submission_types": ["online_upload"]},
+    {"id": 12, "name": "XL3G Grader", "due_at": "2026-11-15T05:59:00Z", "graded": False,
+     "waiting": 5, "resubmitted": 0, "submission_types": ["external_tool"]},
+    {"id": 13, "name": "Lab 3", "due_at": None, "graded": True,
+     "waiting": 0, "resubmitted": 0, "submission_types": ["online_upload"]},
+    {"id": 14, "name": "Lab 4", "due_at": None, "graded": False,
+     "waiting": 0, "resubmitted": 0, "submission_types": ["online_upload"]},
+]
+
+
+class ThePlan(unittest.TestCase):
+    def test_open_work_is_listed_oldest_first(self):
+        out = gradeall.plan_rows(ROWS)
+        self.assertEqual([a["id"] for a in out["assignments"]], ["11", "10"])
+        self.assertEqual(out["fresh"], 5)
+        self.assertEqual(out["resubmitted"], 1)
+
+    def test_a_publisher_tool_is_skipped_and_says_why(self):
+        out = gradeall.plan_rows(ROWS)
+        self.assertEqual([a["id"] for a in out["skipped"]], ["12"])
+        self.assertIn("external tool", out["skipped"][0]["skip"])
+
+    def test_finished_or_empty_assignments_are_not_listed(self):
+        ids = {a["id"] for a in gradeall.plan_rows(ROWS)["assignments"]}
+        self.assertNotIn("13", ids)
+        self.assertNotIn("14", ids)
+
+
+class WhoIsGraded(unittest.TestCase):
+    def draft(self, **students):
+        return {"rubric": RUBRIC, "points_possible": 20, "students": students}
+
+    def test_nothing_turned_in_is_left_alone(self):
+        grade, ready = gradeall.targets({"1": info("1", status="unsubmitted", submitted=None)},
+                                        self.draft())
+        self.assertEqual((grade, ready), ([], []))
+
+    def test_new_work_with_no_draft_is_graded(self):
+        grade, ready = gradeall.targets({"1": info("1")}, self.draft())
+        self.assertEqual((grade, ready), (["1"], []))
+
+    def test_a_draft_made_after_the_hand_in_is_reviewed_not_regraded(self):
+        grade, ready = gradeall.targets({"1": info("1", submitted=30)},
+                                        self.draft(**{"1": scored("1", graded=10)}))
+        self.assertEqual((grade, ready), ([], ["1"]))
+
+    def test_a_draft_older_than_the_hand_in_is_graded_again(self):
+        grade, ready = gradeall.targets({"1": info("1", submitted=5)},
+                                        self.draft(**{"1": scored("1", graded=60)}))
+        self.assertEqual((grade, ready), (["1"], []))
+
+    def test_a_resubmission_over_a_canvas_score_is_graded(self):
+        extracted = {"1": info("1", submitted=5, canvas_score=0, canvas_grade_matches=False,
+                               canvas_posted_at=utc(100))}
+        draft = self.draft(**{"1": scored("1", total=0, source="canvas", graded=None,
+                                          synced_score=0)})
+        self.assertEqual(gradeall.targets(extracted, draft), (["1"], []))
+
+    def test_the_earlier_attempts_pushed_grade_is_not_this_attempts(self):
+        # Graded here, pushed, then handed in again. The draft is still the
+        # earlier grade, the same score Canvas holds.
+        extracted = {"1": info("1", submitted=5, canvas_score=12, canvas_grade_matches=False)}
+        draft = self.draft(**{"1": scored("1", total=12, graded=60, synced_score=12,
+                                          edited_at=local(1))})
+        self.assertEqual(gradeall.targets(extracted, draft), (["1"], []))
+
+    def test_a_hand_edit_after_the_hand_in_is_kept(self):
+        grade, ready = gradeall.targets(
+            {"1": info("1", submitted=30)},
+            self.draft(**{"1": scored("1", source="human", graded=60, edited_at=local(5))}))
+        self.assertEqual((grade, ready), ([], ["1"]))
+
+    def test_a_skip_or_a_failure_is_tried_again(self):
+        skip = {"user_id": "1", "source": "auto-skip", "total": None, "scores": {},
+                "graded_at": local(5)}
+        bad = {"user_id": "2", "source": "error", "total": None, "scores": {},
+               "graded_at": local(5)}
+        grade, ready = gradeall.targets({"1": info("1"), "2": info("2")},
+                                        self.draft(**{"1": skip, "2": bad}))
+        self.assertEqual((grade, ready), (["1", "2"], []))
+
+
+class FakeApp:
+    """Only what gradeall.run touches, over a real Store."""
+
+    def __init__(self, root: Path, rows):
+        self._real = bare_app(root)
+        self.store, self.cfg = self._real.store, self._real.cfg
+        self.client, self.me_id = None, "99"
+        self.rows = rows
+
+    def assignments(self, course_id):
+        return self.rows
+
+    def course_late_policy(self, course_id):
+        return {}
+
+
+class TheRun(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = FakeApp(self.tmp, ROWS)
+        store = self.app.store
+        # Lab 1: one new hand-in, one already drafted, one missing.
+        store.save_extracted("1", "11", {"1": info("1"), "2": info("2"),
+                                         "3": info("3", status="unsubmitted", submitted=None)})
+        store.save_draft("1", "11", {"rubric": RUBRIC, "points_possible": 20,
+                                     "students": {"2": scored("2", graded=10)}})
+        # Lab 2: one new hand-in.
+        store.save_extracted("1", "10", {"5": info("5")})
+        store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20, "students": {}})
+        self.graded: list[tuple] = []
+
+    def fake_grade(self, cfg, store, course_id, assignment_id, only=None, progress=None,
+                   late_policy=None, addressed=None):
+        self.graded.append((assignment_id, list(only), addressed))
+        for uid in only:
+            store.put_student(course_id, assignment_id, uid,
+                              scored(uid, graded=0), keep_human=False)
+        return store.draft(course_id, assignment_id)
+
+    def run_it(self, ids, log=None):
+        with mock.patch.object(grader, "sync_assignment", return_value={}) as sync, \
+                mock.patch.object(grader, "grade_assignment", side_effect=self.fake_grade):
+            out = gradeall.run(self.app, "1", ids, log)
+        self.syncs = sync.call_args_list
+        return out
+
+    def test_only_open_work_is_graded_and_nobody_is_treated_as_picked(self):
+        out = self.run_it(["11", "10"])
+        self.assertEqual(self.graded, [("11", ["1"], False), ("10", ["5"], False)])
+        self.assertEqual(out["graded"], 2)
+        self.assertEqual(out["ready"], 1)
+
+    def test_the_queue_holds_the_graded_and_the_already_drafted(self):
+        self.run_it(["11", "10"])
+        q = gradeall.queue(self.app, "1")
+        lab1 = next(a for a in q["assignments"] if a["id"] == "11")
+        self.assertEqual(sorted(r["user_id"] for r in lab1["students"]), ["1", "2"])
+        self.assertTrue(all(r["state"] == "review" for r in lab1["students"]))
+        self.assertEqual(q["counts"]["review"], 3)
+
+    def test_a_publisher_tool_cannot_be_sent(self):
+        with self.assertRaises(gradeall.Refused):
+            self.run_it(["12"])
+
+    def test_the_sync_never_stops_to_ask_about_big_downloads(self):
+        self.run_it(["10"])
+        self.assertEqual(self.syncs[0].kwargs.get("large"), "skip")
+
+    def test_one_assignment_failing_does_not_sink_the_rest(self):
+        def sync(cfg, client, store, course_id, aid, progress, me_id=None, large=None):
+            if aid == "11":
+                raise RuntimeError("Canvas said 500")
+            return {}
+        with mock.patch.object(grader, "sync_assignment", side_effect=sync), \
+                mock.patch.object(grader, "grade_assignment", side_effect=self.fake_grade):
+            out = gradeall.run(self.app, "1", ["11", "10"])
+        self.assertEqual([g[0] for g in self.graded], ["10"])
+        self.assertIn("Lab 1", out["failed"])
+
+    def test_stop_before_grading_grades_nobody(self):
+        class Sink:
+            stopped = True
+
+            def __call__(self, *a, **k):
+                pass
+        with self.assertRaises(grader.JobStopped):
+            self.run_it(["11"], Sink())
+        self.assertEqual(self.graded, [])
+
+
+class RecordingCanvas:
+    def __init__(self):
+        self.grades: list[tuple] = []
+
+    def post_grade(self, course_id, assignment_id, user_id, score=None, comment=None,
+                   rubric=None):
+        self.grades.append((str(assignment_id), str(user_id), score))
+        return {"score": score, "entered_score": score, "workflow_state": "graded"}
+
+    def __getattr__(self, name):
+        raise RuntimeError(f"{name} is not part of this test")
+
+
+class OnePush(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.canvas = RecordingCanvas()
+        self.app = bare_app(self.tmp, self.canvas)
+        self.app.cfg.base_url = "https://canvas.example"
+        store = self.app.store
+        for aid, people in (("10", {"5": 18, "6": 14}), ("11", {"1": 16})):
+            store.save_extracted("1", aid, {u: info(u) for u in people})
+            store.save_draft("1", aid, {"rubric": RUBRIC, "points_possible": 20,
+                                        "students": {u: scored(u, total=t)
+                                                     for u, t in people.items()}})
+            store.write(store.assignment_dir("1", aid) / "assignment.json",
+                        {"id": int(aid), "name": f"Lab {aid}", "points_possible": 20})
+        gradeall.save(store, "1", {"order": ["10", "11"], "assignments": {
+            "10": {"id": "10", "name": "Lab 2", "students": ["5", "6"]},
+            "11": {"id": "11", "name": "Lab 1", "students": ["1"]}}})
+
+    def approve(self, aid, *uids):
+        gradeall.approve(self.app, "1", [{"assignment_id": aid, "user_ids": list(uids)}])
+
+    def test_nothing_unapproved_is_in_the_plan(self):
+        self.approve("10", "5")
+        plan = gradeall.push_all(self.app, "1", dry_run=True)
+        self.assertEqual(plan["would_post"], 1)
+        self.assertEqual([a["id"] for a in plan["assignments"]], ["10"])
+
+    def test_one_confirmation_writes_every_assignment(self):
+        self.approve("10", "5", "6")
+        self.approve("11", "1")
+        with self.assertRaises(confirm.ConfirmRequired) as asked:
+            gradeall.push_all(self.app, "1", dry_run=False)
+        self.assertEqual(self.canvas.grades, [])
+        self.assertIn("3 grade(s) across 2 assignment(s)", asked.exception.summary)
+        out = gradeall.push_all(self.app, "1", dry_run=False,
+                                confirm_token=asked.exception.token)
+        self.assertEqual(out["posted"], 3)
+        self.assertEqual(sorted(self.canvas.grades),
+                         [("10", "5", 18), ("10", "6", 14), ("11", "1", 16)])
+
+    def test_an_edit_after_the_confirmation_asks_again(self):
+        self.approve("10", "5")
+        with self.assertRaises(confirm.ConfirmRequired) as asked:
+            gradeall.push_all(self.app, "1", dry_run=False)
+        self.app.store.update_student("1", "10", "5", scores={"c1": 5, "c2": 5}, total=10)
+        with self.assertRaises(confirm.ConfirmStale):
+            gradeall.push_all(self.app, "1", dry_run=False,
+                              confirm_token=asked.exception.token)
+        self.assertEqual(self.canvas.grades, [])
+
+    def test_a_pushed_grade_shows_as_on_canvas(self):
+        self.approve("11", "1")
+        with self.assertRaises(confirm.ConfirmRequired) as asked:
+            gradeall.push_all(self.app, "1", dry_run=False)
+        gradeall.push_all(self.app, "1", dry_run=False, confirm_token=asked.exception.token)
+        lab1 = next(a for a in gradeall.queue(self.app, "1")["assignments"] if a["id"] == "11")
+        self.assertEqual(lab1["students"][0]["state"], "on_canvas")
+
+    def test_an_assignment_push_refuses_a_change_it_was_not_shown(self):
+        self.approve("10", "5")
+        plan = self.app.push("1", "10", dry_run=True, only=["5"], comment_mode="selected")
+        payload = self.app.push_payload("1", "10", plan["would_post"], "selected", False, False)
+        self.app.store.update_student("1", "10", "5", scores={"c1": 1, "c2": 1}, total=2)
+        with self.assertRaises(confirm.ConfirmStale):
+            self.app.push("1", "10", dry_run=False, only=["5"], comment_mode="selected",
+                          preapproved=payload)
+        self.assertEqual(self.canvas.grades, [])
+
+
+WEB = Path(__file__).resolve().parents[1] / "courseforge" / "web"
+
+
+class ThePageIsWired(unittest.TestCase):
+    """No JavaScript runner here, so the joins between files are pinned."""
+
+    def setUp(self):
+        self.core = (WEB / "js" / "core.js").read_text(encoding="utf-8")
+        self.grade = (WEB / "js" / "grade.js").read_text(encoding="utf-8")
+        self.ga = (WEB / "js" / "gradeall.js").read_text(encoding="utf-8")
+        self.html = (WEB / "index.html").read_text(encoding="utf-8")
+
+    def test_the_queue_has_a_route_before_the_grade_page(self):
+        queue = self.core.index("parts[2] === 'grade' && parts[3] === 'all'")
+        page = self.core.index("parts[2] === 'grade') opened = openCourse")
+        self.assertLess(queue, page)
+
+    def test_a_student_link_opens_on_that_student(self):
+        self.assertIn("student: parts[4] === 's'", self.core)
+        self.assertIn("S.sel = focusedIndex(assignmentId);", self.grade)
+
+    def test_the_button_is_on_the_grade_page(self):
+        self.assertIn('id="pickerActions"', self.html)
+        self.assertIn("paintGradeAllButton(courseId);", self.grade)
+
+    def test_the_script_and_styles_load(self):
+        self.assertIn('src="js/gradeall.js', self.html)
+        self.assertIn('href="css/gradeall.css', self.html)
+        self.assertLess(self.html.index('js/grade.js'), self.html.index('js/gradeall.js'))
+
+    def test_the_run_is_stoppable_and_the_push_asks(self):
+        self.assertIn("{ stoppable: true, autoClose:", self.ga)
+        self.assertIn("runJobConfirmed('Pushing approved grades to Canvas'", self.ga)
+
+
+class TheRunCanBeStopped(unittest.TestCase):
+    def test_the_route_starts_a_cancellable_job(self):
+        from courseforge import routing
+        import courseforge.gradeall.routes  # noqa: F401  registers the routes
+        started = {}
+
+        class Jobs:
+            def start(self, kind, fn, key="", cancellable=False):
+                started.update(kind=kind, cancellable=cancellable)
+                return "j1"
+
+        class Handler:
+            def _json(self, payload, status=200):
+                started["reply"] = payload
+
+        app = type("A", (), {"jobs": Jobs()})()
+        url = type("U", (), {"path": "/api/courses/1/grade-all/run"})()
+        self.assertTrue(routing.dispatch(app, Handler(), "POST", url, {},
+                                         {"assignment_ids": ["10"]}))
+        self.assertEqual(started["kind"], "grade-all")
+        self.assertTrue(started["cancellable"])
+        self.assertEqual(started["reply"], {"job": "j1"})
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

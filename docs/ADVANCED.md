@@ -256,6 +256,7 @@ courseforge/             the app
   a11y/ docs/ pdf/ content/ courseops/ assistant/   the areas
   record/                the record of actions
   hub/                   the course hub
+  gradeall/              Grade all: one run across a course's open work, one review queue, one push
   knowledge/             the remediation, style and Canvas-API knowledge the tool and the Assistant follow
   web/                   the UI (vanilla JS, no build step)
 skill/                   the Claude Code skill the Assistant loads

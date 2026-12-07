@@ -1612,8 +1612,14 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
 def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
                      only: list[str] | None = None,
                      progress: Progress = _noop,
-                     late_policy: dict | None = None) -> dict:
-    """Grade every student (or just `only`) and merge results into the draft."""
+                     late_policy: dict | None = None,
+                     addressed: bool | None = None) -> dict:
+    """Grade every student (or just `only`) and merge results into the draft.
+
+    `addressed` says the students in `only` were picked by hand, so a note
+    about "this student" in the instructions speaks to each of them. It
+    follows `only` unless said: Grade all passes a list nobody picked.
+    """
     adir = store.assignment_dir(course_id, assignment_id)
     assignment = store.assignment(course_id, assignment_id)
     # A Canvas recording synced before it was understood reads as empty work.
@@ -1631,6 +1637,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
     # Ids from the page are strings. A numeric id would otherwise match nobody,
     # and the re-grade would finish without touching the student.
     wanted = None if not only else {str(u) for u in only}
+    picked = bool(wanted) if addressed is None else bool(addressed)
     targets = [uid for uid in extracted if wanted is None or str(uid) in wanted]
     done = 0
     total = len(targets)
@@ -1660,7 +1667,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
             return None
         with llm.owned_by(tag):
             return grade_one(cfg, assignment, rubric, extracted[uid],
-                             instructions, progress, roster, bool(wanted))
+                             instructions, progress, roster, picked)
 
     written: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -1688,7 +1695,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
                          else nicknames.shown(info.get("name"), uid)) or uid
                 _item(progress, label, "failed", str(exc)[:80], finished=True)
             info = extracted.get(uid) or {}
-            reason = latepolicy.waiver(instructions, info, addressed=bool(wanted))
+            reason = latepolicy.waiver(instructions, info, addressed=picked)
             if reason:
                 result = dict(result)
                 result["late_penalty"] = {

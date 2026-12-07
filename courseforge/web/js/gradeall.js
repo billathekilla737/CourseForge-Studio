@@ -1,0 +1,620 @@
+/* CourseForge Studio - Grade all.
+
+   One run across every assignment in a course that has work waiting (never
+   graded, or handed in again after a grade), then one queue to review it all
+   and one push for what was approved. The server is courseforge/gradeall.
+
+   Three surfaces:
+   - the plan, a dialog opened from the course's Grade page: what would run,
+     every row ticked unless it cannot be graded here, untick to leave out;
+   - the queue, #/c/<cid>/grade/all: every drafted grade, grouped by
+     assignment, with the comment and the rubric open to edit and an Approve
+     on each. Nothing in it reaches Canvas until it is approved;
+   - the push, a dialog over the queue: the approved grades, planned
+     read-only, then one confirmation for all of them. */
+(function () {
+  'use strict';
+
+  S.ga = S.ga || { cid: null, data: null, filter: null, query: '' };
+
+  const FILTER_KEY = 'cf.gradeAllFilter';
+  const FILTERS = [
+    { id: 'review', label: 'To review', states: ['review'] },
+    { id: 'approved', label: 'Approved', states: ['approved'] },
+    { id: 'needs', label: 'Needs you', states: ['no_score', 'failed'] },
+    { id: 'canvas', label: 'On Canvas', states: ['on_canvas'] },
+    { id: 'all', label: 'All', states: null },
+  ];
+
+  const base = cid => `/courses/${encodeURIComponent(cid)}/grade-all`;
+  const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+  const stillHere = cid => S.ga.cid === String(cid) && S.route
+    && String(S.route.courseId) === String(cid) && S.route.parts[2] === 'grade'
+    && S.route.parts[3] === 'all';
+
+  async function pollJob(job, onTick) {
+    for (;;) {
+      const info = await api('/jobs/' + job);
+      if (!info || info.state !== 'running') return info;
+      if (onTick) onTick(info);
+      await new Promise(r => setTimeout(r, 600));
+    }
+  }
+
+  /* ============================================================ the plan */
+  function openGradeAllPlan(courseId) {
+    const cid = String(courseId);
+    const dialog = openModal(`
+      <h3>Grade all</h3>
+      <div class="sub">Every assignment with work waiting: new hand-ins, and work
+        handed in again after it was graded. Untick anything to leave out.
+        Students who turned nothing in are left alone, and nothing reaches
+        Canvas until you approve it in the review queue and push.</div>
+      <div id="gaPlanBody" class="gaPlanBody"><p class="hint">Checking Canvas for
+        work waiting (reads only)…</p></div>
+      <p id="gaPlanNote" class="hint gaPlanNote"></p>
+      <div class="foot">
+        <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
+        <a class="btn hidden" id="gaPlanQueue" href="#/c/${esc(cid)}/grade/all">Open the review queue</a>
+        <button class="btn primary" id="gaPlanGo" type="button" disabled>Grade</button>
+      </div>`, { cls: 'gaPlanModal', label: 'Grade all' });
+    $('#gaPlanCancel').onclick = () => closeModal();
+    $('#gaPlanQueue').onclick = () => closeModal();
+
+    (async () => {
+      let plan;
+      try {
+        const { job } = await api(base(cid) + '/plan', { body: {} });
+        const info = await pollJob(job);
+        if (!dialog.isConnected) return;
+        if (!info || info.state !== 'done') throw new Error((info && info.error) || 'the check did not finish');
+        plan = info.result || {};
+      } catch (err) {
+        const body = $('#gaPlanBody');
+        if (body) body.innerHTML = `<div class="callout bad">${esc(firstLine(err.message))}</div>`;
+        return;
+      }
+      if (!dialog.isConnected) return;
+      paintPlan(cid, plan);
+    })();
+  }
+
+  function paintPlan(cid, plan) {
+    const rows = plan.assignments || [], skipped = plan.skipped || [];
+    const queued = plan.queue && plan.queue.counts;
+    const q = $('#gaPlanQueue');
+    if (q && queued && queued.total) {
+      q.classList.remove('hidden');
+      q.textContent = `Open the review queue (${queued.review || 0} to review)`;
+    }
+    const body = $('#gaPlanBody');
+    if (!rows.length) {
+      body.innerHTML = `<div class="callout ok">Nothing is waiting to be graded in
+        this course.</div>` + skippedList(skipped);
+      return;
+    }
+    const kind = a => [a.is_quiz ? 'quiz' : '', a.is_discussion ? 'discussion' : '',
+      a.has_rubric ? '' : 'no rubric'].filter(Boolean)
+      .map(k => `<span class="pill${k === 'no rubric' ? ' warn' : ''}">${esc(k)}</span>`).join(' ');
+    body.innerHTML = `<table class="gaPlanTable"><thead><tr>
+        <th><input type="checkbox" id="gaAll" checked aria-label="Tick every assignment"></th>
+        <th>Assignment</th><th>Due</th><th class="num">New</th><th class="num">Resubmitted</th>
+      </tr></thead><tbody>${rows.map(a => `<tr>
+        <td><input type="checkbox" class="gaPick" value="${esc(a.id)}" checked
+          aria-label="Grade ${esc(a.name)}"></td>
+        <td><b>${esc(a.name)}</b> ${kind(a)}</td>
+        <td class="muted">${esc(fmtDate(a.due_at) || '—')}</td>
+        <td class="num">${a.fresh || ''}</td>
+        <td class="num">${a.resubmitted || ''}</td>
+      </tr>`).join('')}</tbody></table>` + skippedList(skipped);
+
+    const picks = () => [...body.querySelectorAll('.gaPick')];
+    const recount = () => {
+      const on = picks().filter(p => p.checked).map(p => p.value);
+      const chosen = rows.filter(a => on.includes(a.id));
+      const n = chosen.reduce((t, a) => t + (a.fresh || 0) + (a.resubmitted || 0), 0);
+      const go = $('#gaPlanGo');
+      go.disabled = !chosen.length;
+      go.textContent = chosen.length
+        ? `Grade ${plural(n, 'submission')} in ${plural(chosen.length, 'assignment')}`
+        : 'Grade';
+      $('#gaAll').checked = on.length === rows.length;
+      $('#gaAll').indeterminate = on.length > 0 && on.length < rows.length;
+      $('#gaPlanNote').textContent = chosen.length
+        ? 'Counts are from Canvas. A student already drafted here is reviewed, not graded again.'
+        : '';
+      return { ids: on, n, chosen };
+    };
+    picks().forEach(p => { p.onchange = recount; });
+    $('#gaAll').onchange = ev => { picks().forEach(p => { p.checked = ev.target.checked; }); recount(); };
+    recount();
+    $('#gaPlanGo').onclick = () => {
+      const { ids, n, chosen } = recount();
+      if (!ids.length) return;
+      closeModal();
+      startRun(cid, ids, n, chosen.length);
+    };
+  }
+
+  function skippedList(skipped) {
+    if (!skipped.length) return '';
+    return `<details class="gaSkipped"><summary>${plural(skipped.length, 'assignment')}
+        left out</summary><ul>${skipped.map(a => `<li><b>${esc(a.name)}</b>
+        <span class="muted">· ${esc(a.skip)}</span></li>`).join('')}</ul></details>`;
+  }
+
+  function startRun(cid, ids, n, m) {
+    const after = () => {
+      if (stillHere(cid)) load(cid);
+      else location.hash = `#/c/${cid}/grade/all`;
+    };
+    runJob(`Grade all: ${plural(n, 'submission')} in ${plural(m, 'assignment')}`,
+      () => api(base(cid) + '/run', { body: { assignment_ids: ids } }),
+      after,
+      { stoppable: true, autoClose: r => !(r && r.failed && r.failed.length) });
+  }
+
+  /* =========================================================== the queue */
+  async function openGradeAll(courseId) {
+    const cid = String(courseId);
+    S.ga.cid = cid;
+    if (S.ga.filter == null) {
+      try { S.ga.filter = localStorage.getItem(FILTER_KEY) || null; } catch (_) { S.ga.filter = null; }
+    }
+    showView('area');
+    await courseCrumbs(cid, [{ label: 'Grade', href: `#/c/${cid}/grade` }, { label: 'Grade all' }]);
+    if (!stillHere(cid)) return;
+    $('#headerActions').innerHTML = '';
+    if (typeof areaTabs === 'function') areaTabs([], null, null);
+    areaHead('Grade all', 'Loading the review queue…');
+    $('#areaBody').innerHTML = '<div id="gaQueue" class="gaQueue"></div>';
+    onLeave(() => { S.ga.cid = null; S.ga.data = null; });
+    if (typeof loadNicks === 'function') await loadNicks();
+    await load(cid);
+  }
+
+  async function load(cid) {
+    let data;
+    try {
+      data = await api(base(cid));
+    } catch (err) {
+      if (stillHere(cid)) {
+        $('#gaQueue').innerHTML = `<div class="callout bad">The review queue could not be
+          read: ${esc(firstLine(err.message))}</div>`;
+      }
+      return;
+    }
+    if (!stillHere(cid)) return;
+    S.ga.data = data;
+    paint(cid);
+  }
+
+  function rowsOf(a) {
+    const f = FILTERS.find(x => x.id === S.ga.filter) || FILTERS[FILTERS.length - 1];
+    const q = (S.ga.query || '').trim().toLowerCase();
+    return (a.students || []).filter(r => (!f.states || f.states.includes(r.state))
+      && (!q || studentLabel(r).toLowerCase().includes(q)));
+  }
+
+  function paint(cid) {
+    const data = S.ga.data || {};
+    const c = data.counts || {};
+    const assignments = data.assignments || [];
+    if (S.ga.filter == null || !FILTERS.some(f => f.id === S.ga.filter)) {
+      S.ga.filter = c.review ? 'review' : 'all';
+    }
+    const when = data.finished_at ? `Last run ${fmtDate(data.finished_at)}`
+      : data.started_at ? `Run started ${fmtDate(data.started_at)}` : '';
+    areaHead('Grade all',
+      'Approve each grade you have read. Only approved grades are pushed, and the push asks once for all of them.',
+      `<button class="btn sm" id="gaMore" type="button">Grade all…</button>
+       ${assignments.length ? '<button class="btn sm" id="gaClear" type="button">Clear the queue</button>' : ''}
+       <button class="btn sm primary" id="gaPush" type="button" ${c.approved ? '' : 'disabled'}>Push ${
+        plural(c.approved || 0, 'approved grade')}…</button>`);
+    $('#gaMore').onclick = () => openGradeAllPlan(cid);
+    const clearBtn = $('#gaClear');
+    if (clearBtn) clearBtn.onclick = () => clearQueue(cid);
+    $('#gaPush').onclick = () => openGaPush(cid);
+
+    const host = $('#gaQueue');
+    if (!assignments.length) {
+      host.innerHTML = `<div class="gaEmpty">
+        <p><b>Nothing in the queue.</b> Grade all syncs every assignment with work
+          waiting, grades what is new or handed in again, and lists it here for you
+          to read and approve.</p>
+        <button class="btn primary" id="gaStart" type="button">Grade all…</button></div>`;
+      $('#gaStart').onclick = () => openGradeAllPlan(cid);
+      return;
+    }
+
+    const stat = (n, label, cls) => `<span class="gaStat ${cls || ''}"><b>${n || 0}</b> ${esc(label)}</span>`;
+    const stats = `<div class="gaStats">
+        ${stat(c.review, 'to review')}
+        ${stat(c.approved, 'approved', 'good')}
+        ${c.no_score || c.failed ? stat((c.no_score || 0) + (c.failed || 0), 'need you', 'warn') : ''}
+        ${stat(c.on_canvas, 'on Canvas')}
+        ${c.flagged ? stat(c.flagged, 'flagged', 'warn') : ''}
+        <span class="gaStatNote">${esc(when)}${c.cost_usd ? ` · about $${(+c.cost_usd).toFixed(2)} in Claude calls` : ''}
+          ${data.stopped ? ' · the last run was stopped' : ''}</span>
+      </div>`;
+    const counts = Object.fromEntries(FILTERS.map(f => [f.id,
+      f.states ? f.states.reduce((t, s) => t + (c[s] || 0), 0) : (c.total || 0)]));
+    const chips = `<div class="gaTools">
+        <div class="chips" role="group" aria-label="Show">${FILTERS.map(f => `
+          <button class="chip" type="button" data-ga-filter="${f.id}"
+            aria-pressed="${S.ga.filter === f.id}">${esc(f.label)} <span class="muted">${counts[f.id]}</span></button>`).join('')}
+        </div>
+        <input type="search" id="gaSearch" placeholder="Find a student…" autocomplete="off"
+          aria-label="Find a student" value="${esc(S.ga.query || '')}">
+      </div>`;
+
+    const sections = assignments.map(a => section(cid, a)).filter(Boolean).join('');
+    host.innerHTML = stats + chips + (sections || `<p class="hint gaNone">No one here matches
+      this filter.</p>`);
+    wire(cid);
+  }
+
+  function section(cid, a) {
+    const rows = rowsOf(a);
+    const all = a.students || [];
+    const n = s => all.filter(r => r.state === s).length;
+    if (!rows.length && !a.error && !a.not_reached) return '';
+    const easy = rows.filter(r => r.state === 'review' && !r.flagged && !r.conflict);
+    return `<section class="gaAsg" data-aid="${esc(a.id)}">
+      <div class="gaAsgHead">
+        <h2>${esc(a.name)}</h2>
+        <span class="muted">${a.due_at ? 'due ' + esc(fmtDate(a.due_at)) + ' · ' : ''}${
+          n('review')} to review · ${n('approved')} approved · ${n('on_canvas')} on Canvas</span>
+        <span class="spacer"></span>
+        ${easy.length > 1 ? `<button class="btn sm" type="button" data-ga-bulk="${esc(a.id)}"
+          title="Approve the grades shown here that carry no flag. Flagged ones still need you one at a time.">Approve the ${
+          easy.length} unflagged shown</button>` : ''}
+        <a class="btn sm" href="#/c/${esc(cid)}/a/${esc(a.id)}">Open the assignment</a>
+      </div>
+      ${a.error ? `<div class="callout bad">${esc(a.error)}</div>` : ''}
+      ${a.not_reached ? `<div class="callout">${plural(a.not_reached, 'submission')} here
+        ${a.not_reached === 1 ? 'was' : 'were'} not graded before the run stopped. Grade all
+        again picks ${a.not_reached === 1 ? 'it' : 'them'} up.</div>` : ''}
+      ${rows.map(r => card(cid, a, r)).join('')}
+    </section>`;
+  }
+
+  function scoreText(r) {
+    if (r.score == null) return '<span class="gaScore none">no score</span>';
+    // Grades this app posts are whole points, so 16.5 earned posts as 17.
+    const moved = r.earned != null && Math.abs(r.score - r.earned) >= 0.005;
+    const why = r.late_points || r.curved
+      ? `earned ${esc(num(r.earned))}${r.late_points ? `, late −${esc(num(r.late_points))}` : ''}${r.curved ? ', curved' : ''}`
+      : `rounded from ${esc(num(r.earned))}`;
+    const adj = moved ? `<small class="gaAdj" title="${esc(r.late_note || '')}">${why}</small>` : '';
+    return `<span class="gaScore">${esc(num(r.score))}<small> / ${esc(num(r.possible))}</small></span>${adj}`;
+  }
+
+  function tags(r) {
+    const out = [];
+    const graded = r.state === 'review' || r.state === 'approved';
+    if (r.resubmitted) out.push('<span class="pill warn">resubmitted</span>');
+    if (r.late) out.push(`<span class="pill" title="${esc(r.late_note)}">late</span>`);
+    if (graded && r.flagged && r.why) out.push(`<span class="pill warn" title="${esc(r.why)}">flagged: ${esc(clip(r.why, 60))}</span>`);
+    else if (graded && r.flagged && !r.overlap_with.length) out.push('<span class="pill warn">flagged</span>');
+    if (r.overlap_with && r.overlap_with.length) {
+      out.push(`<span class="pill warn">shares wording with ${esc(r.overlap_with.join(', '))}</span>`);
+    }
+    if (r.conflict) out.push('<span class="pill warn" title="Canvas holds a different score. Open the assignment to settle it.">Canvas differs</span>');
+    if (r.source === 'human') out.push('<span class="pill">edited by you</span>');
+    if (r.confidence === 'low' && r.score != null) out.push('<span class="pill">low confidence</span>');
+    return out.join(' ');
+  }
+
+  const clip = (s, n) => { s = String(s || ''); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+
+  function head(cid, a, r) {
+    const open = `<a class="btn sm" href="#/c/${esc(cid)}/a/${esc(a.id)}/s/${esc(r.user_id)}"
+      title="The full student page: their work, every flag, Ask, the late slider">Open</a>`;
+    let act = '';
+    if (r.state === 'review') {
+      act = `<button class="btn sm primary" type="button" data-ga-act="approve">Approve</button>`;
+    } else if (r.state === 'approved') {
+      act = `<span class="pill good">Approved</span>
+        <button class="btn sm" type="button" data-ga-act="unapprove">Undo</button>`;
+    } else if (r.state === 'on_canvas') {
+      act = '<span class="pill good">On Canvas</span>';
+    } else if (r.state === 'failed') {
+      act = '<span class="pill warn">grading failed</span>';
+    } else {
+      act = '<span class="pill warn">needs you</span>';
+    }
+    return `<div class="gaWho"><b>${esc(studentLabel(r))}</b> ${tags(r)}</div>
+      <div class="gaRight">${scoreText(r)} ${act} ${open}</div>`;
+  }
+
+  function card(cid, a, r) {
+    const crit = (a.rubric || []);
+    const editable = r.state === 'review' || r.state === 'approved';
+    let body = '';
+    if (r.state === 'no_score' || r.state === 'failed') {
+      const reason = String(r.unscored_reason || r.why || 'No score was drafted').replace(/[.\s]+$/, '');
+      body = `<p class="gaWhy">${esc(reason)}. Open the student page to grade this one.</p>`;
+    } else if (r.state === 'on_canvas') {
+      body = '';
+    } else {
+      const rubricRows = crit.map(c => {
+        const v = r.scores[c.id];
+        const why = (r.rationales || {})[c.id] || '';
+        return `<tr>
+          <td>${esc(c.label)}</td>
+          <td class="num"><input type="number" class="gaCrit" data-cid="${esc(c.id)}"
+            min="0" max="${esc(c.points)}" step="0.5" value="${v == null ? '' : esc(v)}"
+            ${c.locked || !editable ? 'disabled' : ''} aria-label="${esc(c.label)} points">
+            <span class="muted">/ ${esc(num(c.points))}</span></td>
+          <td class="gaRat">${esc(why)}</td></tr>`;
+      }).join('');
+      const brief = crit.map(c => `${c.label}: ${num(r.scores[c.id]) || '–'}/${num(c.points)}`).join(' · ');
+      body = `
+        <label class="gaLbl" for="gaC-${esc(a.id)}-${esc(r.user_id)}">Comment to the student</label>
+        <textarea id="gaC-${esc(a.id)}-${esc(r.user_id)}" class="gaComment" rows="2"
+          ${editable ? '' : 'disabled'}>${esc(r.comment)}</textarea>
+        <label class="gaSend"><input type="checkbox" class="gaPost" ${r.post_comment ? 'checked' : ''}
+          ${editable && r.comment ? '' : 'disabled'}> Send this comment with the grade</label>
+        ${crit.length ? `<details class="gaRubric"><summary>${esc(clip(brief, 140))}</summary>
+          <table><thead><tr><th>Criterion</th><th class="num">Points</th><th>Why</th></tr></thead>
+          <tbody>${rubricRows}</tbody></table></details>` : ''}
+        ${r.flags && r.flags.length ? `<p class="gaFlags">${r.flags.map(f => esc(f)).join(' · ')}</p>` : ''}`;
+    }
+    return `<article class="gaRow is-${esc(r.state)}" data-aid="${esc(a.id)}" data-uid="${esc(r.user_id)}">
+      <div class="gaHead">${head(cid, a, r)}</div>
+      ${body ? `<div class="gaBody">${body}</div>` : ''}
+    </article>`;
+  }
+
+  function findRow(aid, uid) {
+    const a = ((S.ga.data || {}).assignments || []).find(x => String(x.id) === String(aid));
+    const r = a && (a.students || []).find(x => String(x.user_id) === String(uid));
+    return { a, r };
+  }
+
+  function wire(cid) {
+    const host = $('#gaQueue');
+    host.querySelectorAll('[data-ga-filter]').forEach(b => {
+      b.onclick = () => {
+        S.ga.filter = b.dataset.gaFilter;
+        try { localStorage.setItem(FILTER_KEY, S.ga.filter); } catch (_) { /* private mode */ }
+        paint(cid);
+      };
+    });
+    const search = $('#gaSearch');
+    if (search) {
+      search.oninput = () => {
+        S.ga.query = search.value;
+        const at = search.selectionStart;
+        paint(cid);
+        const again = $('#gaSearch');
+        if (again) { again.focus(); try { again.setSelectionRange(at, at); } catch (_) { /* ignore */ } }
+      };
+    }
+    host.querySelectorAll('[data-ga-bulk]').forEach(b => {
+      b.onclick = () => {
+        const aid = b.dataset.gaBulk;
+        const a = (S.ga.data.assignments || []).find(x => String(x.id) === String(aid));
+        const uids = rowsOf(a).filter(r => r.state === 'review' && !r.flagged && !r.conflict)
+          .map(r => r.user_id);
+        approve(cid, [{ assignment_id: aid, user_ids: uids }], true, b);
+      };
+    });
+    host.querySelectorAll('.gaRow').forEach(row => wireRow(cid, row));
+  }
+
+  function wireRow(cid, row) {
+    const aid = row.dataset.aid, uid = row.dataset.uid;
+    row.querySelectorAll('[data-ga-act]').forEach(b => {
+      b.onclick = () => approve(cid, [{ assignment_id: aid, user_ids: [uid] }],
+        b.dataset.gaAct === 'approve', b);
+    });
+    const comment = row.querySelector('.gaComment');
+    if (comment) {
+      comment.onchange = () => save(cid, aid, uid, { comment: comment.value }, row);
+    }
+    const post = row.querySelector('.gaPost');
+    if (post) post.onchange = () => save(cid, aid, uid, { post_comment: post.checked }, row);
+    const crits = [...row.querySelectorAll('.gaCrit')];
+    crits.forEach(input => {
+      input.onchange = () => {
+        const max = +input.max;
+        let v = +input.value;
+        if (!isFinite(v) || input.value === '') v = 0;
+        v = Math.max(0, isFinite(max) && max > 0 ? Math.min(max, v) : v);
+        input.value = v;
+        const scores = {};
+        crits.filter(i => !i.disabled).forEach(i => { scores[i.dataset.cid] = +i.value || 0; });
+        save(cid, aid, uid, { scores }, row);
+      };
+    });
+  }
+
+  async function approve(cid, items, reviewed, btn) {
+    if (btn) btn.disabled = true;
+    const pane = $('#viewArea');
+    const y = pane ? pane.scrollTop : 0;
+    try {
+      const out = await api(base(cid) + '/approve', { body: { items, reviewed } });
+      if (!stillHere(cid)) return;
+      S.ga.data = out.queue;
+      paint(cid);
+      if (pane) pane.scrollTop = y;
+      const n = out.marked || 0;
+      setStatus(reviewed ? `${plural(n, 'grade')} approved` : 'approval taken back', 'ok');
+      // Keyboard flow: the next grade waiting gets the focus.
+      const next = $('#gaQueue .gaRow.is-review [data-ga-act="approve"]');
+      if (next && reviewed) next.focus({ preventScroll: true });
+    } catch (err) {
+      if (btn) btn.disabled = false;
+      setStatus('Could not approve: ' + firstLine(err.message), 'err');
+    }
+  }
+
+  /* A hand edit goes through the same call as the student page, so the
+     late penalty and any curve are worked out again on the server. */
+  async function save(cid, aid, uid, changes, row) {
+    try {
+      await api(`/a/${encodeURIComponent(cid)}/${encodeURIComponent(aid)}/student/${encodeURIComponent(uid)}`,
+        { body: changes });
+      const data = await api(base(cid));
+      if (!stillHere(cid)) return;
+      S.ga.data = data;
+      repaintRow(cid, aid, uid, row);
+      repaintCounts(cid);
+      setStatus('saved here · nothing sent to Canvas', 'ok');
+    } catch (err) {
+      setStatus('Could not save: ' + firstLine(err.message), 'err');
+    }
+  }
+
+  /* While someone is typing in the row, only its head is redrawn, so the
+     cursor stays where it was. */
+  function repaintRow(cid, aid, uid, row) {
+    const { a, r } = findRow(aid, uid);
+    if (!a || !r || !row || !row.isConnected) return;
+    if (row.contains(document.activeElement)) {
+      row.querySelector('.gaHead').innerHTML = head(cid, a, r);
+      row.className = `gaRow is-${r.state}`;
+      row.querySelectorAll('.gaHead [data-ga-act]').forEach(b => {
+        b.onclick = () => approve(cid, [{ assignment_id: aid, user_ids: [uid] }],
+          b.dataset.gaAct === 'approve', b);
+      });
+      const post = row.querySelector('.gaPost');
+      if (post) post.disabled = !r.comment;
+      return;
+    }
+    const tmp = document.createElement('div');
+    tmp.innerHTML = card(cid, a, r);
+    const fresh = tmp.firstElementChild;
+    const details = row.querySelector('details.gaRubric');
+    if (details && details.open) { const d = fresh.querySelector('details.gaRubric'); if (d) d.open = true; }
+    row.replaceWith(fresh);
+    wireRow(cid, fresh);
+  }
+
+  function repaintCounts(cid) {
+    const c = (S.ga.data || {}).counts || {};
+    const push = $('#gaPush');
+    if (push) {
+      push.disabled = !c.approved;
+      push.textContent = `Push ${plural(c.approved || 0, 'approved grade')}…`;
+    }
+  }
+
+  async function clearQueue(cid) {
+    const ok = window.confirm('Clear the review queue? Grades already drafted stay on '
+      + 'each assignment and nothing is sent to Canvas. Only this list is emptied.');
+    if (!ok) return;
+    try {
+      await api(base(cid) + '/clear', { body: {} });
+      if (stillHere(cid)) await load(cid);
+      setStatus('review queue cleared · no grades changed', 'ok');
+    } catch (err) {
+      setStatus('Could not clear the queue: ' + firstLine(err.message), 'err');
+    }
+  }
+
+  /* ============================================================ the push */
+  function openGaPush(cid) {
+    const c = (S.ga.data || {}).counts || {};
+    const ticked = ((S.ga.data || {}).assignments || []).reduce((t, a) => t
+      + (a.students || []).filter(r => r.state === 'approved' && r.post_comment && r.comment).length, 0);
+    openModal(`
+      <h3>Push ${plural(c.approved || 0, 'approved grade')} to Canvas</h3>
+      <div class="sub">Only grades you approved are in this push. The plan below is
+        worked out read-only; nothing reaches Canvas until you press <b>Post for real</b>
+        and confirm once for every assignment.</div>
+      <label class="fieldLabel" for="gaComments" style="margin:12px 0 6px">Comments to Canvas</label>
+      <select id="gaComments" style="margin-bottom:12px">
+        <option value="selected" selected>Only comments marked "Send" (${ticked})</option>
+        <option value="none">Don't post comments (scores only)</option>
+        <option value="all">Every approved student's comment</option>
+      </select>
+      <label class="pushWhy"><input type="checkbox" id="gaWhy">
+        Include justifications on each rubric row and quiz question</label>
+      <p class="hint" style="margin:2px 0 12px">Students can read anything written into a
+        rubric row, so the reasons stay here unless you tick this.</p>
+      <div class="log" id="gaPushLog">Working out what would be written…</div>
+      <div class="foot">
+        <span class="spacer"></span>
+        <button class="btn" id="gaPushCancel" type="button">Cancel</button>
+        <button class="btn danger" id="gaPushGo" type="button" disabled>Post for real</button>
+      </div>`, { label: 'Push approved grades', noEscape: true });
+    $('#gaPushCancel').onclick = () => closeModal();
+    const opts = () => ({ comments: ($('#gaComments') || {}).value || 'selected',
+      justifications: !!($('#gaWhy') || {}).checked });
+    const plan = async () => {
+      const box = $('#gaPushLog');
+      if (!box) return;
+      $('#gaPushGo').disabled = true;
+      box.textContent = 'Working out what would be written…';
+      try {
+        const { job } = await api(base(cid) + '/push', { body: { dry_run: true, ...opts() } });
+        const info = await pollJob(job);
+        const out = $('#gaPushLog');
+        if (!out) return;
+        if (!info || info.state !== 'done') { out.textContent = 'Failed: ' + ((info && info.error) || 'no answer'); return; }
+        const r = info.result || {};
+        out.textContent = planText(r);
+        $('#gaPushGo').disabled = !r.would_post;
+      } catch (err) {
+        const out = $('#gaPushLog');
+        if (out) out.textContent = 'Failed: ' + err.message;
+      }
+    };
+    $('#gaComments').onchange = plan;
+    $('#gaWhy').onchange = plan;
+    plan();
+
+    $('#gaPushGo').onclick = () => {
+      const o = opts();
+      runJobConfirmed('Pushing approved grades to Canvas',
+        token => api(base(cid) + '/push', { body: { dry_run: false, ...o, confirm: token } }),
+        r => {
+          const posted = (r && r.posted) || 0, bad = (r && r.failed) || 0;
+          setStatus(`pushed ${plural(posted, 'grade')}` + (bad ? `, ${bad} failed` : '')
+            + (posted ? ' · students can see them' : ''), bad ? 'err' : 'ok');
+          if (stillHere(cid)) load(cid);
+        },
+        { title: 'Push the approved grades to Canvas?',
+          verb: 'Post grades',
+          note: (o.comments === 'all' ? 'Every approved comment will be written as well.'
+            : o.comments === 'selected' ? 'Only comments marked "Send" will be written.'
+              : 'Scores only, no comments.')
+            + (o.justifications ? ' Your justifications go on each rubric row.' : ' Your justifications stay here.')
+            + ' Students can see these grades as soon as they are posted.',
+          autoClose: r => !(r && r.failed),
+          onCancel: () => openGaPush(cid) });
+    };
+  }
+
+  function planText(r) {
+    const lines = [
+      r.comment_mode === 'all' ? 'SCORES + ALL COMMENTS'
+        : r.comment_mode === 'selected' ? `SCORES + ${r.comments_n || 0} MARKED COMMENT${(r.comments_n || 0) === 1 ? '' : 'S'}`
+          : 'SCORES ONLY (no comments)',
+      r.justifications ? 'JUSTIFICATIONS INCLUDED - students will see them on the rubric'
+        : 'Justifications stay here (not sent)',
+      `WILL WRITE ${r.would_post || 0}`,
+    ];
+    for (const a of r.assignments || []) {
+      lines.push('', `${a.name}:`);
+      for (const s of a.would_post) {
+        lines.push(`  ${studentLabel(s)}: ${s.score}`
+          + (s.curved_by ? `   (${s.earned} earned ${s.curved_by > 0 ? '+' : ''}${s.curved_by})` : '')
+          + (s.clear_late ? "   (clears Canvas's late cut first)" : '')
+          + (s.comment ? '   + comment' : s.comment_already ? '   (comment already sent, not repeated)' : ''));
+      }
+      for (const s of a.unchanged) lines.push(`  ${studentLabel(s)}: ${s.score}   (already on Canvas, nothing sent)`);
+      for (const s of a.skipped) lines.push(`  HELD BACK ${studentLabel(s)}: ${s.why}`);
+      if (a.rubric_note) lines.push('  NOTE: ' + a.rubric_note);
+      if (a.late_note) lines.push('  NOTE: ' + a.late_note);
+    }
+    if (!(r.assignments || []).length) lines.push('', 'Nothing approved is waiting to go to Canvas.');
+    return lines.join('\n');
+  }
+
+  Object.assign(window, { openGradeAll, openGradeAllPlan });
+})();

@@ -2133,6 +2133,7 @@ async function openCourses(refresh) {
   crumbs([{ label: 'Courses' }]);
   $('#pickerTitle').textContent = 'Your courses';
   $('#pickerResume').innerHTML = '';
+  { const pa = $('#pickerActions'); if (pa) pa.innerHTML = ''; }
   homeListTools(true);
   $('#btnRefresh').onclick = () => refreshHomeFromCanvas();
   $('#headerActions').innerHTML =
@@ -2582,6 +2583,7 @@ async function openCourse(courseId, refresh) {
   const sb = $('#storageBar'); if (sb) sb.innerHTML = '';
   $('#pickerHint').textContent = 'Loading assignments…';
   $('#btnRefresh').onclick = () => openCourse(courseId, true);
+  paintGradeAllButton(courseId);
   try {
     S.assignments = await api(`/courses/${courseId}/assignments` + (refresh ? '?refresh=1' : ''));
   } catch (err) {
@@ -2590,6 +2592,27 @@ async function openCourse(courseId, refresh) {
   }
   paintAssignments(courseId);
   checkCourseStatus(courseId, !!refresh);
+}
+
+/* Grade all: every assignment's waiting work in one run, reviewed in one
+   queue (gradeall.js). The button opens the plan; a queue with something in
+   it gets its own way back in beside it. */
+async function paintGradeAllButton(courseId) {
+  const host = $('#pickerActions');
+  if (!host) return;
+  if (typeof openGradeAllPlan !== 'function') { host.innerHTML = ''; return; }
+  host.innerHTML = `<button class="btn sm primary" id="btnGradeAll" type="button"
+    title="Sync and grade every assignment with new or resubmitted work, then review it all in one place">Grade all…</button>`;
+  $('#btnGradeAll').onclick = () => openGradeAllPlan(courseId);
+  let q = null;
+  try { q = await api(`/courses/${courseId}/grade-all`); } catch (_) { return; }
+  if (!onAssignmentList(courseId) || !q || !(q.assignments || []).length) return;
+  const c = q.counts || {};
+  const link = document.createElement('a');
+  link.className = 'btn sm';
+  link.href = `#/c/${courseId}/grade/all`;
+  link.textContent = `Review queue (${c.review || 0} to review, ${c.approved || 0} approved)`;
+  host.appendChild(link);
 }
 
 const onAssignmentList = cid => S.view === 'picker' && S.route
@@ -2752,7 +2775,14 @@ async function openAssignment(courseId, assignmentId, opts = {}) {
   await courseCrumbs(courseId, [{ label: assignmentName }], '#/c/' + courseId + '/grade');
   document.title = assignmentName + ' · ' + courseTitle(S.course) + ' · CourseForge Studio';
   renderHeaderActions();
-  S.sel = 0;
+  // Opened on one student (from Grade all's queue): remember who, so the
+  // re-open after the arrival sync lands on them too.
+  if (opts.student) S.focusStudent = { assignmentId: String(assignmentId), uid: String(opts.student) };
+  else if (S.focusStudent && S.focusStudent.assignmentId !== String(assignmentId)) S.focusStudent = null;
+  S.sel = focusedIndex(assignmentId);
+  // Kept only for the re-open the arrival sync is about to do. Every other
+  // re-open (after a grade, a push) leaves the cursor where it always did.
+  if (!(opts.student && opts.arriving && staleSync(S.ws))) S.focusStudent = null;
   render();
   // Say this before the pull. A posted automatic score used to become
   // "in step" only after Canvas answered, and a quiet pull then left it there.
@@ -2767,6 +2797,21 @@ async function openAssignment(courseId, assignmentId, opts = {}) {
   // Line up with the other machine. Fire and forget: it decides for itself and
   // only interrupts when both sides have moved.
   if (opts.arriving) handoffOnOpen(courseId, assignmentId);
+}
+
+/* Where the roster cursor starts: on the student asked for, if there is one.
+   A filter that hides them gives way to All rather than opening on someone
+   else. */
+function focusedIndex(assignmentId) {
+  const want = S.focusStudent;
+  if (!want || want.assignmentId !== String(assignmentId)) return 0;
+  const at = () => students().findIndex(s => String(s.user_id) === want.uid);
+  let i = at();
+  if (i < 0 && S.filter !== 'all' && (S.ws.extracted || {})[want.uid]) {
+    setFilter('all');
+    i = at();
+  }
+  return Math.max(0, i);
 }
 
 /* ------------------------------------------------------------- pulling */

@@ -7,7 +7,7 @@ to help you grade, make your course accessible, and build course content.
 
 | Tab | What it's for |
 |---|---|
-| **Grade** | Claude drafts a grade and a short comment for each student, using your rubric. You review everything before it posts. |
+| **Grade** | Claude drafts a grade and a short comment for each student, using your rubric. You review everything before it posts. **Grade all** does every assignment with work waiting in one run, then gives you one place to review and push it. |
 | **Accessibility** | Fixes pages, PowerPoints, Word files and PDFs to meet ADA and Ally standards. |
 | **Build** | Drafts pages, assignments, quizzes and study guides, then places them in a module. |
 | **Tools** | Moves due dates to a new term, backs up or copies a course, and tidies the course menu. |

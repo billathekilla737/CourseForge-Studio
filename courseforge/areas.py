@@ -13,7 +13,8 @@ import traceback
 # Order matters only for the course hub's card order.
 AREAS = ("a11y", "docs", "pdf", "content", "courseops", "assistant")
 # Core modules that register routes but are not areas with a hub card.
-CORE = ("hub", "record", "inboxarea", "reports", "extendarea", "studentsarea")
+CORE = ("hub", "record", "inboxarea", "reports", "extendarea", "studentsarea",
+        "gradeall")
 
 
 def install_all(app) -> dict:

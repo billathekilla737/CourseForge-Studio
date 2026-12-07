@@ -1,0 +1,77 @@
+"""HTTP routes for Grade all.
+
+    GET  /api/courses/<cid>/grade-all                 the review queue
+    POST /api/courses/<cid>/grade-all/plan            a job: what would be graded (reads only)
+    POST /api/courses/<cid>/grade-all/run   {assignment_ids}
+                                                      a job, stoppable: sync and grade
+    POST /api/courses/<cid>/grade-all/approve {items: [{assignment_id, user_ids}], reviewed}
+    POST /api/courses/<cid>/grade-all/push  {dry_run, comments, justifications, confirm}
+                                                      a job: the approved grades to Canvas
+    POST /api/courses/<cid>/grade-all/clear           forget the queue; no grade changes
+
+Grading reads submissions, so this runs on the grading client like the rest of
+the grader. The only Canvas write is the push, and it goes through the confirm
+gate (see gradeall.push_all).
+"""
+from __future__ import annotations
+
+from .. import gradeall
+from ..routing import HTTPError, route
+
+AREA = "grade"
+
+
+def install(app) -> None:  # noqa: ARG001  (routes register on import)
+    return None
+
+
+@route("GET", "/api/courses/{cid}/grade-all", area=AREA)
+def queue(req):
+    return gradeall.queue(req.app, req.params["cid"])
+
+
+@route("POST", "/api/courses/{cid}/grade-all/plan", area=AREA)
+def plan(req):
+    app, cid = req.app, req.params["cid"]
+    return req.job("grade-all.plan", lambda log: gradeall.plan(app, cid, log))
+
+
+@route("POST", "/api/courses/{cid}/grade-all/run", area=AREA)
+def run(req):
+    app, cid = req.app, req.params["cid"]
+    ids = [str(a) for a in ((req.body or {}).get("assignment_ids") or []) if str(a).strip()]
+    if not ids:
+        raise HTTPError(400, "No assignments are ticked. Tick at least one.")
+    return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log),
+                   cancellable=True)
+
+
+@route("POST", "/api/courses/{cid}/grade-all/approve", area=AREA)
+def approve(req):
+    body = req.body or {}
+    items = body.get("items") or []
+    if not isinstance(items, list) or not items:
+        raise HTTPError(400, "Nobody was picked.")
+    out = gradeall.approve(req.app, req.params["cid"], items,
+                           body.get("reviewed", True) is not False)
+    out["queue"] = gradeall.queue(req.app, req.params["cid"])
+    return out
+
+
+@route("POST", "/api/courses/{cid}/grade-all/push", area=AREA)
+def push(req):
+    app, cid = req.app, req.params["cid"]
+    body = req.body or {}
+    dry = body.get("dry_run", True) is not False
+    mode = body.get("comments")
+    if mode not in ("none", "selected", "all"):
+        mode = "selected"
+    why = body.get("justifications") is True
+    token = req.confirm
+    return req.job("grade-all.push", lambda log: gradeall.push_all(
+        app, cid, dry, mode, why, token, log))
+
+
+@route("POST", "/api/courses/{cid}/grade-all/clear", area=AREA)
+def clear(req):
+    return gradeall.clear(req.app.store, req.params["cid"])

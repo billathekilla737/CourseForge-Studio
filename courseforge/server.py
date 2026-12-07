@@ -2744,6 +2744,26 @@ class App:
         return gradesync.resolve_conflicts(self.store, course_id, assignment_id, only, choice)
 
     @staticmethod
+    def push_payload(course_id, assignment_id, planned: list[dict], mode: str,
+                     justifications: bool, force: bool) -> dict:
+        """What a push confirmation is bound to: the grades, and the words."""
+        return {"course_id": str(course_id),
+                "assignment_id": str(assignment_id),
+                "grades": sorted([str(i["user_id"]), i.get("score")]
+                                 for i in planned),
+                # The words as well as the fact: editing a comment after
+                # the dialog was shown has to ask again, as promised.
+                "comments": (sorted([str(i["user_id"]), i.get("comment") or ""]
+                                    for i in planned)
+                             if mode != "none" else False),
+                # Ticking the justifications box after the dialog was
+                # shown changes what students read, so it asks again.
+                "justifications": bool(justifications),
+                "force": bool(force),
+                "clear_late": sorted(str(i["user_id"]) for i in planned
+                                     if i.get("clear_late"))}
+
+    @staticmethod
     def _late_clear_note(planned: list[dict]) -> tuple[int, str]:
         n = sum(1 for p in planned if p.get("clear_late"))
         if not n:
@@ -2756,13 +2776,19 @@ class App:
              only: list[str] | None = None, include_comments: bool = False,
              show: bool = False, log=lambda _m: None,
              confirm_token: str | None = None, comment_mode: str | None = None,
-             justifications: bool = False, force: bool = False) -> dict:
+             justifications: bool = False, force: bool = False,
+             preapproved: dict | None = None) -> dict:
         """Write grades to Canvas.
 
         `force` writes every grade in scope again, even one Canvas appears to
         hold already, and clears Canvas's late status on all late work. It is
         for when Canvas holds a bad grade the normal check cannot see. Review
         holds still hold, and a comment already sent is still not repeated.
+
+        `preapproved` is for Grade all, which asks once for several
+        assignments: the push_payload of this assignment as it stood when
+        that one confirmation was given. It never comes from a request body.
+        Anything different now is refused, the same as a spent token.
         """
         draft = self.store.draft(course_id, assignment_id)
         justifications = bool(justifications)
@@ -2914,27 +2940,22 @@ class App:
         # students; the only difference is whether the class can read them yet,
         # and that is chosen on that screen rather than in a dialog underneath.
         # Binding it would mean minting a token per button and asking twice.
-        self._gate("push",
-                   {"course_id": str(course_id),
-                    "assignment_id": str(assignment_id),
-                    "grades": sorted([str(i["user_id"]), i.get("score")]
-                                     for i in planned),
-                    # The words as well as the fact: editing a comment after
-                    # the dialog was shown has to ask again, as promised.
-                    "comments": (sorted([str(i["user_id"]), i.get("comment") or ""]
-                                        for i in planned)
-                                 if mode != "none" else False),
-                    # Ticking the justifications box after the dialog was
-                    # shown changes what students read, so it asks again.
-                    "justifications": justifications,
-                    "force": force,
-                    "clear_late": sorted(str(i["user_id"]) for i in planned
-                                         if i.get("clear_late"))},
-                   f"Write {len(planned)} grade(s) to Canvas. Students will "
-                   "be able to see them."
-                   + (" " + self._late_clear_note(planned)[1]
-                      if any(i.get("clear_late") for i in planned) else ""),
-                   confirm_token, what="posting grades")
+        payload = self.push_payload(course_id, assignment_id, planned, mode,
+                                    justifications, force)
+        if preapproved is not None:
+            self._require_writes("posting grades")
+            if payload != preapproved:
+                raise confirm.ConfirmStale(
+                    "The grades for this assignment changed after you confirmed "
+                    "the push, so nothing was sent for it. Look at the plan "
+                    "again and confirm once more.")
+        else:
+            self._gate("push", payload,
+                       f"Write {len(planned)} grade(s) to Canvas. Students will "
+                       "be able to see them."
+                       + (" " + self._late_clear_note(planned)[1]
+                          if any(i.get("clear_late") for i in planned) else ""),
+                       confirm_token, what="posting grades")
 
         self._stop_holding_grades(course_id, assignment_id, log)
 

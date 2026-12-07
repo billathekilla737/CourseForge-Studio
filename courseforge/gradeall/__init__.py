@@ -1,0 +1,661 @@
+"""Grade all: every assignment's open work in one run, and one place to review it.
+
+Near the end of a term the job is "get everyone a grade where they stand", and
+doing that one assignment at a time means opening a dozen pages, syncing each,
+grading each, and pushing each. Grade all does the same steps across a course:
+
+1. **Plan.** Ask Canvas how grading stands (reads only) and list every
+   assignment with work waiting: never graded, or handed in again after it
+   was. Publisher and other external-tool assignments are listed as skipped,
+   because their scores come from the tool and there is no file to read.
+   The instructor unticks anything to leave out.
+2. **Run.** Sync each ticked assignment, then grade only the submissions
+   that are still open. A student with no work turned in is left alone: no
+   zero is drafted for missing work. A student whose draft here is already
+   for the attempt Canvas holds is not graded again; it joins the review as
+   it stands. Grading goes through grader.grade_assignment, so the late
+   policy, the humanizer and every check on a single assignment apply.
+3. **Review.** One queue across the assignments. Nothing in it is pushed
+   until the instructor approves it (the same "reviewed" mark the roster
+   uses), and the push takes only approved grades.
+4. **Push.** One plan, one confirmation, then each assignment's own push,
+   which refuses to write if its grades moved after that confirmation.
+
+What the queue holds is kept in grade_all.json in the course folder: which
+students each run graded or picked up, never a score. Scores are always read
+from the assignment's own draft, so an edit made on the assignment page shows
+here too.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from pathlib import Path
+
+from .. import curve, gradesync, grader, llm, quizgrade
+
+FILE = "grade_all.json"
+
+# Submission types with nothing for a model to read.
+OFFLINE = {"none", "on_paper", "not_graded"}
+
+SKIP_TOOL = ("Publisher or external tool (Pearson and the like): the score comes "
+             "from the tool, and there is no file here to read.")
+SKIP_OFFLINE = "Nothing is turned in online for this one."
+
+
+class Refused(RuntimeError):
+    """A sentence for the person. The job runner shows it as written (its
+    class name is on server.PLAIN_ERRORS) instead of naming the exception."""
+
+
+def _now() -> str:
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _when(value) -> datetime | None:
+    """A timestamp as an aware datetime. Canvas writes UTC with a Z; this
+    machine writes local time with no zone, which is read as local."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return stamp if stamp.tzinfo else stamp.astimezone()
+
+
+def _first(exc: Exception) -> str:
+    text = str(exc).strip()
+    return text.splitlines()[0][:200] if text else type(exc).__name__
+
+
+def _same(a, b) -> bool:
+    try:
+        return abs(float(a) - float(b)) < 0.005
+    except (TypeError, ValueError):
+        return False
+
+
+# ------------------------------------------------------------------- the file
+def path(store, course_id) -> Path:
+    return store.course_dir(course_id) / FILE
+
+
+def load(store, course_id) -> dict:
+    raw = store.read(path(store, course_id), {}) or {}
+    if not isinstance(raw, dict):
+        raw = {}
+    if not isinstance(raw.get("assignments"), dict):
+        raw["assignments"] = {}
+    if not isinstance(raw.get("order"), list):
+        raw["order"] = list(raw["assignments"])
+    return raw
+
+
+def save(store, course_id, batch: dict) -> None:
+    store.write(path(store, course_id), batch)
+
+
+def clear(store, course_id) -> dict:
+    """Forget the queue. No grade, draft or Canvas row is touched."""
+    target = path(store, course_id)
+    try:
+        target.unlink()
+    except OSError:
+        pass
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------- planning
+def skip_reason(row: dict) -> str:
+    types = {str(t) for t in (row.get("submission_types") or [])}
+    if "external_tool" in types or "basic_lti_launch" in types:
+        return SKIP_TOOL
+    if types and types <= OFFLINE:
+        return SKIP_OFFLINE
+    return ""
+
+
+def plan_rows(rows: list[dict]) -> dict:
+    """Every assignment with open work, ticked unless it has to be skipped.
+
+    `rows` is the assignment list as GET /api/courses/<cid>/assignments
+    draws it: `waiting` is never-graded work, `resubmitted` is work handed in
+    again after a grade.
+    """
+    assignments, skipped = [], []
+    for row in rows or []:
+        if not isinstance(row, dict) or not row.get("id"):
+            continue
+        fresh, again = _int(row.get("waiting")), _int(row.get("resubmitted"))
+        if row.get("graded") or fresh + again <= 0:
+            continue
+        item = {
+            "id": str(row["id"]), "name": row.get("name") or "",
+            "due_at": row.get("due_at"), "points_possible": row.get("points_possible"),
+            "fresh": fresh, "resubmitted": again,
+            "has_rubric": bool(row.get("has_rubric")),
+            "is_discussion": bool(row.get("is_discussion")),
+            "is_quiz": "online_quiz" in (row.get("submission_types") or []),
+            "published": row.get("published"),
+            "synced_at": row.get("synced_at"),
+        }
+        why = skip_reason(row)
+        if why:
+            skipped.append({**item, "skip": why})
+        else:
+            assignments.append(item)
+    # Oldest due date first: that is the backlog. Undated work goes last.
+    order = lambda a: (a["due_at"] is None, str(a["due_at"] or ""), a["name"].lower())  # noqa: E731
+    assignments.sort(key=order)
+    skipped.sort(key=order)
+    return {"assignments": assignments, "skipped": skipped,
+            "fresh": sum(a["fresh"] for a in assignments),
+            "resubmitted": sum(a["resubmitted"] for a in assignments)}
+
+
+def plan(app, course_id, log=None) -> dict:
+    """Bring the course's grading status up to date, then plan. Reads only."""
+    from ..hub.routes import check_course
+    log = log or (lambda *_a, **_k: None)
+    try:
+        check_course(app, course_id, force=True, log=log)
+        rows = app.assignments(course_id)
+    except llm.NotLoggedIn:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise Refused(f"Could not read how grading stands in Canvas: {_first(exc)}") from exc
+    out = plan_rows(rows)
+    out["queue"] = summary(app, course_id)
+    return out
+
+
+# ------------------------------------------------------------------ targeting
+def drafted_for_this_attempt(entry: dict | None, info: dict | None,
+                             rubric=None, possible=None) -> bool:
+    """True when the draft here already grades the work Canvas holds now.
+
+    Such a student is reviewed as they stand, not graded again: grading
+    again costs a model call and would replace a draft that may carry the
+    instructor's own edits. A draft made before the latest hand-in, a score
+    that only mirrors Canvas, a skip and a failure are all graded again.
+    """
+    entry, info = entry or {}, info or {}
+    source = entry.get("source")
+    if source not in ("claude", "human") or not curve.is_scored(entry):
+        return False
+    if gradesync.is_resubmission(info):
+        # Canvas's score belongs to an earlier attempt. If what is here is
+        # that same score, it is the earlier attempt's grade too.
+        synced = entry.get("synced_score")
+        if synced is not None and _same(synced, curve.final_total(entry, rubric or [], possible)):
+            return False
+    sent = _when(info.get("submitted_at"))
+    if sent is None:
+        return True
+    keys = ("graded_at",) if source == "claude" else ("graded_at", "edited_at")
+    stamps = [s for s in (_when(entry.get(k)) for k in keys) if s]
+    return bool(stamps) and max(stamps) >= sent
+
+
+def targets(extracted: dict, draft: dict) -> tuple[list[str], list[str]]:
+    """(to grade, already drafted) among the submissions still open."""
+    draft = draft if isinstance(draft, dict) else {}
+    entries = draft.get("students") if isinstance(draft.get("students"), dict) else {}
+    rubric, possible = draft.get("rubric") or [], draft.get("points_possible")
+    grade, ready = [], []
+    for info in gradesync.open_submissions(extracted or {}, entries, rubric, possible):
+        uid = str(info.get("user_id") or "")
+        if not uid:
+            continue
+        if drafted_for_this_attempt(entries.get(uid), info, rubric, possible):
+            ready.append(uid)
+        else:
+            grade.append(uid)
+    return sorted(grade, key=_uid_key), sorted(ready, key=_uid_key)
+
+
+def _uid_key(uid: str):
+    return (0, int(uid)) if str(uid).isdigit() else (1, str(uid))
+
+
+def _graded_since(entry: dict | None, since: datetime | None) -> bool:
+    stamp = _when((entry or {}).get("graded_at"))
+    return bool(stamp and (since is None or stamp >= since))
+
+
+# ------------------------------------------------------------------ the sinks
+class _Stage:
+    """The job's sink, seen by one assignment's grading.
+
+    grade_assignment counts its own students; the batch bar counts every
+    student in the run. Stop and the live student rows pass straight through.
+    """
+
+    def __init__(self, sink, label: str, offset: int, total: int):
+        self._sink, self._label = sink, label
+        self._offset, self._total = offset, total
+
+    @property
+    def job_id(self):
+        return getattr(self._sink, "job_id", None)
+
+    @property
+    def stopped(self) -> bool:
+        return bool(getattr(self._sink, "stopped", False))
+
+    def __call__(self, message: str, done: int | None = None,
+                 total: int | None = None) -> None:
+        line = f"{self._label}: {message}"
+        if done is None:
+            self._sink(line)
+        else:
+            self._sink(line, self._offset + max(0, min(int(done), int(total or done))),
+                       self._total)
+
+    def item(self, key: str, state: str, detail: str = "", finished: bool = False) -> None:
+        item = getattr(self._sink, "item", None)
+        if item:
+            item(key, state, detail, finished)
+
+
+def _quiet(sink, label: str):
+    """A sync's own counts would fight the batch bar; its words still show."""
+    def say(message: str, done: int | None = None, total: int | None = None) -> None:
+        sink(f"{label}: {message}")
+    return say
+
+
+# --------------------------------------------------------------------- running
+def run(app, course_id, assignment_ids, log=None) -> dict:
+    """Sync and grade the open work in each picked assignment. Stoppable.
+
+    Assignments the plan would skip are refused here as well, so a page
+    cannot send one. An assignment that fails to sync or grade is named in
+    the result and the rest carry on; a Claude login problem stops the run.
+    """
+    log = log or (lambda *_a, **_k: None)
+    stopped = lambda: bool(getattr(log, "stopped", False))  # noqa: E731
+    store, cfg = app.store, app.cfg
+    rows = {str(r.get("id")): r for r in (app.assignments(course_id) or [])
+            if isinstance(r, dict) and r.get("id")}
+    wanted, seen = [], set()
+    for aid in assignment_ids or []:
+        aid = str(aid)
+        if aid in rows and aid not in seen and not skip_reason(rows[aid]):
+            wanted.append(aid)
+            seen.add(aid)
+    if not wanted:
+        raise Refused("None of the picked assignments can be graded here.")
+
+    started_at = _now()
+    since = _when(started_at)
+    batch = load(store, course_id)
+    batch["started_at"] = started_at
+    batch.pop("finished_at", None)
+    batch["stopped"] = False
+    report: dict[str, dict] = {}
+
+    def slot(aid: str) -> dict:
+        row = rows[aid]
+        prior = batch["assignments"].get(aid) or {}
+        out = {"id": aid, "name": row.get("name") or prior.get("name") or aid,
+               "due_at": row.get("due_at"),
+               "students": list(prior.get("students") or []),
+               "graded": [], "ready": [], "not_reached": [], "error": None,
+               "run_at": started_at}
+        batch["assignments"][aid] = out
+        if aid not in batch["order"]:
+            batch["order"].append(aid)
+        report[aid] = out
+        return out
+
+    def keep(slot_: dict, uids) -> None:
+        have = slot_["students"]
+        for uid in uids:
+            if uid not in have:
+                have.append(uid)
+
+    # 1. Sync, one assignment at a time. The bar counts assignments here.
+    synced: list[str] = []
+    for index, aid in enumerate(wanted):
+        if stopped():
+            break
+        name = rows[aid].get("name") or aid
+        log(f"Syncing {name} ({index + 1} of {len(wanted)})", index, len(wanted))
+        slot_ = slot(aid)
+        remembered = (store.draft(course_id, aid) or {}).get("large_downloads")
+        # Nobody is here to answer "download 3 GB?", so the files over the
+        # limit wait (videos, almost always). Re-sync on the assignment asks.
+        large = remembered if remembered in ("all", "skip") else "skip"
+        try:
+            out = grader.sync_assignment(cfg, app.client, store, course_id, aid,
+                                         _quiet(log, name), me_id=app.me_id, large=large)
+        except llm.NotLoggedIn:
+            raise
+        except Exception as exc:  # noqa: BLE001  one assignment must not sink the rest
+            slot_["error"] = f"Could not sync: {_first(exc)}"
+            log(f"{name}: {slot_['error']}")
+            continue
+        if isinstance(out, dict) and out.get("download_check"):
+            slot_["error"] = "Could not sync: the download needs an answer. Open the assignment and sync it there."
+            continue
+        synced.append(aid)
+
+    if stopped():
+        batch["stopped"] = True
+        batch["finished_at"] = _now()
+        save(store, course_id, batch)
+        raise grader.JobStopped("Stopped before grading began. Nothing was graded.")
+
+    # 2. Who is still open in each, and who is already drafted.
+    work: list[tuple[str, list[str]]] = []
+    for aid in synced:
+        slot_ = report[aid]
+        grade, ready = targets(store.extracted(course_id, aid), store.draft(course_id, aid))
+        slot_["ready"] = ready
+        keep(slot_, ready)
+        if grade:
+            work.append((aid, grade))
+    total = sum(len(g) for _, g in work)
+    save(store, course_id, batch)
+
+    # 3. Grade. The bar counts students across the whole run now.
+    halted = False
+    if total:
+        log(f"Grading {total} submission(s) across {len(work)} assignment(s)", 0, total)
+        policy = app.course_late_policy(course_id)
+        offset = 0
+        for aid, grade in work:
+            slot_ = report[aid]
+            name = slot_["name"]
+            if stopped():
+                halted = True
+                slot_["not_reached"] = list(grade)
+                continue
+            stage = _Stage(log, name, offset, total)
+            try:
+                grader.grade_assignment(cfg, store, course_id, aid, only=list(grade),
+                                        progress=stage, late_policy=policy,
+                                        addressed=False)
+            except grader.JobStopped:
+                halted = True
+            except llm.NotLoggedIn:
+                _settle(store, course_id, slot_, grade, since)
+                batch["finished_at"] = _now()
+                save(store, course_id, batch)
+                raise
+            except Exception as exc:  # noqa: BLE001
+                slot_["error"] = f"Could not grade: {_first(exc)}"
+                log(f"{name}: {slot_['error']}")
+            _settle(store, course_id, slot_, grade, since)
+            offset += len(grade)
+            save(store, course_id, batch)
+
+    batch["finished_at"] = _now()
+    batch["stopped"] = halted
+    save(store, course_id, batch)
+    result = {"assignments": [report[a] for a in wanted if a in report],
+              "graded": sum(len(s["graded"]) for s in report.values()),
+              "ready": sum(len(s["ready"]) for s in report.values()),
+              "not_reached": sum(len(s["not_reached"]) for s in report.values()),
+              "failed": [s["name"] for s in report.values() if s.get("error")]}
+    if halted:
+        raise grader.JobStopped(
+            f"Stopped. {result['graded']} submission(s) were graded before the stop "
+            "and are in the review queue; nobody else was changed.")
+    log(f"Done: {result['graded']} graded, {result['ready']} already drafted, "
+        "all waiting for your review", total or 1, total or 1)
+    return result
+
+
+def _settle(store, course_id, slot_: dict, grade: list[str], since) -> None:
+    """Which of `grade` this run actually wrote, and which it never reached."""
+    entries = (store.draft(course_id, slot_["id"]) or {}).get("students") or {}
+    done = [uid for uid in grade if _graded_since(entries.get(uid), since)]
+    slot_["graded"] = done
+    slot_["not_reached"] = [uid for uid in grade if uid not in done]
+    for uid in done:
+        if uid not in slot_["students"]:
+            slot_["students"].append(uid)
+
+
+# -------------------------------------------------------------------- the queue
+def _rubric(draft: dict, assignment: dict) -> list[dict]:
+    rubric = draft.get("rubric") or grader._rubric_of(assignment or {})  # noqa: SLF001
+    return [{"id": str(c.get("id")), "label": c.get("label") or c.get("description") or "",
+             "points": c.get("points"), "locked": bool(c.get("locked"))}
+            for c in rubric if isinstance(c, dict) and c.get("id") is not None]
+
+
+def row_for(uid: str, entry: dict | None, info: dict | None, draft: dict) -> dict:
+    """One student's line in the queue, read from the assignment's draft."""
+    entry, info = entry or {}, info or {}
+    rubric = draft.get("rubric") or []
+    possible = draft.get("points_possible")
+    scored = curve.is_scored(entry)
+    final = curve.final_total(entry, rubric, possible) if scored else None
+    earned = curve.earned_total(entry, rubric) if scored else None
+    on_canvas = bool(scored and entry.get("synced_score") is not None
+                     and _same(entry.get("synced_score"), final))
+    held = grader.overlap_held(draft, uid)
+    flagged = bool(quizgrade.hold_for_review(entry, info) or held)
+    if entry.get("source") == "error":
+        state = "failed"
+    elif on_canvas:
+        state = "on_canvas"
+    elif not scored:
+        state = "no_score"
+    elif entry.get("human_ok"):
+        state = "approved"
+    else:
+        state = "review"
+    late = entry.get("late_penalty") or {}
+    return {
+        "user_id": uid,
+        "name": info.get("name") or entry.get("name") or uid,
+        "state": state,
+        "source": entry.get("source"),
+        "score": final, "earned": earned, "possible": possible,
+        "scores": {str(k): v for k, v in (entry.get("scores") or {}).items()},
+        "rationales": entry.get("rationales") or {},
+        "comment": entry.get("comment") or "",
+        "post_comment": bool(entry.get("post_comment")),
+        "flagged": flagged,
+        "why": (entry.get("needs_human_reason") or "") if entry.get("needs_human") else "",
+        "overlap_with": [m.get("with_name") or "" for m in held],
+        "flags": [str(f) for f in (entry.get("flags") or []) if f],
+        "confidence": entry.get("confidence"),
+        "unscored_reason": entry.get("unscored_reason") or "",
+        "human_ok": bool(entry.get("human_ok")),
+        "reviewed_at": entry.get("reviewed_at"),
+        "late": bool(info.get("late")),
+        "late_note": (late.get("summary") or "") if late.get("applied") or late.get("waived") else "",
+        "late_points": late.get("points") if late.get("applied") else None,
+        "curved": bool(entry.get("curve")),
+        # Canvas still holds the score of an earlier attempt.
+        "resubmitted": gradesync.is_resubmission(info),
+        "submitted_at": info.get("submitted_at"),
+        "graded_at": entry.get("graded_at"),
+        "cost_usd": entry.get("cost_usd"),
+        "conflict": bool(entry.get("conflict")),
+    }
+
+
+def queue(app, course_id) -> dict:
+    """Everything the review screen draws."""
+    store = app.store
+    batch = load(store, course_id)
+    out = []
+    for aid in batch["order"]:
+        slot_ = batch["assignments"].get(aid)
+        if not isinstance(slot_, dict):
+            continue
+        draft = store.draft(course_id, aid) or {}
+        extracted = store.extracted(course_id, aid) or {}
+        entries = draft.get("students") or {}
+        rows = [row_for(str(uid), entries.get(str(uid)), extracted.get(str(uid)), draft)
+                for uid in slot_.get("students") or []]
+        rows.sort(key=_by_surname)
+        out.append({
+            "id": str(aid), "name": slot_.get("name") or draft.get("assignment_name") or aid,
+            "due_at": slot_.get("due_at"),
+            "points_possible": draft.get("points_possible"),
+            "rubric": _rubric(draft, store.assignment(course_id, aid)),
+            "students": rows,
+            "error": slot_.get("error"),
+            "not_reached": len(slot_.get("not_reached") or []),
+            "run_at": slot_.get("run_at"),
+        })
+    return {"course_id": str(course_id), "started_at": batch.get("started_at"),
+            "finished_at": batch.get("finished_at"), "stopped": bool(batch.get("stopped")),
+            "assignments": out, "counts": _counts(out)}
+
+
+def _by_surname(row: dict):
+    words = str(row.get("name") or "").split()
+    return (words[-1].lower() if words else "", " ".join(words).lower())
+
+
+def _counts(assignments: list[dict]) -> dict:
+    counts = {"review": 0, "approved": 0, "on_canvas": 0, "no_score": 0, "failed": 0,
+              "flagged": 0, "total": 0, "not_reached": 0, "cost_usd": 0.0}
+    for a in assignments:
+        counts["not_reached"] += _int(a.get("not_reached"))
+        for row in a.get("students") or []:
+            counts["total"] += 1
+            counts[row["state"]] = counts.get(row["state"], 0) + 1
+            if row.get("flagged") and row["state"] in ("review", "approved"):
+                counts["flagged"] += 1
+            try:
+                counts["cost_usd"] += float(row.get("cost_usd") or 0)
+            except (TypeError, ValueError):
+                pass
+    counts["cost_usd"] = round(counts["cost_usd"], 2)
+    return counts
+
+
+def summary(app, course_id) -> dict | None:
+    """The queue's counts alone, for the Grade page's button. None if empty."""
+    if not path(app.store, course_id).is_file():
+        return None
+    q = queue(app, course_id)
+    return {"counts": q["counts"], "started_at": q["started_at"],
+            "finished_at": q["finished_at"]} if q["assignments"] else None
+
+
+def approve(app, course_id, items: list[dict], reviewed: bool = True) -> dict:
+    """The roster's "Mark reviewed", across assignments."""
+    out = {"marked": 0, "no_score": 0}
+    for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("assignment_id") or "")
+        uids = [str(u) for u in (item.get("user_ids") or []) if str(u)]
+        if not aid or not uids:
+            continue
+        r = app.mark_reviewed(course_id, aid, uids, reviewed)
+        out["marked"] += len(r.get("marked") or [])
+        out["no_score"] += len(r.get("no_score") or [])
+    return out
+
+
+# ----------------------------------------------------------------------- pushing
+def approved_scope(store, course_id) -> dict[str, list[str]]:
+    """Approved, scored and not yet on Canvas, per assignment. Worked out
+    here, never taken from the page, so a push cannot reach past the review."""
+    batch = load(store, course_id)
+    scope: dict[str, list[str]] = {}
+    for aid in batch["order"]:
+        slot_ = batch["assignments"].get(aid) or {}
+        draft = store.draft(course_id, aid) or {}
+        entries = draft.get("students") or {}
+        extracted = store.extracted(course_id, aid) or {}
+        uids = []
+        for uid in slot_.get("students") or []:
+            row = row_for(str(uid), entries.get(str(uid)), extracted.get(str(uid)), draft)
+            if row["state"] == "approved":
+                uids.append(str(uid))
+        if uids:
+            scope[str(aid)] = uids
+    return scope
+
+
+def push_all(app, course_id, dry_run: bool = True, comment_mode: str = "selected",
+             justifications: bool = False, confirm_token: str | None = None,
+             log=None) -> dict:
+    """Push every approved grade in the queue, asking once.
+
+    The plan is each assignment's own dry run. The confirmation is bound to
+    all of them together; each assignment's push then checks its own part
+    against what was confirmed and refuses if it moved.
+    """
+    log = log or (lambda *_a, **_k: None)
+    quiet = lambda *_a, **_k: None  # noqa: E731
+    mode = comment_mode if comment_mode in ("none", "selected", "all") else "selected"
+    justifications = bool(justifications)
+    scope = approved_scope(app.store, course_id)
+    listed = load(app.store, course_id)["assignments"]
+    names = {aid: (listed.get(aid) or {}).get("name") or aid for aid in scope}
+    plans: dict[str, dict] = {}
+    for aid, uids in scope.items():
+        plans[aid] = app.push(course_id, aid, dry_run=True, only=uids, log=quiet,
+                              comment_mode=mode, justifications=justifications)
+
+    def shaped(aid: str, plan_: dict) -> dict:
+        return {"id": aid, "name": names.get(aid, aid),
+                "would_post": plan_.get("would_post") or [],
+                "skipped": plan_.get("skipped") or [],
+                "unchanged": plan_.get("unchanged") or [],
+                "rubric_note": plan_.get("rubric_note") or "",
+                "late_note": plan_.get("late_note") or ""}
+
+    n_write = sum(len(p.get("would_post") or []) for p in plans.values())
+    if dry_run:
+        return {"dry_run": True, "comment_mode": mode, "justifications": justifications,
+                "assignments": [shaped(aid, p) for aid, p in plans.items()],
+                "would_post": n_write,
+                "comments_n": sum(1 for p in plans.values()
+                                  for i in p.get("would_post") or [] if i.get("comment"))}
+
+    payloads = {aid: app.push_payload(course_id, aid, p.get("would_post") or [], mode,
+                                      justifications, False)
+                for aid, p in plans.items() if p.get("would_post")}
+    if not payloads:
+        raise Refused("Nothing approved is waiting to go to Canvas.")
+    app._gate("push-all",  # noqa: SLF001  the same gate every write goes through
+              {"course_id": str(course_id), "assignments": payloads},
+              f"Write {n_write} grade(s) across {len(payloads)} assignment(s) to "
+              "Canvas. Students will be able to see them.",
+              confirm_token, what="posting grades")
+
+    done = []
+    for index, aid in enumerate(payloads, start=1):
+        name = names.get(aid, aid)
+        log(f"Pushing {name} ({index} of {len(payloads)})", index - 1, len(payloads))
+        try:
+            r = app.push(course_id, aid, dry_run=False, only=scope[aid],
+                         log=lambda m, *_a, _n=name: log(f"{_n}: {m}"),
+                         comment_mode=mode, justifications=justifications,
+                         preapproved=payloads[aid])
+            done.append({"id": aid, "name": name, "posted": len(r.get("posted") or []),
+                         "failed": [{"name": f.get("name"), "error": str(f.get("error"))[:200]}
+                                    for f in r.get("failed") or []],
+                         "error": None})
+        except Exception as exc:  # noqa: BLE001  the next assignment still goes
+            done.append({"id": aid, "name": name, "posted": 0, "failed": [],
+                         "error": _first(exc)})
+    log("Done", len(payloads), len(payloads))
+    return {"dry_run": False, "assignments": done,
+            "posted": sum(d["posted"] for d in done),
+            "failed": sum(len(d["failed"]) for d in done) + sum(1 for d in done if d["error"])}

@@ -45,6 +45,9 @@ class FileResponse:
 class JobStart:
     kind: str
     fn: Callable
+    # A promise that fn checks its sink's `stopped` and leaves things
+    # consistent when it does (see Jobs.start). Off unless a route says so.
+    cancellable: bool = False
 
 
 @dataclass
@@ -65,9 +68,9 @@ class Request:
     def flag(self, name: str) -> bool:
         return self.q(name, "0") in ("1", "true", "yes")
 
-    def job(self, kind: str, fn: Callable) -> JobStart:
+    def job(self, kind: str, fn: Callable, cancellable: bool = False) -> JobStart:
         """`fn(log)` runs on a worker thread; the response is {"job": id}."""
-        return JobStart(kind, fn)
+        return JobStart(kind, fn, cancellable)
 
     @property
     def confirm(self) -> str | None:
@@ -136,7 +139,7 @@ def dispatch(app, handler, method: str, url, query: dict, body: dict) -> bool:
         return True
 
     if isinstance(result, JobStart):
-        job = app.jobs.start(result.kind, result.fn)
+        job = app.jobs.start(result.kind, result.fn, cancellable=result.cancellable)
         handler._json({"job": job})
     elif isinstance(result, FileResponse):
         handler._send_file(Path(result.path), result.content_type, result.download)

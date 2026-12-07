@@ -372,7 +372,9 @@ function renderBanners() {
    #/batch                 batch accessibility across courses (a11y.js)
    #/c/<cid>               the course hub (hub.js)
    #/c/<cid>/grade         the assignment list
+   #/c/<cid>/grade/all     Grade all's review queue (gradeall.js)
    #/c/<cid>/a/<aid>       the grading workspace
+   #/c/<cid>/a/<aid>/s/<uid>  the same, opened on one student
    #/c/<cid>/<area>/...    whichever script registered that area id */
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
@@ -434,7 +436,11 @@ function route() {
       : missingOpener('the student page');
   } else if (parts[0] === 'c' && parts[2] === 'a' && parts[3]) {
     rememberAssignment(parts[1], parts[3]);
-    opened = openAssignment(parts[1], parts[3], { arriving: true });
+    opened = openAssignment(parts[1], parts[3], {
+      arriving: true, student: parts[4] === 's' ? (parts[5] || null) : null });
+  } else if (parts[0] === 'c' && parts[2] === 'grade' && parts[3] === 'all') {
+    opened = typeof openGradeAll === 'function'
+      ? openGradeAll(parts[1]) : missingOpener('Grade all');
   } else if (parts[0] === 'c' && parts[2] === 'grade') opened = openCourse(parts[1]);
   else if (parts[0] === 'c' && parts[2] && AREAS.has(parts[2])) {
     opened = AREAS.get(parts[2]).open(parts[1], parts.slice(3));

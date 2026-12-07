@@ -41,6 +41,9 @@ It is a drafting tool. It never posts a grade you have not looked at.
   class summary: Claude reads the aggregate results and the notes it wrote while
   grading, then says where the class struggled, whether the cause looks like a
   skill gap or an ambiguous prompt, and what to reteach. Export as SVG or print.
+- **Grade all.** One run across every assignment in a course with work waiting
+  (new hand-ins and resubmissions), then one queue to review it all and one push
+  for what you approved. See [Grade all](#grade-all).
 - **Export or push.** Write `grades.csv` / `grades.json`, or push scores to Canvas
   behind a read-only plan and an explicit master switch. Comments are opt-in.
 
@@ -495,6 +498,56 @@ With a selection, a bar at the bottom of the roster offers:
 "Mark reviewed" only lifts the review block. A student with no score still has
 nothing to post, and the status line says so rather than reporting a silent
 success.
+
+---
+
+## Grade all
+
+**Grade all…** sits at the top of a course's Grade page. It is for the end of a
+term, when the job is getting every student a grade where they stand rather
+than working through one assignment at a time.
+
+1. **The plan.** It asks Canvas how grading stands (reads only) and lists every
+   assignment with work waiting, oldest due date first, with how many
+   submissions are new and how many were handed in again after a grade. All of
+   them are ticked; untick any you want left out. Publisher and other
+   external-tool assignments (Pearson Grader and the like) are listed as left
+   out, because their scores come from the tool and there is no file to read.
+2. **The run.** Each ticked assignment is synced, then only the submissions
+   still open are graded, through the same grader as **Auto-grade**: the rubric,
+   your custom instructions, the syllabus late rule and the humanizer all
+   apply. A sync in a batch never stops to ask about a large download: files
+   over the limit (videos, almost always) are skipped, and **Re-sync** on the
+   assignment asks again. The run can be stopped like any grading run; what
+   finished before the stop is kept and the rest is picked up next time.
+3. **The review queue** (`Grade all` in the crumbs, or **Review queue** beside
+   the button). Every drafted grade, grouped by assignment, with the score, the
+   comment and the rubric. Edit the comment or a criterion right there, tick
+   **Send this comment with the grade**, or press **Open** for the full student
+   page (their work, every flag, Ask, the late slider). **Approve** is the same
+   "reviewed" mark as the roster's, so approving here and approving on the
+   assignment page are one thing. **Approve the N unflagged shown** does a whole
+   assignment's clean rows at once; flagged ones still need you one at a time.
+4. **The push.** **Push N approved grades…** plans every approved grade
+   read-only, grouped by assignment, then asks once. Each assignment's own push
+   then checks its part against what you confirmed and sends nothing for it if a
+   grade or comment moved in between. Comments go only where you ticked
+   **Send**, unless you pick otherwise in the dialog.
+
+What it leaves alone, on purpose:
+
+- **Missing work.** A student who turned nothing in is not given a zero. That
+  stays your call in Canvas, the same as everywhere else in the Studio.
+- **Drafts already made for this attempt.** A student whose draft here is newer
+  than their hand-in is put in the queue as it stands, hand edits included,
+  rather than graded again. A draft older than a resubmission is graded again.
+- **Anything unapproved.** The push only takes approved grades. The queue never
+  posts on its own.
+
+The queue is a list of who each run graded or picked up, kept in
+`grade_all.json` in the course folder. Scores are always read from each
+assignment's own draft, so an edit on the assignment page shows in the queue
+too. **Clear the queue** empties that list and changes no grade.
 
 ---
 

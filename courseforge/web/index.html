@@ -19,6 +19,7 @@
 <link rel="stylesheet" href="css/inbox.css?v=inbox-5">
 <link rel="stylesheet" href="css/attendance.css?v=attend-5">
 <link rel="stylesheet" href="css/schedule.css?v=schedcal-1">
+<link rel="stylesheet" href="css/gradeall.css?v=gradeall-1">
 </head>
 <body>
 
@@ -61,6 +62,8 @@
       title="Show the figures for every course in this list">Expand all</button>
     <button class="btn sm" id="btnCollapse" type="button" hidden
       title="Hide the figures for every course in this list">Collapse all</button>
+    <!-- The course's Grade page puts Grade all here; the course list leaves it empty. -->
+    <span id="pickerActions" class="pickerActions"></span>
     <button class="btn sm" id="btnRefresh">Refresh from Canvas</button>
   </div>
   <div id="pickerBody"></div>
@@ -169,9 +172,10 @@
 <!-- Load order matters: the shell, the components, then every area, then the
      boot call. An area script that does not exist yet is a 404 the page
      shrugs off; its hub card says "Not installed". -->
-<script src="js/core.js?v=load-6"></script>
+<script src="js/core.js?v=gradeall-1"></script>
 <script src="js/components.js"></script>
-<script src="js/grade.js?v=video-2"></script>
+<script src="js/grade.js?v=gradeall-1"></script>
+<script src="js/gradeall.js?v=gradeall-1"></script>
 <script src="js/hub.js?v=resubmit-1"></script>
 <script src="js/a11y.js?v=crumb-1"></script>
 <script src="js/files.js"></script>

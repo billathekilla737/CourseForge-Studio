@@ -340,6 +340,18 @@ class IgnoreLateGradesForTheRun(unittest.TestCase):
         self.assertTrue(penalty["waived"])
         self.assertEqual(penalty["points"], 0)
 
+    def test_a_rerun_with_the_same_words_still_lifts_it(self):
+        """Reported December 2026: "Do not take off any points for submissions
+        being late." An older build did not read it as a waiver, so the first
+        run left a late zero (earned 72, late -72). The rerun on a build that
+        did read it saved the same words and skipped the waiver."""
+        said = "Do not take off any points for submissions being late."
+        self.app.store.save_instructions("1", "10", gradeall.merge_instructions("", said))
+        gradeall.set_run_instructions(self.app, "1", ["10"], said)
+        penalty = self.entry()["late_penalty"]
+        self.assertFalse(penalty["applied"])
+        self.assertEqual(penalty["points"], 0)
+
     def test_the_queue_then_shows_the_full_score(self):
         gradeall.set_run_instructions(self.app, "1", ["10"], "Ignore late grades.")
         gradeall.save(self.app.store, "1", {"order": ["10"], "assignments": {

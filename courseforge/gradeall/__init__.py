@@ -136,15 +136,23 @@ def _clean(text) -> str:
 
 def _save_instructions(app, course_id, assignment_id, text: str) -> bool:
     """Write an assignment's instructions the way its own Save does, so the
-    late waiver follows them. True if anything changed."""
-    if text == app.store.instructions(course_id, assignment_id):
-        return False
-    app.store.save_instructions(course_id, assignment_id, text)
+    late waiver follows them. True if the text changed.
+
+    The waiver is applied to the grades already drafted every time, changed
+    text or not. Reported: a run whose wording an older build did not read
+    as a waiver left a late zero behind; the rerun on a build that did read
+    it saved the same words, skipped the waiver because nothing had changed,
+    and did not re-grade the student either, because the draft was already
+    for the attempt Canvas holds.
+    """
+    changed = text != app.store.instructions(course_id, assignment_id)
+    if changed:
+        app.store.save_instructions(course_id, assignment_id, text)
     try:
         app.apply_late_instructions(course_id, assignment_id, text)
     except Exception:  # noqa: BLE001  the next grade applies the waiver anyway
         pass
-    return True
+    return changed
 
 
 def set_run_instructions(app, course_id, assignment_ids, text) -> list[str]:

@@ -519,8 +519,10 @@ than working through one assignment at a time.
    Each row also has **Notes** (or **Add notes**) for that assignment's own
    instructions, which you can read and change right there. Both are the same
    kind of instruction as the box on an assignment page: they override the
-   rubric where the two disagree, "don't take off for late work" lifts the late
-   penalty, and names are swapped for tags before anything is sent. The run's
+   rubric where the two disagree, "ignore late grades" (or "don't take points
+   off for late work", "no late penalty", "grade it as if it were on time")
+   lifts the late penalty, and names are swapped for tags before anything is
+   sent. The run's
    text is saved into each ticked assignment's instructions as a marked block
    (`[Grade all: for every assignment in the run]`), so a later re-grade of one
    student follows the same rules. The next Grade all replaces that block

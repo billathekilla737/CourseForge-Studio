@@ -47,9 +47,18 @@ _WAIVE_ALL = re.compile(
     r"late\s+(?:work|submissions?|grades?)\s+(?:will|should|do)\s+not\s+"
     r"(?:be\s+)?(?:penalized|docked|counted)|"
     r"accept\s+late\s+(?:work|submissions?)\s+(?:without|with\s+no)\s+(?:a\s+)?penalty|"
-    r"no\s+points?\s+off\s+for\s+(?:being\s+)?late"
+    r"no\s+points?\s+off\s+for\s+(?:being\s+)?late|"
+    # How people actually type it into a box before a run.
+    r"(?:do not|don't|never)\s+take\s+(?:any\s+)?(?:points?\s+|marks?\s+)?off\b[^.!\n]{0,40}\blate\b|"
+    r"no\s+late\s+(?:penalty|penalties|deductions?|docks?)\b|"
+    r"(?:as\s+if|as\s+though)\s+(?:it|they|everything|all\s+of\s+(?:it|them))\s+(?:was|were)\s+"
+    r"(?:turned\s+in\s+|submitted\s+|handed\s+in\s+)?on\s+time|"
+    r"treat\s+(?:all\s+|any\s+)?late\s+(?:work|submissions?)\s+as\s+(?:if\s+it\s+(?:was|were)\s+)?on\s+time"
     r")",
     re.I)
+# "Don't take points off for Jane Doe's late work" is about Jane. A capitalised
+# possessive inside the match names a person, so it is not the whole class.
+_NAMES_SOMEONE = re.compile(r"\b[A-Z][a-z]+(?:'s|’s)\b")
 _DONT_WAIVE = re.compile(
     r"(?:do not|don't|never)\s+(?:ignore|waive|forgive)\s+(?:the\s+)?late",
     re.I)
@@ -375,7 +384,7 @@ def waives_everyone(instructions: str) -> bool:
         window = text[max(0, match.start() - 40):match.end() + 40]
         # "wave the late penalty" in "wave this student's late penalty" is
         # about one person, not the class.
-        if _THIS_STUDENT.search(window):
+        if _THIS_STUDENT.search(window) or _NAMES_SOMEONE.search(match.group(0)):
             continue
         return True
     return False

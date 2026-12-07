@@ -90,6 +90,37 @@ class InstructionsOverrideTheDock(unittest.TestCase):
         self.assertIn("this student", latepolicy.waiver(text, student, addressed=True))
 
 
+class HowPeopleSayIt(unittest.TestCase):
+    """Typed into Grade all's box before a run, the way an instructor would.
+    The dialog's own example once named a wording that did not waive."""
+
+    def test_these_lift_the_penalty_for_the_class(self):
+        for text in ("Ignore late grades.",
+                     "Don't take off for late work.",
+                     "Don't take points off for late work.",
+                     "Do not take any points off for being late.",
+                     "No late penalty for any of these.",
+                     "Grade everything as if it were on time.",
+                     "Treat late work as on time."):
+            with self.subTest(text=text):
+                self.assertTrue(latepolicy.waives_everyone(text))
+
+    def test_these_do_not(self):
+        for text in ("Don't take points off for file names.",
+                     "Do not waive the late penalty.",
+                     "Late work loses 10% per day, as the syllabus says.",
+                     "Turn in the render on time next unit."):
+            with self.subTest(text=text):
+                self.assertFalse(latepolicy.waives_everyone(text))
+
+    def test_a_named_student_is_still_only_that_student(self):
+        text = "Don't take points off for Jane Doe's late work."
+        self.assertFalse(latepolicy.waives_everyone(text))
+        self.assertIn("this student", latepolicy.waiver(text, {
+            "name": "Jane Doe", "sortable_name": "Doe, Jane"}))
+        self.assertEqual(latepolicy.waiver(text, {"name": "Alex Kim"}), "")
+
+
 class ApplyToAScore(unittest.TestCase):
     def test_one_day_at_ten_percent(self):
         policy = latepolicy.parse("10% per day late.")

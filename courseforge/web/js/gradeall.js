@@ -121,8 +121,9 @@
         <p class="hint">Read for every ticked assignment, on top of its own notes. They
           override the rubric where the two disagree, the same as the instructions box on an
           assignment page, and they stay on each assignment for later re-grades until the next
-          run replaces them. A sentence like "don't take off for late work" lifts the late
-          penalty. Names are swapped for tags before anything is sent.</p>
+          run replaces them. "Ignore late grades" (or "don't take points off for late work")
+          lifts the late penalty for every assignment in the run. Names are swapped for tags
+          before anything is sent.</p>
         <textarea id="gaInstr" rows="4" maxlength="8000"
           placeholder="For example: Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
           esc(plan.instructions || '')}</textarea>

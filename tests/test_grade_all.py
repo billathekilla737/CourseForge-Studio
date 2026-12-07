@@ -313,6 +313,50 @@ class InstructionsBeforeTheRun(unittest.TestCase):
             self.run_it(["10"], gradeall.BLOCK_END)
 
 
+class IgnoreLateGradesForTheRun(unittest.TestCase):
+    """Asked: can the instructions make the run ignore late grades? Through
+    the real App, not a stand-in: the waiver lands on students drafted before
+    the run as well as on the ones it grades."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = bare_app(self.tmp)
+        store = self.app.store
+        late = {**info("5"), "late": True, "seconds_late": 2 * 86400}
+        store.save_extracted("1", "10", {"5": late})
+        store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20, "students": {
+            "5": scored("5", total=18, late_penalty={
+                "applied": True, "points": 3.6, "percent": 20, "days": 2,
+                "summary": "2 days late at 10% per day"}, final_total=14)}})
+
+    def entry(self):
+        return self.app.store.draft("1", "10")["students"]["5"]
+
+    def test_ignore_late_grades_lifts_a_penalty_already_drafted(self):
+        gradeall.set_run_instructions(self.app, "1", ["10"], "Ignore late grades.")
+        penalty = self.entry()["late_penalty"]
+        self.assertFalse(penalty["applied"])
+        self.assertTrue(penalty["waived"])
+        self.assertEqual(penalty["points"], 0)
+
+    def test_the_queue_then_shows_the_full_score(self):
+        gradeall.set_run_instructions(self.app, "1", ["10"], "Ignore late grades.")
+        gradeall.save(self.app.store, "1", {"order": ["10"], "assignments": {
+            "10": {"id": "10", "name": "Lab 2", "students": ["5"]}}})
+        row = gradeall.queue(self.app, "1")["assignments"][0]["students"][0]
+        self.assertEqual(row["score"], 18)
+        self.assertIsNone(row["late_points"])
+
+    def test_the_grader_is_told_for_the_students_it_grades(self):
+        gradeall.set_run_instructions(self.app, "1", ["10"], "Don't take points off for late work.")
+        text = self.app.store.instructions("1", "10")
+        synced = [{**c, "detail": ""} for c in RUBRIC]   # the shape a sync writes
+        prompt = grader.build_prompt({"name": "Lab 2", "points_possible": 20}, synced,
+                                     {**info("5"), "late": True}, text, "S-001")
+        self.assertIn("penalty waived by the instructor", prompt)
+
+
 class RecordingCanvas:
     def __init__(self):
         self.grades: list[tuple] = []

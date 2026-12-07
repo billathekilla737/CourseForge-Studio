@@ -21,6 +21,15 @@ grading each, and pushing each. Grade all does the same steps across a course:
 4. **Push.** One plan, one confirmation, then each assignment's own push,
    which refuses to write if its grades moved after that confirmation.
 
+Instructions given before a run go where an assignment's own instructions
+already live (instructions.md), as one marked block in each ticked
+assignment. That is where everything downstream reads them: the prompt,
+which swaps names for tags; the late waiver; the repricing that runs when an
+assignment is opened; a later re-grade of one student. Kept anywhere else,
+they would apply to the batch and be silently undone by the next of those.
+The next run replaces the block rather than adding another, and an empty box
+takes it out of the assignments that run touches.
+
 What the queue holds is kept in grade_all.json in the course folder: which
 students each run graded or picked up, never a score. Scores are always read
 from the assignment's own draft, so an edit made on the assignment page shows
@@ -41,6 +50,12 @@ OFFLINE = {"none", "on_paper", "not_graded"}
 SKIP_TOOL = ("Publisher or external tool (Pearson and the like): the score comes "
              "from the tool, and there is no file here to read.")
 SKIP_OFFLINE = "Nothing is turned in online for this one."
+
+
+# The marked block in an assignment's instructions that Grade all owns.
+BLOCK_BEGIN = "[Grade all: for every assignment in the run]"
+BLOCK_END = "[end of Grade all instructions]"
+MAX_INSTRUCTIONS = 8000
 
 
 class Refused(RuntimeError):
@@ -84,6 +99,73 @@ def _same(a, b) -> bool:
         return abs(float(a) - float(b)) < 0.005
     except (TypeError, ValueError):
         return False
+
+
+# ---------------------------------------------------------------- instructions
+def split_instructions(text: str) -> tuple[str, str]:
+    """(the assignment's own instructions, the Grade all block's text)."""
+    text = str(text or "")
+    start = text.find(BLOCK_BEGIN)
+    if start < 0:
+        return text.strip(), ""
+    end = text.find(BLOCK_END, start)
+    inner = text[start + len(BLOCK_BEGIN):end if end >= 0 else len(text)]
+    rest = text[:start] + (text[end + len(BLOCK_END):] if end >= 0 else "")
+    return rest.strip(), inner.strip()
+
+
+def merge_instructions(own: str, block: str) -> str:
+    """An assignment's instructions with the Grade all block at the end."""
+    own, block = str(own or "").strip(), str(block or "").strip()
+    if not block:
+        return own
+    marked = f"{BLOCK_BEGIN}\n{block}\n{BLOCK_END}"
+    return f"{own}\n\n{marked}" if own else marked
+
+
+def _clean(text) -> str:
+    text = str(text or "").replace("\r\n", "\n").strip()
+    if len(text) > MAX_INSTRUCTIONS:
+        raise Refused(f"The instructions are {len(text)} characters long; keep them "
+                      f"under {MAX_INSTRUCTIONS}.")
+    if BLOCK_BEGIN in text or BLOCK_END in text:
+        raise Refused("The instructions contain Grade all's own marker line. Take it out "
+                      "and try again.")
+    return text
+
+
+def _save_instructions(app, course_id, assignment_id, text: str) -> bool:
+    """Write an assignment's instructions the way its own Save does, so the
+    late waiver follows them. True if anything changed."""
+    if text == app.store.instructions(course_id, assignment_id):
+        return False
+    app.store.save_instructions(course_id, assignment_id, text)
+    try:
+        app.apply_late_instructions(course_id, assignment_id, text)
+    except Exception:  # noqa: BLE001  the next grade applies the waiver anyway
+        pass
+    return True
+
+
+def set_run_instructions(app, course_id, assignment_ids, text) -> list[str]:
+    """Put this run's instructions into each assignment, replacing an older
+    block. Empty text takes the block out. Returns the ids that changed."""
+    text = _clean(text)
+    changed = []
+    for aid in assignment_ids:
+        own, _old = split_instructions(app.store.instructions(course_id, aid))
+        if _save_instructions(app, course_id, aid, merge_instructions(own, text)):
+            changed.append(str(aid))
+    return changed
+
+
+def set_notes(app, course_id, assignment_id, text) -> dict:
+    """An assignment's own notes, edited from the plan. The Grade all block
+    in the same file is kept as it is."""
+    text = _clean(text)
+    _own, block = split_instructions(app.store.instructions(course_id, assignment_id))
+    _save_instructions(app, course_id, assignment_id, merge_instructions(text, block))
+    return {"ok": True, "assignment_id": str(assignment_id), "notes": text}
 
 
 # ------------------------------------------------------------------- the file
@@ -176,6 +258,10 @@ def plan(app, course_id, log=None) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"Could not read how grading stands in Canvas: {_first(exc)}") from exc
     out = plan_rows(rows)
+    for row in out["assignments"]:
+        row["notes"] = split_instructions(app.store.instructions(course_id, row["id"]))[0]
+    batch = load(app.store, course_id)
+    out["instructions"] = str(batch.get("instructions") or "")
     out["queue"] = summary(app, course_id)
     return out
 
@@ -277,12 +363,15 @@ def _quiet(sink, label: str):
 
 
 # --------------------------------------------------------------------- running
-def run(app, course_id, assignment_ids, log=None) -> dict:
+def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     """Sync and grade the open work in each picked assignment. Stoppable.
 
     Assignments the plan would skip are refused here as well, so a page
     cannot send one. An assignment that fails to sync or grade is named in
     the result and the rest carry on; a Claude login problem stops the run.
+
+    `instructions`, when given, become each picked assignment's Grade all
+    block before anything is graded (None leaves the blocks as they are).
     """
     log = log or (lambda *_a, **_k: None)
     stopped = lambda: bool(getattr(log, "stopped", False))  # noqa: E731
@@ -297,6 +386,7 @@ def run(app, course_id, assignment_ids, log=None) -> dict:
             seen.add(aid)
     if not wanted:
         raise Refused("None of the picked assignments can be graded here.")
+    text = None if instructions is None else _clean(instructions)
 
     started_at = _now()
     since = _when(started_at)
@@ -304,6 +394,12 @@ def run(app, course_id, assignment_ids, log=None) -> dict:
     batch["started_at"] = started_at
     batch.pop("finished_at", None)
     batch["stopped"] = False
+    if text is not None:
+        batch["instructions"] = text
+        changed = set_run_instructions(app, course_id, wanted, text)
+        if changed:
+            log(f"Instructions for this run {'added to' if text else 'taken out of'} "
+                f"{len(changed)} assignment(s)")
     report: dict[str, dict] = {}
 
     def slot(aid: str) -> dict:
@@ -519,6 +615,7 @@ def queue(app, course_id) -> dict:
         })
     return {"course_id": str(course_id), "started_at": batch.get("started_at"),
             "finished_at": batch.get("finished_at"), "stopped": bool(batch.get("stopped")),
+            "instructions": str(batch.get("instructions") or ""),
             "assignments": out, "counts": _counts(out)}
 
 

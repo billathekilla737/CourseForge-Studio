@@ -513,6 +513,19 @@ than working through one assignment at a time.
    them are ticked; untick any you want left out. Publisher and other
    external-tool assignments (Pearson Grader and the like) are listed as left
    out, because their scores come from the tool and there is no file to read.
+
+   Under the list is **Instructions for this run**: anything Claude should
+   apply to every ticked assignment ("don't take points off for file names").
+   Each row also has **Notes** (or **Add notes**) for that assignment's own
+   instructions, which you can read and change right there. Both are the same
+   kind of instruction as the box on an assignment page: they override the
+   rubric where the two disagree, "don't take off for late work" lifts the late
+   penalty, and names are swapped for tags before anything is sent. The run's
+   text is saved into each ticked assignment's instructions as a marked block
+   (`[Grade all: for every assignment in the run]`), so a later re-grade of one
+   student follows the same rules. The next Grade all replaces that block
+   rather than adding another, an empty box takes it out of the assignments
+   that run touches, and the box opens with what you wrote last time.
 2. **The run.** Each ticked assignment is synced, then only the submissions
    still open are graded, through the same grader as **Auto-grade**: the rubric,
    your custom instructions, the syllabus late rule and the humanizer all

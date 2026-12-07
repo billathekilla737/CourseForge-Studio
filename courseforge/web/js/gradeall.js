@@ -99,6 +99,7 @@
     body.innerHTML = `<table class="gaPlanTable"><thead><tr>
         <th><input type="checkbox" id="gaAll" checked aria-label="Tick every assignment"></th>
         <th>Assignment</th><th>Due</th><th class="num">New</th><th class="num">Resubmitted</th>
+        <th>Its own notes</th>
       </tr></thead><tbody>${rows.map(a => `<tr>
         <td><input type="checkbox" class="gaPick" value="${esc(a.id)}" checked
           aria-label="Grade ${esc(a.name)}"></td>
@@ -106,7 +107,27 @@
         <td class="muted">${esc(fmtDate(a.due_at) || '—')}</td>
         <td class="num">${a.fresh || ''}</td>
         <td class="num">${a.resubmitted || ''}</td>
-      </tr>`).join('')}</tbody></table>` + skippedList(skipped);
+        <td>${notesButton(a)}</td>
+      </tr>
+      <tr class="gaNotesRow" data-notes-for="${esc(a.id)}" hidden><td></td><td colspan="5">
+        <label class="gaLbl" for="gaNotes-${esc(a.id)}">Instructions for ${esc(a.name)} only.
+          Saved to the assignment, the same box as on its page.</label>
+        <textarea id="gaNotes-${esc(a.id)}" class="gaNotes" rows="3" maxlength="8000">${esc(a.notes || '')}</textarea>
+        <div class="gaNotesFoot"><button class="btn sm" type="button" data-notes-save="${esc(a.id)}">Save notes</button>
+          <span class="hint" data-notes-said="${esc(a.id)}"></span></div>
+      </td></tr>`).join('')}</tbody></table>` + skippedList(skipped) + `
+      <section class="gaInstr">
+        <label class="gaInstrLbl" for="gaInstr">Instructions for this run</label>
+        <p class="hint">Read for every ticked assignment, on top of its own notes. They
+          override the rubric where the two disagree, the same as the instructions box on an
+          assignment page, and they stay on each assignment for later re-grades until the next
+          run replaces them. A sentence like "don't take off for late work" lifts the late
+          penalty. Names are swapped for tags before anything is sent.</p>
+        <textarea id="gaInstr" rows="4" maxlength="8000"
+          placeholder="For example: Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
+          esc(plan.instructions || '')}</textarea>
+      </section>`;
+    wireNotes(cid, rows);
 
     const picks = () => [...body.querySelectorAll('.gaPick')];
     const recount = () => {
@@ -125,15 +146,63 @@
         : '';
       return { ids: on, n, chosen };
     };
+    const instr = $('#gaInstr');
+    const said = () => (instr ? instr.value.trim() : '');
     picks().forEach(p => { p.onchange = recount; });
     $('#gaAll').onchange = ev => { picks().forEach(p => { p.checked = ev.target.checked; }); recount(); };
     recount();
     $('#gaPlanGo').onclick = () => {
       const { ids, n, chosen } = recount();
       if (!ids.length) return;
+      const text = said();
       closeModal();
-      startRun(cid, ids, n, chosen.length);
+      startRun(cid, ids, n, chosen.length, text);
     };
+  }
+
+  function notesButton(a) {
+    const has = !!String(a.notes || '').trim();
+    return `<button class="btn sm${has ? ' on' : ''}" type="button" data-notes-open="${esc(a.id)}"
+      aria-expanded="false" title="${esc(has ? clip(a.notes, 300) : 'No instructions of its own yet')}">${
+      has ? 'Notes' : 'Add notes'}</button>`;
+  }
+
+  function wireNotes(cid, rows) {
+    const body = $('#gaPlanBody');
+    body.querySelectorAll('[data-notes-open]').forEach(b => {
+      b.onclick = () => {
+        const row = body.querySelector(`[data-notes-for="${CSS.escape(b.dataset.notesOpen)}"]`);
+        if (!row) return;
+        row.hidden = !row.hidden;
+        b.setAttribute('aria-expanded', String(!row.hidden));
+        if (!row.hidden) row.querySelector('textarea').focus();
+      };
+    });
+    body.querySelectorAll('[data-notes-save]').forEach(b => {
+      b.onclick = async () => {
+        const aid = b.dataset.notesSave;
+        const box = $(`#gaNotes-${CSS.escape(aid)}`);
+        const note = body.querySelector(`[data-notes-said="${CSS.escape(aid)}"]`);
+        b.disabled = true;
+        try {
+          const out = await api(base(cid) + '/notes', { body: { assignment_id: aid, text: box.value } });
+          const a = rows.find(x => String(x.id) === String(aid));
+          if (a) a.notes = out.notes;
+          const open = body.querySelector(`[data-notes-open="${CSS.escape(aid)}"]`);
+          if (open && a) {
+            const tmp = document.createElement('div');
+            tmp.innerHTML = notesButton(a);
+            open.replaceWith(tmp.firstElementChild);
+            wireNotes(cid, rows);
+          }
+          if (note) note.textContent = 'Saved to the assignment.';
+        } catch (err) {
+          if (note) note.textContent = 'Could not save: ' + firstLine(err.message);
+        } finally {
+          b.disabled = false;
+        }
+      };
+    });
   }
 
   function skippedList(skipped) {
@@ -143,13 +212,13 @@
         <span class="muted">· ${esc(a.skip)}</span></li>`).join('')}</ul></details>`;
   }
 
-  function startRun(cid, ids, n, m) {
+  function startRun(cid, ids, n, m, instructions) {
     const after = () => {
       if (stillHere(cid)) load(cid);
       else location.hash = `#/c/${cid}/grade/all`;
     };
     runJob(`Grade all: ${plural(n, 'submission')} in ${plural(m, 'assignment')}`,
-      () => api(base(cid) + '/run', { body: { assignment_ids: ids } }),
+      () => api(base(cid) + '/run', { body: { assignment_ids: ids, instructions: instructions || '' } }),
       after,
       { stoppable: true, autoClose: r => !(r && r.failed && r.failed.length) });
   }
@@ -249,7 +318,10 @@
       </div>`;
 
     const sections = assignments.map(a => section(cid, a)).filter(Boolean).join('');
-    host.innerHTML = stats + chips + (sections || `<p class="hint gaNone">No one here matches
+    const told = data.instructions
+      ? `<details class="gaRunInstr"><summary>Instructions for the last run</summary>
+          <p>${esc(data.instructions)}</p></details>` : '';
+    host.innerHTML = stats + told + chips + (sections || `<p class="hint gaNone">No one here matches
       this filter.</p>`);
     wire(cid);
   }

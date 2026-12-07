@@ -2,8 +2,10 @@
 
     GET  /api/courses/<cid>/grade-all                 the review queue
     POST /api/courses/<cid>/grade-all/plan            a job: what would be graded (reads only)
-    POST /api/courses/<cid>/grade-all/run   {assignment_ids}
+    POST /api/courses/<cid>/grade-all/run   {assignment_ids, instructions}
                                                       a job, stoppable: sync and grade
+    POST /api/courses/<cid>/grade-all/notes {assignment_id, text}
+                                                      one assignment's own instructions
     POST /api/courses/<cid>/grade-all/approve {items: [{assignment_id, user_ids}], reviewed}
     POST /api/courses/<cid>/grade-all/push  {dry_run, comments, justifications, confirm}
                                                       a job: the approved grades to Canvas
@@ -39,11 +41,26 @@ def plan(req):
 @route("POST", "/api/courses/{cid}/grade-all/run", area=AREA)
 def run(req):
     app, cid = req.app, req.params["cid"]
-    ids = [str(a) for a in ((req.body or {}).get("assignment_ids") or []) if str(a).strip()]
+    body = req.body or {}
+    ids = [str(a) for a in (body.get("assignment_ids") or []) if str(a).strip()]
     if not ids:
         raise HTTPError(400, "No assignments are ticked. Tick at least one.")
-    return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log),
+    text = body.get("instructions")
+    text = None if text is None else str(text)
+    return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log, text),
                    cancellable=True)
+
+
+@route("POST", "/api/courses/{cid}/grade-all/notes", area=AREA)
+def notes(req):
+    body = req.body or {}
+    aid = str(body.get("assignment_id") or "").strip()
+    if not aid:
+        raise HTTPError(400, "No assignment was named.")
+    try:
+        return gradeall.set_notes(req.app, req.params["cid"], aid, body.get("text") or "")
+    except gradeall.Refused as exc:
+        raise HTTPError(400, str(exc)) from exc
 
 
 @route("POST", "/api/courses/{cid}/grade-all/approve", area=AREA)

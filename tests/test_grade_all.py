@@ -154,6 +154,10 @@ class FakeApp:
     def course_late_policy(self, course_id):
         return {}
 
+    def apply_late_instructions(self, course_id, assignment_id, text):
+        self.waivers = getattr(self, "waivers", []) + [(str(assignment_id), text)]
+        return 0
+
 
 class TheRun(unittest.TestCase):
     def setUp(self):
@@ -228,6 +232,85 @@ class TheRun(unittest.TestCase):
         with self.assertRaises(grader.JobStopped):
             self.run_it(["11"], Sink())
         self.assertEqual(self.graded, [])
+
+
+class InstructionsBeforeTheRun(unittest.TestCase):
+    """Typed in the plan, read for every ticked assignment, and kept where an
+    assignment's own instructions live so a later re-grade, the late waiver
+    and the repricing on open all see them."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = FakeApp(self.tmp, ROWS)
+        store = self.app.store
+        for aid in ("10", "11"):
+            store.save_extracted("1", aid, {})
+            store.save_draft("1", aid, {"rubric": RUBRIC, "points_possible": 20, "students": {}})
+        store.save_instructions("1", "11", "Lab 1 only: the bevel is optional.")
+        self.prompts = []
+
+    def run_it(self, ids, text):
+        def grade(cfg, store, course_id, aid, only=None, **_k):
+            self.prompts.append((aid, store.instructions(course_id, aid)))
+        with mock.patch.object(grader, "sync_assignment", return_value={}), \
+                mock.patch.object(grader, "grade_assignment", side_effect=grade):
+            return gradeall.run(self.app, "1", ids, None, text)
+
+    def test_the_text_joins_each_ticked_assignments_own(self):
+        self.run_it(["10", "11"], "Don't take off for file names.")
+        lab1 = self.app.store.instructions("1", "11")
+        self.assertTrue(lab1.startswith("Lab 1 only: the bevel is optional."))
+        self.assertIn("Don't take off for file names.", lab1)
+        self.assertEqual(gradeall.split_instructions(lab1),
+                         ("Lab 1 only: the bevel is optional.", "Don't take off for file names."))
+        self.assertEqual(gradeall.split_instructions(self.app.store.instructions("1", "10")),
+                         ("", "Don't take off for file names."))
+
+    def test_an_unticked_assignment_is_not_touched(self):
+        self.run_it(["10"], "Be lenient on the write-up.")
+        self.assertEqual(self.app.store.instructions("1", "11"),
+                         "Lab 1 only: the bevel is optional.")
+
+    def test_the_late_waiver_follows_the_text(self):
+        self.run_it(["10"], "Ignore late work.")
+        self.assertEqual([w[0] for w in self.app.waivers], ["10"])
+        self.assertIn("Ignore late work.", self.app.waivers[0][1])
+
+    def test_the_next_run_replaces_the_block_and_an_empty_box_removes_it(self):
+        self.run_it(["11"], "First.")
+        self.run_it(["11"], "Second.")
+        text = self.app.store.instructions("1", "11")
+        self.assertNotIn("First.", text)
+        self.assertEqual(text.count(gradeall.BLOCK_BEGIN), 1)
+        self.run_it(["11"], "")
+        self.assertEqual(self.app.store.instructions("1", "11"),
+                         "Lab 1 only: the bevel is optional.")
+
+    def test_editing_an_assignments_notes_keeps_the_runs_block(self):
+        self.run_it(["11"], "Don't take off for file names.")
+        gradeall.set_notes(self.app, "1", "11", "Lab 1: the bevel counts after all.")
+        self.assertEqual(gradeall.split_instructions(self.app.store.instructions("1", "11")),
+                         ("Lab 1: the bevel counts after all.", "Don't take off for file names."))
+
+    def test_the_text_is_in_place_before_grading(self):
+        self.app.store.save_extracted("1", "10", {"5": info("5")})
+        self.run_it(["10"], "Grade the .blend if the render is missing.")
+        self.assertIn("Grade the .blend if the render is missing.", self.prompts[0][1])
+
+    def test_the_queue_remembers_what_the_run_was_told(self):
+        self.run_it(["10"], "Be lenient on the write-up.")
+        self.assertEqual(gradeall.queue(self.app, "1")["instructions"],
+                         "Be lenient on the write-up.")
+
+    def test_no_instructions_given_leaves_the_blocks_alone(self):
+        self.run_it(["11"], "Keep me.")
+        self.run_it(["11"], None)
+        self.assertIn("Keep me.", self.app.store.instructions("1", "11"))
+
+    def test_the_marker_cannot_be_typed_in(self):
+        with self.assertRaises(gradeall.Refused):
+            self.run_it(["10"], gradeall.BLOCK_END)
 
 
 class RecordingCanvas:
@@ -342,6 +425,10 @@ class ThePageIsWired(unittest.TestCase):
         self.assertIn('src="js/gradeall.js', self.html)
         self.assertIn('href="css/gradeall.css', self.html)
         self.assertLess(self.html.index('js/grade.js'), self.html.index('js/gradeall.js'))
+
+    def test_the_plan_sends_its_instructions(self):
+        self.assertIn('id="gaInstr"', self.ga)
+        self.assertIn("instructions: instructions || ''", self.ga)
 
     def test_the_run_is_stoppable_and_the_push_asks(self):
         self.assertIn("{ stoppable: true, autoClose:", self.ga)

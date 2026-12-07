@@ -42,24 +42,18 @@
   }
 
   /* ============================================================ the plan */
+  /* Two steps in one dialog. First what to grade. Then, before anything
+     starts, the ask: what Claude should know for this run, and each ticked
+     assignment's own notes. Grading starts only from the second step, so
+     "Grade" never runs past the question. */
   function openGradeAllPlan(courseId) {
     const cid = String(courseId);
     const dialog = openModal(`
       <h3>Grade all</h3>
-      <div class="sub">Every assignment with work waiting: new hand-ins, and work
-        handed in again after it was graded. Untick anything to leave out.
-        Students who turned nothing in are left alone, and nothing reaches
-        Canvas until you approve it in the review queue and push.</div>
-      <div id="gaPlanBody" class="gaPlanBody"><p class="hint">Checking Canvas for
-        work waiting (reads only)…</p></div>
-      <p id="gaPlanNote" class="hint gaPlanNote"></p>
-      <div class="foot">
-        <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
-        <a class="btn hidden" id="gaPlanQueue" href="#/c/${esc(cid)}/grade/all">Open the review queue</a>
-        <button class="btn primary" id="gaPlanGo" type="button" disabled>Grade</button>
-      </div>`, { cls: 'gaPlanModal', label: 'Grade all' });
+      <div class="sub">Checking Canvas for work waiting (reads only)…</div>
+      <div class="foot"><button class="btn" id="gaPlanCancel" type="button">Cancel</button></div>`,
+      { cls: 'gaPlanModal', label: 'Grade all' });
     $('#gaPlanCancel').onclick = () => closeModal();
-    $('#gaPlanQueue').onclick = () => closeModal();
 
     (async () => {
       let plan;
@@ -70,132 +64,182 @@
         if (!info || info.state !== 'done') throw new Error((info && info.error) || 'the check did not finish');
         plan = info.result || {};
       } catch (err) {
-        const body = $('#gaPlanBody');
-        if (body) body.innerHTML = `<div class="callout bad">${esc(firstLine(err.message))}</div>`;
+        if (!dialog.isConnected) return;
+        dialog.innerHTML = `<h3>Grade all</h3>
+          <div class="callout bad">${esc(firstLine(err.message))}</div>
+          <div class="foot"><button class="btn" id="gaPlanCancel" type="button">Close</button></div>`;
+        $('#gaPlanCancel').onclick = () => closeModal();
         return;
       }
       if (!dialog.isConnected) return;
-      paintPlan(cid, plan);
+      const rows = plan.assignments || [];
+      const state = { picked: new Set(rows.map(a => String(a.id))), text: plan.instructions || '' };
+      paintPick(dialog, cid, plan, state);
     })();
   }
 
-  function paintPlan(cid, plan) {
+  const kindPills = a => [a.is_quiz ? 'quiz' : '', a.is_discussion ? 'discussion' : '',
+    a.has_rubric ? '' : 'no rubric'].filter(Boolean)
+    .map(k => `<span class="pill${k === 'no rubric' ? ' warn' : ''}">${esc(k)}</span>`).join(' ');
+
+  function chosenOf(plan, state) {
+    const chosen = (plan.assignments || []).filter(a => state.picked.has(String(a.id)));
+    const n = chosen.reduce((t, a) => t + (a.fresh || 0) + (a.resubmitted || 0), 0);
+    return { chosen, n, ids: chosen.map(a => String(a.id)) };
+  }
+
+  /* Step 1: what to grade. */
+  function paintPick(dialog, cid, plan, state) {
     const rows = plan.assignments || [], skipped = plan.skipped || [];
     const queued = plan.queue && plan.queue.counts;
-    const q = $('#gaPlanQueue');
-    if (q && queued && queued.total) {
-      q.classList.remove('hidden');
-      q.textContent = `Open the review queue (${queued.review || 0} to review)`;
-    }
-    const body = $('#gaPlanBody');
-    if (!rows.length) {
-      body.innerHTML = `<div class="callout ok">Nothing is waiting to be graded in
-        this course.</div>` + skippedList(skipped);
-      return;
-    }
-    const kind = a => [a.is_quiz ? 'quiz' : '', a.is_discussion ? 'discussion' : '',
-      a.has_rubric ? '' : 'no rubric'].filter(Boolean)
-      .map(k => `<span class="pill${k === 'no rubric' ? ' warn' : ''}">${esc(k)}</span>`).join(' ');
-    body.innerHTML = `<table class="gaPlanTable"><thead><tr>
-        <th><input type="checkbox" id="gaAll" checked aria-label="Tick every assignment"></th>
+    const queueLink = queued && queued.total
+      ? `<a class="btn" id="gaPlanQueue" href="#/c/${esc(cid)}/grade/all">Open the review queue (${
+        queued.review || 0} to review)</a>` : '';
+    dialog.innerHTML = `
+      <h3>Grade all <span class="gaStep">Step 1 of 2 · what to grade</span></h3>
+      <div class="sub">Every assignment with work waiting: new hand-ins, and work
+        handed in again after it was graded. Untick anything to leave out.
+        Students who turned nothing in are left alone, and nothing reaches
+        Canvas until you approve it in the review queue and push.</div>
+      <div id="gaPlanBody" class="gaPlanBody">${rows.length ? `<table class="gaPlanTable"><thead><tr>
+        <th><input type="checkbox" id="gaAll" aria-label="Tick every assignment"></th>
         <th>Assignment</th><th>Due</th><th class="num">New</th><th class="num">Resubmitted</th>
-        <th>Its own notes</th>
       </tr></thead><tbody>${rows.map(a => `<tr>
-        <td><input type="checkbox" class="gaPick" value="${esc(a.id)}" checked
-          aria-label="Grade ${esc(a.name)}"></td>
-        <td><b>${esc(a.name)}</b> ${kind(a)}</td>
+        <td><input type="checkbox" class="gaPick" value="${esc(a.id)}"
+          ${state.picked.has(String(a.id)) ? 'checked' : ''} aria-label="Grade ${esc(a.name)}"></td>
+        <td><b>${esc(a.name)}</b> ${kindPills(a)}</td>
         <td class="muted">${esc(fmtDate(a.due_at) || '—')}</td>
         <td class="num">${a.fresh || ''}</td>
         <td class="num">${a.resubmitted || ''}</td>
-        <td>${notesButton(a)}</td>
-      </tr>
-      <tr class="gaNotesRow" data-notes-for="${esc(a.id)}" hidden><td></td><td colspan="5">
-        <label class="gaLbl" for="gaNotes-${esc(a.id)}">Instructions for ${esc(a.name)} only.
-          Saved to the assignment, the same box as on its page.</label>
-        <textarea id="gaNotes-${esc(a.id)}" class="gaNotes" rows="3" maxlength="8000">${esc(a.notes || '')}</textarea>
-        <div class="gaNotesFoot"><button class="btn sm" type="button" data-notes-save="${esc(a.id)}">Save notes</button>
-          <span class="hint" data-notes-said="${esc(a.id)}"></span></div>
-      </td></tr>`).join('')}</tbody></table>` + skippedList(skipped) + `
+      </tr>`).join('')}</tbody></table>`
+      : '<div class="callout ok">Nothing is waiting to be graded in this course.</div>'}
+      ${skippedList(skipped)}</div>
+      <p id="gaPlanNote" class="hint gaPlanNote"></p>
+      <div class="foot">
+        <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
+        ${queueLink}
+        ${rows.length ? '<button class="btn primary" id="gaPlanGo" type="button">Grade</button>' : ''}
+      </div>`;
+    $('#gaPlanCancel').onclick = () => closeModal();
+    const ql = $('#gaPlanQueue');
+    if (ql) ql.onclick = () => closeModal();
+    if (!rows.length) return;
+
+    const picks = () => [...dialog.querySelectorAll('.gaPick')];
+    const recount = () => {
+      state.picked = new Set(picks().filter(p => p.checked).map(p => p.value));
+      const { chosen, n } = chosenOf(plan, state);
+      const go = $('#gaPlanGo');
+      go.disabled = !chosen.length;
+      // The ellipsis is the promise: the next screen asks before it starts.
+      go.textContent = chosen.length
+        ? `Grade ${plural(n, 'submission')} in ${plural(chosen.length, 'assignment')}…` : 'Grade';
+      $('#gaAll').checked = chosen.length === rows.length;
+      $('#gaAll').indeterminate = chosen.length > 0 && chosen.length < rows.length;
+      $('#gaPlanNote').textContent = chosen.length
+        ? 'Counts are from Canvas. A student already drafted here is reviewed, not graded again. Next you can tell Claude anything it should know.'
+        : '';
+    };
+    picks().forEach(p => { p.onchange = recount; });
+    $('#gaAll').onchange = ev => { picks().forEach(p => { p.checked = ev.target.checked; }); recount(); };
+    recount();
+    $('#gaPlanGo').onclick = () => {
+      if (!state.picked.size) return;
+      paintAsk(dialog, cid, plan, state);
+    };
+    const first = dialog.querySelector('.gaPick');
+    if (first) first.focus();
+  }
+
+  /* Step 2: the ask. Nothing has started; Start grading is the only way in. */
+  function paintAsk(dialog, cid, plan, state) {
+    const { chosen, n, ids } = chosenOf(plan, state);
+    dialog.innerHTML = `
+      <h3>Grade all <span class="gaStep">Step 2 of 2 · anything Claude should know?</span></h3>
+      <div class="sub">Nothing has started yet. ${esc(plural(n, 'submission'))} in
+        ${esc(plural(chosen.length, 'assignment'))} will be graded when you press
+        <b>Start grading</b>. Leave the box empty to grade by each assignment's own rubric and notes.</div>
       <section class="gaInstr">
         <label class="gaInstrLbl" for="gaInstr">Instructions for this run</label>
-        <p class="hint">Read for every ticked assignment, on top of its own notes. They
+        <p class="hint">Read for every assignment below, on top of its own notes. They
           override the rubric where the two disagree, the same as the instructions box on an
           assignment page, and they stay on each assignment for later re-grades until the next
           run replaces them. "Ignore late grades" (or "don't take points off for late work")
           lifts the late penalty for every assignment in the run. Names are swapped for tags
           before anything is sent.</p>
-        <textarea id="gaInstr" rows="4" maxlength="8000"
-          placeholder="For example: Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
-          esc(plan.instructions || '')}</textarea>
-      </section>`;
-    wireNotes(cid, rows);
-
-    const picks = () => [...body.querySelectorAll('.gaPick')];
-    const recount = () => {
-      const on = picks().filter(p => p.checked).map(p => p.value);
-      const chosen = rows.filter(a => on.includes(a.id));
-      const n = chosen.reduce((t, a) => t + (a.fresh || 0) + (a.resubmitted || 0), 0);
-      const go = $('#gaPlanGo');
-      go.disabled = !chosen.length;
-      go.textContent = chosen.length
-        ? `Grade ${plural(n, 'submission')} in ${plural(chosen.length, 'assignment')}`
-        : 'Grade';
-      $('#gaAll').checked = on.length === rows.length;
-      $('#gaAll').indeterminate = on.length > 0 && on.length < rows.length;
-      $('#gaPlanNote').textContent = chosen.length
-        ? 'Counts are from Canvas. A student already drafted here is reviewed, not graded again.'
-        : '';
-      return { ids: on, n, chosen };
-    };
-    const instr = $('#gaInstr');
-    const said = () => (instr ? instr.value.trim() : '');
-    picks().forEach(p => { p.onchange = recount; });
-    $('#gaAll').onchange = ev => { picks().forEach(p => { p.checked = ev.target.checked; }); recount(); };
-    recount();
-    $('#gaPlanGo').onclick = () => {
-      const { ids, n, chosen } = recount();
-      if (!ids.length) return;
-      const text = said();
+        <textarea id="gaInstr" rows="5" maxlength="8000"
+          placeholder="For example: Ignore late grades. Don't take points off for file names. If the render is missing but the .blend is there, grade the .blend and say so in the comment.">${
+          esc(state.text || '')}</textarea>
+      </section>
+      <div class="gaNotesHead">Each assignment's own notes</div>
+      <table class="gaPlanTable gaNotesTable"><tbody>${chosen.map(a => `<tr>
+        <td><b>${esc(a.name)}</b></td>
+        <td class="gaNotesPreview muted" data-notes-preview="${esc(a.id)}">${
+          esc(String(a.notes || '').trim() ? clip(a.notes, 90) : 'none')}</td>
+        <td class="gaNotesBtn">${notesButton(a)}</td>
+      </tr>
+      <tr class="gaNotesRow" data-notes-for="${esc(a.id)}" hidden><td colspan="3">
+        <label class="gaLbl" for="gaNotes-${esc(a.id)}">Instructions for ${esc(a.name)} only.
+          Saved to the assignment, the same box as on its page.</label>
+        <textarea id="gaNotes-${esc(a.id)}" class="gaNotes" rows="3" maxlength="8000">${esc(a.notes || '')}</textarea>
+        <div class="gaNotesFoot"><button class="btn sm" type="button" data-notes-save="${esc(a.id)}">Save notes</button>
+          <span class="hint" data-notes-said="${esc(a.id)}"></span></div>
+      </td></tr>`).join('')}</tbody></table>
+      <div class="foot">
+        <button class="btn" id="gaBack" type="button">Back</button>
+        <span class="spacer"></span>
+        <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
+        <button class="btn primary" id="gaStart" type="button">Start grading ${esc(plural(n, 'submission'))}</button>
+      </div>`;
+    const box = $('#gaInstr');
+    box.oninput = () => { state.text = box.value; };
+    wireNotes(dialog, cid, plan.assignments || []);
+    $('#gaBack').onclick = () => { state.text = box.value; paintPick(dialog, cid, plan, state); };
+    $('#gaPlanCancel').onclick = () => closeModal();
+    $('#gaStart').onclick = () => {
+      const text = box.value.trim();
       closeModal();
       startRun(cid, ids, n, chosen.length, text);
     };
+    box.focus();
   }
 
   function notesButton(a) {
     const has = !!String(a.notes || '').trim();
     return `<button class="btn sm${has ? ' on' : ''}" type="button" data-notes-open="${esc(a.id)}"
       aria-expanded="false" title="${esc(has ? clip(a.notes, 300) : 'No instructions of its own yet')}">${
-      has ? 'Notes' : 'Add notes'}</button>`;
+      has ? 'Edit notes' : 'Add notes'}</button>`;
   }
 
-  function wireNotes(cid, rows) {
-    const body = $('#gaPlanBody');
-    body.querySelectorAll('[data-notes-open]').forEach(b => {
+  function wireNotes(host, cid, rows) {
+    host.querySelectorAll('[data-notes-open]').forEach(b => {
       b.onclick = () => {
-        const row = body.querySelector(`[data-notes-for="${CSS.escape(b.dataset.notesOpen)}"]`);
+        const row = host.querySelector(`[data-notes-for="${CSS.escape(b.dataset.notesOpen)}"]`);
         if (!row) return;
         row.hidden = !row.hidden;
         b.setAttribute('aria-expanded', String(!row.hidden));
         if (!row.hidden) row.querySelector('textarea').focus();
       };
     });
-    body.querySelectorAll('[data-notes-save]').forEach(b => {
+    host.querySelectorAll('[data-notes-save]').forEach(b => {
       b.onclick = async () => {
         const aid = b.dataset.notesSave;
-        const box = $(`#gaNotes-${CSS.escape(aid)}`);
-        const note = body.querySelector(`[data-notes-said="${CSS.escape(aid)}"]`);
+        const box = host.querySelector(`#gaNotes-${CSS.escape(aid)}`);
+        const note = host.querySelector(`[data-notes-said="${CSS.escape(aid)}"]`);
         b.disabled = true;
         try {
           const out = await api(base(cid) + '/notes', { body: { assignment_id: aid, text: box.value } });
           const a = rows.find(x => String(x.id) === String(aid));
           if (a) a.notes = out.notes;
-          const open = body.querySelector(`[data-notes-open="${CSS.escape(aid)}"]`);
+          const open = host.querySelector(`[data-notes-open="${CSS.escape(aid)}"]`);
           if (open && a) {
             const tmp = document.createElement('div');
             tmp.innerHTML = notesButton(a);
             open.replaceWith(tmp.firstElementChild);
-            wireNotes(cid, rows);
+            wireNotes(host, cid, rows);
           }
+          const preview = host.querySelector(`[data-notes-preview="${CSS.escape(aid)}"]`);
+          if (preview && a) preview.textContent = String(a.notes || '').trim() ? clip(a.notes, 90) : 'none';
           if (note) note.textContent = 'Saved to the assignment.';
         } catch (err) {
           if (note) note.textContent = 'Could not save: ' + firstLine(err.message);

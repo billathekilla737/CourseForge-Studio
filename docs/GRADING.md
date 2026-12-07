@@ -514,10 +514,13 @@ than working through one assignment at a time.
    external-tool assignments (Pearson Grader and the like) are listed as left
    out, because their scores come from the tool and there is no file to read.
 
-   Under the list is **Instructions for this run**: anything Claude should
-   apply to every ticked assignment ("don't take points off for file names").
-   Each row also has **Notes** (or **Add notes**) for that assignment's own
-   instructions, which you can read and change right there. Both are the same
+   **Grade N submissions…** does not start anything. It opens the second
+   step, which asks what Claude should know: **Instructions for this run**,
+   applied to every ticked assignment ("ignore late grades", "don't take
+   points off for file names"), and each ticked assignment's own notes, with
+   **Edit notes** (or **Add notes**) to read or change them right there.
+   **Back** returns to the list with your text kept, and only **Start
+   grading** begins the run. Both kinds of instruction are the same
    kind of instruction as the box on an assignment page: they override the
    rubric where the two disagree, "ignore late grades" (or "don't take points
    off for late work", "no late penalty", "grade it as if it were on time")

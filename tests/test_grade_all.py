@@ -470,6 +470,17 @@ class ThePageIsWired(unittest.TestCase):
         self.assertIn('href="css/gradeall.css', self.html)
         self.assertLess(self.html.index('js/grade.js'), self.html.index('js/gradeall.js'))
 
+    def test_grade_asks_before_it_starts(self):
+        """Reported: pressing Grade started the run with no question asked.
+        Grade now opens the ask; only Start grading starts anything."""
+        pick = self.ga[self.ga.index("function paintPick("):self.ga.index("function paintAsk(")]
+        ask = self.ga[self.ga.index("function paintAsk("):self.ga.index("function notesButton(")]
+        self.assertIn("paintAsk(dialog, cid, plan, state)", pick)
+        self.assertNotIn("startRun(", pick)
+        self.assertIn('id="gaInstr"', ask)
+        self.assertIn("$('#gaStart').onclick", ask)
+        self.assertIn("startRun(cid, ids, n, chosen.length, text)", ask)
+
     def test_the_plan_sends_its_instructions(self):
         self.assertIn('id="gaInstr"', self.ga)
         self.assertIn("instructions: instructions || ''", self.ga)

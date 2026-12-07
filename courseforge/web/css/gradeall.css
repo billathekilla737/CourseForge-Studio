@@ -86,3 +86,9 @@
 .gaRunInstr summary{cursor:pointer;color:var(--muted)}
 .gaRunInstr p{margin:6px 0 0;white-space:pre-wrap;padding:8px 10px;background:var(--panel);
   border:1px solid var(--line);border-radius:7px}
+.gaStep{font-weight:400;font-size:12.5px;color:var(--muted);margin-left:8px}
+.gaInstr:first-of-type{margin-top:4px;padding-top:0;border-top:0}
+.gaNotesHead{font-weight:600;font-size:13px;margin:18px 0 6px}
+.gaNotesTable td{padding:6px 10px;vertical-align:middle}
+.gaNotesPreview{font-size:12px}
+.gaNotesBtn{text-align:right;white-space:nowrap}

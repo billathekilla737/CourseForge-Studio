@@ -30,6 +30,13 @@ they would apply to the batch and be silently undone by the next of those.
 The next run replaces the block rather than adding another, and an empty box
 takes it out of the assignments that run touches.
 
+Two computers. The queue is carried through the instructor's Canvas user
+files like the rest of the Studio's state (statesync), and each assignment's
+drafts through the grading handoff (canvas-grader/). A run lines each
+assignment up with the other computer before it grades and sends it after;
+opening the queue checks the other computer again. The two queues are merged,
+never one thrown over the other: they are lists of whom to show.
+
 What the queue holds is kept in grade_all.json in the course folder: which
 students each run graded or picked up, never a score. Scores are always read
 from the assignment's own draft, so an edit made on the assignment page shows
@@ -40,7 +47,10 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
-from .. import blender, curve, gradesync, grader, latepolicy, llm, nicknames, quizgrade, runblock
+import time
+
+from .. import (blender, curve, gradesync, grader, latepolicy, llm, nicknames, quizgrade,
+               runblock, statesync)
 from ..pseudonym import Pseudonymizer
 
 FILE = "grade_all.json"
@@ -318,14 +328,184 @@ def save(store, course_id, batch: dict) -> None:
     store.write(path(store, course_id), batch)
 
 
-def clear(store, course_id) -> dict:
-    """Forget the queue. No grade, draft or Canvas row is touched."""
-    target = path(store, course_id)
-    try:
-        target.unlink()
-    except OSError:
-        pass
+def clear(app, course_id) -> dict:
+    """Forget the queue. No grade, draft or Canvas row is touched.
+
+    What is left is an empty queue that says when it was cleared, so the
+    other computer's copy, merged in later, does not bring it all back.
+    """
+    store = getattr(app, "store", app)
+    old = load(store, course_id)
+    save(store, course_id, {"order": [], "assignments": {}, "cleared_at": _now(),
+                            "readings": old.get("readings") or {}})
+    if store is not app:
+        push_queue(app, course_id)
     return {"ok": True}
+
+
+# ----------------------------------------------------- carrying it to another PC
+def queue_key(course_id) -> str:
+    return f"gradeall-{course_id}.json"
+
+
+def _later(a, b) -> bool:
+    """True when timestamp a is after b. A missing one is never later."""
+    wa, wb = _when(a), _when(b)
+    return bool(wa and (wb is None or wa > wb))
+
+
+def merge_queues(local: dict, remote: dict) -> dict:
+    """Both computers' queues as one.
+
+    A queue is a list of whom to show, so nothing is thrown away: students
+    are joined per assignment, and where both ran the same assignment the
+    later run's counts stand. A clear on either side drops every assignment
+    last run before it.
+    """
+    local = local if isinstance(local, dict) else {}
+    remote = remote if isinstance(remote, dict) else {}
+    stamps = [c for c in (local.get("cleared_at"), remote.get("cleared_at")) if c and _when(c)]
+    cleared = max(stamps, key=_when) if stamps else None
+    newer = remote if _later(remote.get("started_at"), local.get("started_at")) else local
+    out = {k: v for k, v in newer.items() if k not in ("assignments", "order", "readings")}
+    if cleared:
+        out["cleared_at"] = cleared
+    slots: dict = {}
+    order: list = []
+    for side in (local, remote):
+        for aid in side.get("order") or list((side.get("assignments") or {})):
+            slot = (side.get("assignments") or {}).get(aid)
+            if not isinstance(slot, dict):
+                continue
+            if cleared and not _later(slot.get("run_at"), cleared):
+                continue
+            have = slots.get(aid)
+            if have is None:
+                slots[aid] = dict(slot)
+                order.append(aid)
+                continue
+            pick = slot if _later(slot.get("run_at"), have.get("run_at")) else have
+            joined = list(have.get("students") or [])
+            joined += [u for u in slot.get("students") or [] if u not in joined]
+            slots[aid] = {**pick, "students": joined}
+    out["order"], out["assignments"] = order, slots
+    readings = dict(remote.get("readings") or {})
+    readings.update(local.get("readings") or {})
+    out["readings"] = dict(list(readings.items())[-KEEP_READINGS:])
+    return out
+
+
+def _syncer(app):
+    sync = getattr(app, "state_sync", None)
+    return sync if sync is not None and getattr(sync, "enabled", False) else None
+
+
+def push_queue(app, course_id) -> dict:
+    """Merge the other computer's queue into this one and send the result.
+    Best effort: offline, or with Canvas writes locked, it says so and the
+    queue here is untouched."""
+    sync = _syncer(app)
+    if sync is None:
+        return {"did": "off"}
+    store, key = app.store, queue_key(course_id)
+    local = load(store, course_id)
+    try:
+        remote = statesync.pull(app.client, key, sync.folder)
+    except Exception as exc:  # noqa: BLE001
+        return {"did": "error", "error": _first(exc)}
+    theirs = (remote or {}).get("payload") if isinstance(remote, dict) else None
+    merged = merge_queues(local, theirs) if isinstance(theirs, dict) else local
+    if merged != local:
+        save(store, course_id, merged)
+    if isinstance(theirs, dict) and merged == merge_queues(theirs, {}):
+        return {"did": "in_step", "from": (remote.get("machine") or {}).get("name") or ""}
+    if not merged.get("order") and not theirs and not merged.get("cleared_at"):
+        return {"did": "nothing"}
+    if not getattr(sync, "writes_ok", True):
+        return {"did": "error", "error": "Canvas writes are locked in config.json"}
+    try:
+        sync.put(key, merged, force=True)       # merged already holds both sides
+    except Exception as exc:  # noqa: BLE001
+        return {"did": "error", "error": _first(exc)}
+    return {"did": "sent", "picked_up": merged != local}
+
+
+def _line_up(app, course_id, aid, log) -> str:
+    """Take in the other computer's drafts for one assignment, or send this
+    one's, the way opening the assignment does. Returns what happened."""
+    reconcile = getattr(app, "handoff_reconcile", None)
+    if reconcile is None:
+        return "off"
+    try:
+        return str((reconcile(course_id, aid, log) or {}).get("did") or "nothing")
+    except Exception as exc:  # noqa: BLE001
+        return "error: " + _first(exc)
+
+
+def _send_after(app, course_id, aid, log) -> str:
+    """Send this computer's drafts after grading, unless the other computer
+    moved too: then nothing is overwritten and opening the assignment asks."""
+    status, send = getattr(app, "handoff_status", None), getattr(app, "handoff_send", None)
+    if status is None or send is None:
+        return "off"
+    try:
+        st = status(course_id, aid)
+        if st.get("error"):
+            return "error: " + str(st["error"])[:200]
+        remote, local = st.get("remote"), st.get("local") or {}
+        if st.get("diverged") or (remote and int(remote.get("rev") or 0) > int(local.get("rev") or 0)):
+            return "diverged"
+        send(course_id, aid, log=log)
+        return "handed_off"
+    except Exception as exc:  # noqa: BLE001
+        return "error: " + _first(exc)
+
+
+# One check per course every couple of minutes is plenty while a page is open.
+CARRY_EVERY_S = 120
+_LAST_CARRY: dict[str, float] = {}
+
+
+def carry(app, course_id, log=None, queue_only: bool = False, force: bool = False) -> dict:
+    """What opening Grade all does on either computer: bring in the other
+    computer's queue, then each assignment's drafts. An assignment this
+    computer has never synced is synced first, so its students have names."""
+    log = log or (lambda *_a, **_k: None)
+    key = f"{id(app)}:{course_id}:{'q' if queue_only else 'all'}"
+    if not force and time.monotonic() - _LAST_CARRY.get(key, -1e9) < CARRY_EVERY_S:
+        return {"did": "recent", "queue": queue(app, course_id)}
+    _LAST_CARRY[key] = time.monotonic()
+    log("Checking your other computer for Grade all progress")
+    q = push_queue(app, course_id)
+    out = {"did": q.get("did"), "error": q.get("error"), "picked_up": [], "diverged": [],
+           "synced": [], "failed": []}
+    if queue_only:
+        out["queue"] = queue(app, course_id)
+        return out
+    batch = load(app.store, course_id)
+    for aid in batch["order"]:
+        slot = batch["assignments"].get(aid) or {}
+        name = slot.get("name") or aid
+        if not app.store.extracted(course_id, aid):
+            log(f"{name}: syncing it here for the first time")
+            remembered = (app.store.draft(course_id, aid) or {}).get("large_downloads")
+            try:
+                grader.sync_assignment(app.cfg, app.client, app.store, course_id, aid,
+                                       _quiet(log, name), me_id=getattr(app, "me_id", None),
+                                       large=remembered if remembered in ("all", "skip") else "skip")
+                out["synced"].append(name)
+            except Exception as exc:  # noqa: BLE001
+                out["failed"].append({"name": name, "error": _first(exc)})
+                continue
+        did = _line_up(app, course_id, aid, log)
+        if did == "picked_up":
+            out["picked_up"].append(name)
+        elif did == "diverged":
+            out["diverged"].append({"id": str(aid), "name": name})
+        elif did.startswith("error"):
+            out["failed"].append({"name": name, "error": did[7:]})
+    out["queue"] = queue(app, course_id)
+    return out
 
 
 # ------------------------------------------------------------------- planning
@@ -619,6 +799,17 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
         save(store, course_id, batch)
         raise grader.JobStopped("Stopped before grading began. Nothing was graded.")
 
+    # Take in the other computer's drafts before deciding who to grade, so a
+    # student it already graded is reviewed here rather than graded twice.
+    for aid in synced:
+        did = _line_up(app, course_id, aid, log)
+        report[aid]["carry"] = did
+        if did == "picked_up":
+            log(f"{report[aid]['name']}: picked up the other computer's grading first")
+        elif did == "diverged":
+            log(f"{report[aid]['name']}: this computer and the other both have unsent "
+                "grading; open the assignment to choose which to keep")
+
     # 2. The .blend files, read the way the Blender pass button reads them,
     # for everyone still open. Without this every .blend reached the grader
     # as "could not be converted" and was judged from screenshots.
@@ -672,9 +863,16 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
             offset += len(grade)
             save(store, course_id, batch)
 
+    # Send what this run made, and the queue, for the other computer.
+    for aid, slot_ in report.items():
+        if slot_.get("graded") and slot_.get("carry") != "diverged":
+            slot_["carry"] = _send_after(app, course_id, aid, log)
     batch["finished_at"] = _now()
     batch["stopped"] = halted
     save(store, course_id, batch)
+    carried = push_queue(app, course_id)
+    if carried.get("did") == "error":
+        log(f"The queue could not be sent to Canvas for your other computer: {carried['error']}")
     result = {"assignments": [report[a] for a in wanted if a in report],
               "graded": sum(len(s["graded"]) for s in report.values()),
               "ready": sum(len(s["ready"]) for s in report.values()),
@@ -821,6 +1019,7 @@ def queue(app, course_id) -> dict:
             "students": rows,
             "error": slot_.get("error"),
             "blender": slot_.get("blender") if isinstance(slot_.get("blender"), dict) else None,
+            "carry": slot_.get("carry"),
             "not_reached": len(slot_.get("not_reached") or []),
             "run_at": slot_.get("run_at"),
         })

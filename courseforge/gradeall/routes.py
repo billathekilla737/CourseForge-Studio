@@ -11,6 +11,8 @@
     POST /api/courses/<cid>/grade-all/push  {dry_run, comments, justifications, confirm}
                                                       a job: the approved grades to Canvas
     POST /api/courses/<cid>/grade-all/clear           forget the queue; no grade changes
+    POST /api/courses/<cid>/grade-all/carry {queue_only, force}
+                                                      a job: the other computer's progress
 
 Grading reads submissions, so this runs on the grading client like the rest of
 the grader. The only Canvas write is the push, and it goes through the confirm
@@ -101,4 +103,15 @@ def push(req):
 
 @route("POST", "/api/courses/{cid}/grade-all/clear", area=AREA)
 def clear(req):
-    return gradeall.clear(req.app.store, req.params["cid"])
+    return gradeall.clear(req.app, req.params["cid"])
+
+
+@route("POST", "/api/courses/{cid}/grade-all/carry", area=AREA)
+def carry(req):
+    """A job: bring in the other computer's queue and drafts. Body
+    {"queue_only": true} for the Grade page's quick look; {"force": true}
+    to ask again within the couple of minutes a check is good for."""
+    app, cid = req.app, req.params["cid"]
+    body = req.body or {}
+    only, force = body.get("queue_only") is True, body.get("force") is True
+    return req.job("grade-all.carry", lambda log: gradeall.carry(app, cid, log, only, force))

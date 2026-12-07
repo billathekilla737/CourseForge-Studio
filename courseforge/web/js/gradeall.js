@@ -349,10 +349,65 @@
     $('#headerActions').innerHTML = '';
     if (typeof areaTabs === 'function') areaTabs([], null, null);
     areaHead('Grade all', 'Loading the review queue…');
-    $('#areaBody').innerHTML = '<div id="gaQueue" class="gaQueue"></div>';
+    $('#areaBody').innerHTML = '<div id="gaCarry" class="gaCarry" aria-live="polite"></div>'
+      + '<div id="gaQueue" class="gaQueue"></div>';
     onLeave(() => { S.ga.cid = null; S.ga.data = null; });
     if (typeof loadNicks === 'function') await loadNicks();
     await load(cid);
+    carry(cid, false);
+  }
+
+  /* The other computer's progress: its queue, then each assignment's drafts.
+     Quiet, in a line above the queue rather than a dialog, because most of
+     the time there is nothing new and the queue on screen is already right. */
+  async function carry(cid, force) {
+    const line = () => $('#gaCarry');
+    const say = (html, cls) => { const el = line(); if (el) { el.className = 'gaCarry ' + (cls || ''); el.innerHTML = html; } };
+    say('Checking your other computer for Grade all progress…', 'busy');
+    let info;
+    try {
+      const { job } = await api(base(cid) + '/carry', { body: { force: !!force } });
+      info = await pollJob(job, i => { if (stillHere(cid) && i.message) say(esc(i.message) + '…', 'busy'); });
+    } catch (err) {
+      if (stillHere(cid)) say('Could not check your other computer: ' + esc(firstLine(err.message)), 'warn');
+      return;
+    }
+    if (!stillHere(cid)) return;
+    if (!info || info.state !== 'done') {
+      say('Could not check your other computer: ' + esc((info && info.error) || 'no answer'), 'warn');
+      return;
+    }
+    const r = info.result || {};
+    let held = false;
+    if (r.queue && JSON.stringify(r.queue) !== JSON.stringify(S.ga.data)) {
+      // Someone typing in a comment keeps what they typed: offer the new
+      // state instead of drawing it over them.
+      const busy = document.activeElement && $('#gaQueue')
+        && $('#gaQueue').contains(document.activeElement)
+        && /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName);
+      if (busy) held = true;
+      else { S.ga.data = r.queue; paint(cid); }
+    }
+    const bits = [];
+    if ((r.picked_up || []).length) bits.push(`Picked up the other computer's grading for ${esc(r.picked_up.join(', '))}.`);
+    if ((r.synced || []).length) bits.push(`Synced ${esc(r.synced.join(', '))} here for the first time.`);
+    const split = (r.diverged || []).map(d => `<a href="#/c/${esc(cid)}/a/${esc(d.id)}">${esc(d.name)}</a>`);
+    const bad = (r.failed || []).map(f => `${esc(f.name)} (${esc(f.error)})`);
+    if (split.length) {
+      say(`Both computers have unsent grading for ${split.join(', ')}. Open ${split.length === 1 ? 'it' : 'each'}
+        to choose which to keep; nothing was overwritten.` + (bits.length ? ' ' + bits.join(' ') : ''), 'warn');
+    } else if (bad.length || r.did === 'error') {
+      say((bits.length ? bits.join(' ') + ' ' : '') + 'Could not bring everything in step with your other computer: '
+        + esc(bad.join('; ') || r.error || ''), 'warn');
+    } else if (bits.length) {
+      say(bits.join(' ') + (held ? ' <button class="btn sm" type="button" id="gaCarryShow">Show it</button>' : ''), 'good');
+      const show = $('#gaCarryShow');
+      if (show) show.onclick = () => { S.ga.data = r.queue; paint(cid); show.remove(); };
+    } else {
+      say(`In step with your other computer. <button class="btn sm" type="button" id="gaCarryAgain">Check again</button>`);
+      const again = $('#gaCarryAgain');
+      if (again) again.onclick = () => carry(cid, true);
+    }
   }
 
   async function load(cid) {

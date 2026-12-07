@@ -1981,6 +1981,14 @@ class App:
             draft, self.store.instructions(course_id, assignment_id))
         graded = sum(1 for e in (draft.get("students") or {}).values()
                      if e.get("total") is not None)
+        # Grades made here (by Claude or by hand), as opposed to scores a sync
+        # copied in from Canvas. A machine that has some and has never sent
+        # anything has work of its own: opening the assignment must not take
+        # another machine's copy over it unasked. Grade all grades assignments
+        # nobody opened, so this stopped being a corner case.
+        own_work = any(isinstance(e, dict) and e.get("total") is not None
+                       and e.get("source") in ("claude", "human")
+                       for e in (draft.get("students") or {}).values())
 
         out = {
             "enabled": handoff.enabled(adir),
@@ -1991,8 +1999,10 @@ class App:
                 "graded": graded,
                 "rev": int(state.get("rev") or 0),
                 "sent_at": state.get("at"),
-                # Edited since the last successful send?
-                "unsent": bool(state.get("sent_hash") and state["sent_hash"] != here),
+                # Edited since the last successful send, or never sent at all
+                # while holding grades made here?
+                "unsent": bool(state.get("sent_hash") and state["sent_hash"] != here)
+                          or bool(not state.get("sent_hash") and own_work),
                 "blend_files": len(handoff.blend_sources(adir)),
                 "blend_unsent": bool(handoff.blend_sources(adir))
                                 and handoff.blend_fingerprint(adir) != state.get("blend_hash"),

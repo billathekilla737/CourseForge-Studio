@@ -2606,7 +2606,20 @@ async function paintGradeAllButton(courseId) {
   $('#btnGradeAll').onclick = () => openGradeAllPlan(courseId);
   let q = null;
   try { q = await api(`/courses/${courseId}/grade-all`); } catch (_) { return; }
-  if (!onAssignmentList(courseId) || !q || !(q.assignments || []).length) return;
+  if (!onAssignmentList(courseId)) return;
+  if (!q || !(q.assignments || []).length) {
+    // Nothing here: a queue from the other computer may be waiting. A quick
+    // look at the queue alone; opening it brings the drafts in.
+    try {
+      const { job } = await api(`/courses/${courseId}/grade-all/carry`, { body: { queue_only: true } });
+      for (let i = 0; i < 60; i++) {
+        const info = await api('/jobs/' + job);
+        if (!info || info.state !== 'running') { q = (info && info.result && info.result.queue) || null; break; }
+        await new Promise(resolve => setTimeout(resolve, 700));
+      }
+    } catch (_) { return; }
+    if (!onAssignmentList(courseId) || !q || !(q.assignments || []).length) return;
+  }
   const c = q.counts || {};
   const link = document.createElement('a');
   link.className = 'btn sm';

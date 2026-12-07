@@ -603,6 +603,21 @@ than working through one assignment at a time.
    grade or comment moved in between. Comments go only where you ticked
    **Send**, unless you pick otherwise in the dialog.
 
+**Two computers.** Grade all keeps your place on both. At the start of a run,
+each assignment is lined up with your other computer first, so a student it
+already graded is reviewed here, not graded twice. At the end, this
+computer's drafts are sent, the same way opening an assignment sends them,
+and from then on approvals and edits made in the queue follow within a
+minute. The queue itself (who each run graded, the run's instructions and
+Claude's reading of them) is kept in your Canvas user files beside the rest of
+the Studio's state. Opening Grade all on the other computer brings it in and
+picks up each assignment's drafts, syncing any assignment that computer has
+never opened. The Grade page there shows **Review queue** as soon as it sees
+one. A line above the queue says what happened: picked up, in step, or, when
+both computers have unsent grading for the same assignment, which
+assignments to open to choose a side. Nothing is overwritten unasked, and
+**Clear the queue** clears it on both.
+
 What it leaves alone, on purpose:
 
 - **Missing work.** A student who turned nothing in is not given a zero. That

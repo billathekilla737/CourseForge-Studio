@@ -63,7 +63,8 @@ signed in.
 | Instructor notes on a student | Same folder, `students-<id>.json` |
 | Assistant chats | Same folder, `assistant-<course>.json` (tags, not names). The transcript follows you; Claude's session id does not resume on another PC |
 | Unpublished Build drafts | Same folder, `build-<course>.json` |
-| Grade drafts in progress | Only if you handed that assignment off (`canvas-grader/`) |
+| Grade drafts in progress | Only if you handed that assignment off (`canvas-grader/`). Opening an assignment hands it off, and so does a Grade all run |
+| Grade all's review queue | **Files → courseforge-studio → state**, `gradeall-<course>.json`; merged with the other computer's, never replaced |
 | Identity maps (`names.json`, `map.json`) | Never. Rebuilt from the live roster |
 | Accessibility work in progress | This PC only |
 | Record / audit chain | Uploaded as evidence; the other PC does not yet boot from it |

@@ -101,3 +101,9 @@
 .gaSort{display:flex;gap:6px;align-items:center;font-size:12px;color:var(--muted)}
 .gaSort select{padding:5px 8px;border:1px solid var(--line);border-radius:var(--radius);
   background:var(--panel);color:var(--ink);font-size:12.5px}
+.gaCarry{font-size:12.5px;color:var(--muted);margin:0 0 10px;min-height:1.4em}
+.gaCarry:empty{display:none}
+.gaCarry.busy{font-style:italic}
+.gaCarry.good{color:var(--accent)}
+.gaCarry.warn{color:var(--warn)}
+.gaCarry .btn{margin-left:8px}

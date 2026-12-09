@@ -2467,9 +2467,32 @@ function wireRefresh(root) {
   });
 }
 
+/* The whole card opens the course, not only its top line: a click on the
+   numbers or the empty space around them goes where the name goes. The
+   fold and refresh buttons keep their own jobs, and a drag to select text is
+   not a click. The name stays the one link, so the keyboard and a screen
+   reader meet one stop per course, not one per tile. */
+function wireCardClicks(root) {
+  if (!root) return;
+  root.querySelectorAll('.pickRow').forEach(row => {
+    const link = row.querySelector('a.pickMain');
+    if (!link) return;
+    row.classList.add('linked');
+    row.onclick = ev => {
+      if (ev.target.closest('a, button, input, select, textarea, label')) return;
+      const picked = window.getSelection ? String(window.getSelection()) : '';
+      if (picked.trim()) return;
+      const href = link.getAttribute('href');
+      if (ev.ctrlKey || ev.metaKey || ev.shiftKey) window.open(link.href, '_blank', 'noopener');
+      else location.hash = href;
+    };
+  });
+}
+
 function wireCourseTools(root) {
   wireGlance(root);
   wireRefresh(root);
+  wireCardClicks(root);
 }
 
 async function refreshOneCourse(cid, btn) {
@@ -3051,6 +3074,7 @@ function renderHeaderActions() {
   // Chasing missing work only makes sense once the deadline has gone.
   const dueAt = (S.ws.assignment || {}).due_at;
   const pastDue = !!(dueAt && new Date(dueAt).getTime() < Date.now());
+  const ag = autoGradeButton(synced, canAI);
   // Four groups, in the order the work happens, each an inline-flex unit so a
   // group wraps whole rather than splitting across rows and leaving its label
   // and its divider stranded. That is the one thing a plain row of thirteen
@@ -3078,8 +3102,12 @@ Where every submission has images, this is the model that grades the whole class
         </select></label>
       <button class="btn" id="btnInstr"
         title="Standing notes for Claude about how to mark this assignment">Instructions${S.ws.instructions ? ' •' : ''}</button>
-      <button class="btn ai" id="btnGrade" ${(!synced || !canAI) ? 'disabled' : ''}
-        title="${canAI ? 'Grade every student with Claude against this rubric' : 'Claude CLI is not logged in'}">Auto-grade all</button>
+      <button class="btn ai" id="btnGrade" ${ag.off ? 'disabled' : ''}
+        title="${esc(ag.title)}">${esc(ag.label)}</button>
+      <label class="modelPick regradePick" title="Off: Auto-grade leaves alone everyone with a grade on Canvas
+or a draft here for the work they turned in. On: it grades every student again.
+It turns itself off once that run starts.">
+        <input type="checkbox" id="chkRegrade" ${regradeOn() ? 'checked' : ''} ${synced ? '' : 'disabled'}>Regrade graded</label>
     </span>
     <span class="tbGroup"><span class="tbTag">Read</span>
       <button class="btn" id="btnView"
@@ -3099,6 +3127,10 @@ Where every submission has images, this is the model that grades the whole class
   const bf = $('#btnFolder');
   if (bf) bf.onclick = showFilesFolder;
   $('#btnGrade').onclick = () => doGrade(null);
+  $('#chkRegrade').onchange = ev => {
+    S.regradeGraded = ev.target.checked ? regradeKey() : null;
+    renderHeaderActions();
+  };
   $('#selModel').onchange = ev => setModel(ev.target.value);
   $('#selVision').onchange = ev => setModel(ev.target.value, 'vision_model');
   const bb = $('#btnBlend');
@@ -3320,24 +3352,65 @@ function visionModel() {
   return (S.health && (S.health.vision_model || S.health.model)) || '';
 }
 
+/* Regrade graded belongs to one assignment and one click. Ticked, Auto-grade
+   grades everyone again; left on, the next Auto-grade on another assignment
+   would quietly do the same, which is the mistake the box is there to stop. */
+function regradeKey() { return `${S.ids.courseId}/${S.ids.assignmentId}`; }
+function regradeOn() { return !!S.regradeGraded && S.regradeGraded === regradeKey(); }
+
+/* Who Auto-grade would grade: the server's list of students still waiting
+   (no finished grade on Canvas, no draft here for the attempt Canvas holds),
+   or everyone when Regrade graded is ticked. A page from before the list
+   existed has none, and says "all" as it used to. */
+function autoGradeTargets() {
+  if (regradeOn() || !Array.isArray(S.ws.to_grade)) return null;
+  return S.ws.to_grade.map(String);
+}
+
+function autoGradeButton(synced, canAI) {
+  const waiting = autoGradeTargets();
+  const everyone = Object.keys(S.ws.extracted || {}).length;
+  if (!canAI) return { off: true, label: 'Auto-grade', title: 'Claude CLI is not logged in' };
+  if (regradeOn()) {
+    return { off: !synced, label: `Regrade all ${everyone}`,
+      title: 'Grade every student with Claude again, including everyone already graded here or on Canvas' };
+  }
+  if (!waiting) {
+    return { off: !synced, label: 'Auto-grade all',
+      title: 'Grade every student with Claude against this rubric' };
+  }
+  if (!waiting.length) {
+    return { off: true, label: 'Nobody waiting',
+      title: 'Everyone who turned work in has a grade on Canvas or a draft here. Re-sync to pick up new work, or tick Regrade graded.' };
+  }
+  return { off: !synced, label: `Auto-grade ${waiting.length} waiting`,
+    title: 'Grade the students still waiting: no grade on Canvas yet, a new attempt since the grade, '
+      + 'or a grade here that failed. Everyone already graded is left alone.' };
+}
+
 function doGrade(only) {
   const { courseId, assignmentId } = S.ids;
-  const n = only ? only.length : Object.keys(S.ws.extracted || {}).length;
+  const regrade = !only && regradeOn();
+  const waiting = only ? null : autoGradeTargets();
+  const n = only ? only.length : waiting ? waiting.length : Object.keys(S.ws.extracted || {}).length;
   // Naming one model here was a claim the run could not keep: work with images
   // goes to the vision model, and in a course of renders that is every student.
   // Say both, or say neither, rather than the one that may never run.
   const pair = visionModel() === S.health.model ? S.health.model
     : `${S.health.model}, ${visionModel()} for work with images`;
   const label = only ? `Grading ${n} student${n === 1 ? '' : 's'} with ${pair}`
+    : regrade ? `Regrading all ${n} students with ${pair}`
+    : waiting ? `Auto-grading ${n} waiting student${n === 1 ? '' : 's'} with ${pair}`
     : `Auto-grading ${n} students with ${pair}`;
   // The dialog closes itself when grading finishes cleanly: the roster is the
   // receipt. If a student failed, it stays up so the failure is read.
   const failedIn = draft => {
     const rows = (draft && draft.students) || {};
-    const ids = only ? only.map(String) : Object.keys(rows);
+    const ids = only ? only.map(String) : waiting || Object.keys(rows);
     return ids.filter(uid => (rows[uid] || {}).source === 'error').length;
   };
-  runJob(label, () => api(`/a/${courseId}/${assignmentId}/grade`, { body: { only } }),
+  if (regrade) { S.regradeGraded = null; renderHeaderActions(); }
+  runJob(label, () => api(`/a/${courseId}/${assignmentId}/grade`, { body: { only, regrade } }),
     async draft => {
       const bad = failedIn(draft);
       await openAssignment(courseId, assignmentId);
@@ -5717,7 +5790,7 @@ function renderInsights() {
   if (!pool.length) {
     host.innerHTML = `<div class="who"><h2>Insights</h2></div>
       <p style="color:var(--muted);max-width:60ch">Nothing is graded yet. Run
-      <b>Auto-grade all</b>, or score a few students by hand, and the charts will fill in.</p>`;
+      <b>Auto-grade</b>, or score a few students by hand, and the charts will fill in.</p>`;
     disposeDocx();
     disposePdf();
     $('#workPane').innerHTML = '';
@@ -5870,7 +5943,7 @@ function renderDetail() {
     host.innerHTML = `<div class="wrap" style="padding:0">
       <h2 style="margin-top:0">${esc(S.assignment.name || '')}</h2>
       <p style="color:var(--muted);max-width:60ch">Nothing has been pulled from Canvas for this assignment yet.
-      Hit <b>Sync from Canvas</b> to download submissions and extract their text, then <b>Auto-grade all</b>.</p></div>`;
+      Hit <b>Sync from Canvas</b> to download submissions and extract their text, then <b>Auto-grade</b>.</p></div>`;
     disposeDocx();
     disposePdf();
     $('#workPane').innerHTML = '';

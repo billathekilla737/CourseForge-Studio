@@ -741,10 +741,16 @@ class App:
             getattr(self.cfg, "base_url", "") or "")
         # A video graded from its transcript shows that transcript beside it.
         extracted = videoread.attach_cached(extracted, adir / "video")
+        try:
+            waiting = self.grade_waiting(course_id, assignment_id, draft)
+        except Exception:  # noqa: BLE001  the page opens; the button says "all"
+            waiting = None
         return {
             "assignment": self.store.assignment(course_id, assignment_id),
             "draft": draft,
             "extracted": extracted,
+            # Who Auto-grade grades unless Regrade graded is ticked.
+            "to_grade": waiting,
             "instructions": self.store.instructions(course_id, assignment_id),
             "late_policy": policy,
             "late_waiver": latepolicy.waives_everyone(
@@ -757,6 +763,23 @@ class App:
             # useful the moment the page opens rather than waiting to be asked.
             "teaching_signal": self.teaching_signal(course_id, assignment_id),
         }
+
+    def grade_waiting(self, course_id, assignment_id, draft: dict | None = None) -> list[str]:
+        """The students Auto-grade grades when Regrade graded is not ticked.
+
+        Turned-in work Canvas holds no finished grade for (never graded, a new
+        attempt since the grade, written quiz answers unmarked) and that has no
+        draft here for the attempt Canvas holds. A student whose grade is on
+        Canvas is done: grading them again costs a model call and replaces a
+        grade the instructor already signed off. The rule Grade all uses, from
+        the last sync; the sync is what brings in Canvas's side.
+        """
+        from .gradeall import targets
+        if draft is None:
+            draft = self.store.draft(course_id, assignment_id)
+        grade, _ready = targets(self.store.extracted(course_id, assignment_id), draft,
+                                self.store.assignment_dir(course_id, assignment_id))
+        return grade
 
     def export(self, course_id, assignment_id) -> dict:
         adir = self.store.assignment_dir(course_id, assignment_id)
@@ -4049,11 +4072,24 @@ def make_handler(app: App):
                         return self._json(app.resolve(cid, aid, ids, str(body.get("choice") or "")))
 
                     if action == "grade":
-                        only = body.get("only") or None
+                        only = [str(u) for u in (body.get("only") or [])] or None
+                        addressed = None
+                        if only is None and not body.get("regrade"):
+                            # Auto-grade: the students still waiting, not the
+                            # whole class. Regrade graded is what grades the
+                            # finished ones again. Nobody picked this list by
+                            # hand, so "this student" notes do not apply to it.
+                            only = app.grade_waiting(cid, aid)
+                            if not only:
+                                raise ValueError(
+                                    "Nobody is waiting for a grade: everyone who turned work "
+                                    "in has a grade on Canvas or a draft here. Re-sync to pick "
+                                    "up new work, or tick Regrade graded to grade them again.")
+                            addressed = False
                         policy = app.course_late_policy(cid)
                         job = app.jobs.start("grade", lambda log: grader.grade_assignment(
                             app.cfg, app.store, cid, aid, only=only, progress=log,
-                            late_policy=policy), cancellable=True)
+                            late_policy=policy, addressed=addressed), cancellable=True)
                         return self._json({"job": job})
 
                     if action == "instructions":

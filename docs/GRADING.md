@@ -21,7 +21,12 @@ It is a drafting tool. It never posts a grade you have not looked at.
   entries.
 - **Auto-grade.** Sends each student's work to Claude with the assignment's Canvas
   rubric — including its exact rating tiers — and gets back a per-criterion score,
-  a rationale for each, and a comment written to the student.
+  a rationale for each, and a comment written to the student. The button grades
+  only the students still waiting, the same ones Grade all would: work with no
+  grade on Canvas, a new attempt since the grade, or a grade here that failed.
+  A student whose grade is already on Canvas, or who has a draft here for the
+  work they turned in, is left alone. Tick **Regrade graded** to grade the whole
+  class again; it unticks itself once that run starts.
 - **Custom instructions.** A free-text box per assignment for anything not in
   Canvas: a requirement you changed in class, an extension you granted, a
   misreading to be lenient about. These override the rubric where they conflict.

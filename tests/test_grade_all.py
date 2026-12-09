@@ -680,7 +680,7 @@ class ThePageIsWired(unittest.TestCase):
         self.assertIn('id="gaInstr"', ask)
         self.assertIn("const start = $('#gaStart');", ask)
         self.assertIn("start.onclick", ask)
-        self.assertIn("startRun(cid, ids, n, chosen.length, text)", ask)
+        self.assertIn("startRun(cid, ids, n, chosen.length, text, state.regrade)", ask)
 
     def test_the_queue_can_be_sorted_and_remembers_it(self):
         for option in ("'last'", "'last-desc'", "'first'", "'grade-desc'", "'grade-asc'",

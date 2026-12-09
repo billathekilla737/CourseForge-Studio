@@ -612,6 +612,12 @@ than working through one assignment at a time.
    over the limit (videos, almost always) are skipped, and **Re-sync** on the
    assignment asks again. The run can be stopped like any grading run; what
    finished before the stop is kept and the rest is picked up next time.
+   **Regrade graded**, a box at the top of the first step, grades everyone
+   who turned work in, grades already on Canvas and drafts here included,
+   and lists the assignments that are already graded, unticked, so you can
+   add them. Missing work is still left alone. The box starts off every time
+   the dialog opens; the regraded students land in the review queue like
+   any other, and nothing reaches Canvas until you approve and push.
 3. **The review queue** (`Grade all` in the crumbs, or **Review queue** beside
    the button). Every drafted grade, grouped by assignment, with the score, the
    comment and the rubric. Edit the comment or a criterion right there, tick

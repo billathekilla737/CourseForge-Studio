@@ -85,7 +85,10 @@
       }
       if (!dialog.isConnected) return;
       const rows = plan.assignments || [];
-      const state = { picked: new Set(rows.map(a => String(a.id))), text: plan.instructions || '' };
+      // Regrade graded starts off every time the plan opens: left on, the
+      // next Grade all would quietly replace finished grades.
+      const state = { picked: new Set(rows.map(a => String(a.id))), text: plan.instructions || '',
+                      regrade: false };
       paintPick(dialog, cid, plan, state);
     })();
   }
@@ -94,15 +97,52 @@
     a.has_rubric ? '' : 'no rubric'].filter(Boolean)
     .map(k => `<span class="pill${k === 'no rubric' ? ' warn' : ''}">${esc(k)}</span>`).join(' ');
 
+  /* The rows on offer: the assignments with work waiting, and with Regrade
+     graded ticked, the ones already graded as well. */
+  const poolOf = (plan, state) => (plan.assignments || [])
+    .concat(state.regrade ? (plan.done || []) : []);
+
+  /* `n` is how many submissions the run will grade. Regrade graded grades
+     everyone who turned work in; an assignment whose count Canvas has not
+     been asked for makes the total unknown (null) rather than a guess. */
   function chosenOf(plan, state) {
-    const chosen = (plan.assignments || []).filter(a => state.picked.has(String(a.id)));
-    const n = chosen.reduce((t, a) => t + (a.fresh || 0) + (a.resubmitted || 0), 0);
+    const chosen = poolOf(plan, state).filter(a => state.picked.has(String(a.id)));
+    let n = 0;
+    for (const a of chosen) {
+      if (!state.regrade) n += (a.fresh || 0) + (a.resubmitted || 0);
+      else if (a.turned_in == null || n == null) n = null;
+      else n += a.turned_in;
+    }
     return { chosen, n, ids: chosen.map(a => String(a.id)) };
   }
 
+  /* "12 submissions in 3 assignments", or "every submission in 3
+     assignments" when the count is not known. */
+  const howMany = (n, m) => n == null
+    ? `every submission in ${plural(m, 'assignment')}`
+    : `${plural(n, 'submission')} in ${plural(m, 'assignment')}`;
+
   /* Step 1: what to grade. */
   function paintPick(dialog, cid, plan, state) {
-    const rows = plan.assignments || [], skipped = plan.skipped || [];
+    const waitingRows = plan.assignments || [], skipped = plan.skipped || [];
+    const done = plan.done || [];
+    const rows = poolOf(plan, state);
+    const doneIds = new Set(done.map(a => String(a.id)));
+    const pickRow = a => `<tr${doneIds.has(String(a.id)) ? ' class="gaDone"' : ''}>
+        <td><input type="checkbox" class="gaPick" value="${esc(a.id)}"
+          ${state.picked.has(String(a.id)) ? 'checked' : ''} aria-label="Grade ${esc(a.name)}"></td>
+        <td><b>${esc(a.name)}</b> ${kindPills(a)}</td>
+        <td class="muted">${esc(fmtDate(a.due_at) || '—')}</td>
+        <td class="num">${a.fresh || ''}</td>
+        <td class="num">${a.resubmitted || ''}</td>
+        ${state.regrade ? `<td class="num">${a.turned_in == null ? '?' : a.turned_in}</td>` : ''}
+      </tr>`;
+    const regradeBox = (waitingRows.length || done.length) ? `
+      <label class="gaRegrade${state.regrade ? ' on' : ''}">
+        <input type="checkbox" id="gaRegrade" ${state.regrade ? 'checked' : ''}>
+        <span><b>Regrade graded</b> <span class="hint">Grade everyone who turned work in again,
+          grades already on Canvas included, and list the assignments that are already
+          graded (unticked) so you can add them.</span></span></label>` : '';
     const queued = plan.queue && plan.queue.counts;
     const queueLink = queued && queued.total
       ? `<a class="btn" id="gaPlanQueue" href="#/c/${esc(cid)}/grade/all">Open the review queue (${
@@ -113,28 +153,37 @@
         handed in again after it was graded. Untick anything to leave out.
         Students who turned nothing in are left alone, and nothing reaches
         Canvas until you approve it in the review queue and push.</div>
+      ${regradeBox}
       <div id="gaPlanBody" class="gaPlanBody">${rows.length ? `<table class="gaPlanTable"><thead><tr>
         <th><input type="checkbox" id="gaAll" aria-label="Tick every assignment"></th>
         <th>Assignment</th><th>Due</th><th class="num">New</th><th class="num">Resubmitted</th>
-      </tr></thead><tbody>${rows.map(a => `<tr>
-        <td><input type="checkbox" class="gaPick" value="${esc(a.id)}"
-          ${state.picked.has(String(a.id)) ? 'checked' : ''} aria-label="Grade ${esc(a.name)}"></td>
-        <td><b>${esc(a.name)}</b> ${kindPills(a)}</td>
-        <td class="muted">${esc(fmtDate(a.due_at) || '—')}</td>
-        <td class="num">${a.fresh || ''}</td>
-        <td class="num">${a.resubmitted || ''}</td>
-      </tr>`).join('')}</tbody></table>`
+        ${state.regrade ? '<th class="num">Turned in</th>' : ''}
+      </tr></thead><tbody>${waitingRows.map(pickRow).join('')}${state.regrade && done.length
+        ? `<tr class="gaGroup"><td colspan="6">Already graded</td></tr>${done.map(pickRow).join('')}` : ''
+      }</tbody></table>`
       : '<div class="callout ok">Nothing is waiting to be graded in this course.</div>'}
       ${skippedList(skipped)}</div>
       <p id="gaPlanNote" class="hint gaPlanNote"></p>
       <div class="foot">
         <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
         ${queueLink}
-        ${rows.length ? '<button class="btn primary" id="gaPlanGo" type="button">Grade</button>' : ''}
+        ${rows.length ? `<button class="btn primary" id="gaPlanGo" type="button">${state.regrade ? 'Regrade' : 'Grade'}</button>` : ''}
       </div>`;
     $('#gaPlanCancel').onclick = () => closeModal();
     const ql = $('#gaPlanQueue');
     if (ql) ql.onclick = () => closeModal();
+    const rb = $('#gaRegrade');
+    if (rb) {
+      rb.onchange = () => {
+        state.regrade = rb.checked;
+        // Graded assignments are offered, never picked for you, and they
+        // leave the run when the box is unticked again.
+        if (!state.regrade) doneIds.forEach(id => state.picked.delete(id));
+        paintPick(dialog, cid, plan, state);
+        const again = $('#gaRegrade');
+        if (again) again.focus();
+      };
+    }
     if (!rows.length) return;
 
     const picks = () => [...dialog.querySelectorAll('.gaPick')];
@@ -144,13 +193,14 @@
       const go = $('#gaPlanGo');
       go.disabled = !chosen.length;
       // The ellipsis is the promise: the next screen asks before it starts.
-      go.textContent = chosen.length
-        ? `Grade ${plural(n, 'submission')} in ${plural(chosen.length, 'assignment')}…` : 'Grade';
+      go.textContent = !chosen.length ? (state.regrade ? 'Regrade' : 'Grade')
+        : `${state.regrade ? 'Regrade' : 'Grade'} ${howMany(n, chosen.length)}…`;
       $('#gaAll').checked = chosen.length === rows.length;
       $('#gaAll').indeterminate = chosen.length > 0 && chosen.length < rows.length;
-      $('#gaPlanNote').textContent = chosen.length
-        ? 'Counts are from Canvas. A student already drafted here is reviewed, not graded again. Next you can tell Claude anything it should know.'
-        : '';
+      $('#gaPlanNote').textContent = !chosen.length ? ''
+        : state.regrade
+          ? 'Everyone who turned work in is graded again, grades already on Canvas included. Missing work is still left alone, and nothing reaches Canvas until you approve and push. Next you can tell Claude anything it should know.'
+          : 'Counts are from Canvas. A student already drafted here is reviewed, not graded again. Next you can tell Claude anything it should know.';
     };
     picks().forEach(p => { p.onchange = recount; });
     $('#gaAll').onchange = ev => { picks().forEach(p => { p.checked = ev.target.checked; }); recount(); };
@@ -160,7 +210,7 @@
       paintAsk(dialog, cid, plan, state);
     };
     const first = dialog.querySelector('.gaPick');
-    if (first) first.focus();
+    if (first && !document.activeElement.closest('#gaRegrade, .gaRegrade')) first.focus();
   }
 
   /* Step 2: the ask. Nothing has started; Start grading is the only way in. */
@@ -168,8 +218,8 @@
     const { chosen, n, ids } = chosenOf(plan, state);
     dialog.innerHTML = `
       <h3>Grade all <span class="gaStep">Step 2 of 2 · anything Claude should know?</span></h3>
-      <div class="sub">Nothing has started yet. ${esc(plural(n, 'submission'))} in
-        ${esc(plural(chosen.length, 'assignment'))} will be graded when you press
+      <div class="sub">Nothing has started yet. ${esc(howMany(n, chosen.length))} will be
+        ${state.regrade ? 'graded again, grades already on Canvas included,' : 'graded'} when you press
         <b>Start grading</b>. Leave the box empty to grade by each assignment's own rubric and notes.</div>
       <section class="gaInstr">
         <label class="gaInstrLbl" for="gaInstr">Instructions for this run</label>
@@ -202,12 +252,13 @@
         <button class="btn" id="gaBack" type="button">Back</button>
         <span class="spacer"></span>
         <button class="btn" id="gaPlanCancel" type="button">Cancel</button>
-        <button class="btn primary" id="gaStart" type="button">Start grading ${esc(plural(n, 'submission'))}</button>
+        <button class="btn primary" id="gaStart" type="button">${state.regrade ? 'Start regrading' : 'Start grading'} ${
+          esc(n == null ? 'every submission' : plural(n, 'submission'))}</button>
       </div>`;
     const box = $('#gaInstr');
     const start = $('#gaStart');
     const late = $('#gaLate');
-    wireNotes(dialog, cid, plan.assignments || []);
+    wireNotes(dialog, cid, poolOf(plan, state));
     $('#gaBack').onclick = () => { state.text = box.value; paintPick(dialog, cid, plan, state); };
     $('#gaPlanCancel').onclick = () => closeModal();
 
@@ -261,7 +312,7 @@
       clearTimeout(timer);
       const text = box.value.trim();
       closeModal();
-      startRun(cid, ids, n, chosen.length, text);
+      startRun(cid, ids, n, chosen.length, text, state.regrade);
     };
     readNow();
     box.focus();
@@ -320,13 +371,14 @@
         <span class="muted">· ${esc(a.skip)}</span></li>`).join('')}</ul></details>`;
   }
 
-  function startRun(cid, ids, n, m, instructions) {
+  function startRun(cid, ids, n, m, instructions, regrade) {
     const after = () => {
       if (stillHere(cid)) load(cid);
       else location.hash = `#/c/${cid}/grade/all`;
     };
-    runJob(`Grade all: ${plural(n, 'submission')} in ${plural(m, 'assignment')}`,
-      () => api(base(cid) + '/run', { body: { assignment_ids: ids, instructions: instructions || '' } }),
+    runJob(`${regrade ? 'Grade all, regrading' : 'Grade all'}: ${howMany(n, m)}`,
+      () => api(base(cid) + '/run', { body: { assignment_ids: ids, instructions: instructions || '',
+                                              regrade: !!regrade } }),
       after,
       { stoppable: true, autoClose: r => !(r && r.failed && r.failed.length) });
   }

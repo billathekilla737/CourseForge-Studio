@@ -2,7 +2,7 @@
 
     GET  /api/courses/<cid>/grade-all                 the review queue
     POST /api/courses/<cid>/grade-all/plan            a job: what would be graded (reads only)
-    POST /api/courses/<cid>/grade-all/run   {assignment_ids, instructions}
+    POST /api/courses/<cid>/grade-all/run   {assignment_ids, instructions, regrade}
                                                       a job, stoppable: sync and grade
     POST /api/courses/<cid>/grade-all/read  {text}  a job: Claude reads the late part
     POST /api/courses/<cid>/grade-all/notes {assignment_id, text}
@@ -50,7 +50,9 @@ def run(req):
         raise HTTPError(400, "No assignments are ticked. Tick at least one.")
     text = body.get("instructions")
     text = None if text is None else str(text)
-    return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log, text),
+    regrade = bool(body.get("regrade"))
+    return req.job("grade-all", lambda log: gradeall.run(app, cid, ids, log, text,
+                                                         regrade=regrade),
                    cancellable=True)
 
 

@@ -13,7 +13,9 @@ grading each, and pushing each. Grade all does the same steps across a course:
    that are still open. A student with no work turned in is left alone: no
    zero is drafted for missing work. A student whose draft here is already
    for the attempt Canvas holds is not graded again; it joins the review as
-   it stands. Grading goes through grader.grade_assignment, so the late
+   it stands. Regrade graded, ticked in the plan, grades everyone who turned
+   work in, finished grades included, and offers the assignments already
+   graded too. Grading goes through grader.grade_assignment, so the late
    policy, the humanizer and every check on a single assignment apply.
 3. **Review.** One queue across the assignments. Nothing in it is pushed
    until the instructor approves it (the same "reviewed" mark the roster
@@ -523,19 +525,38 @@ def plan_rows(rows: list[dict]) -> dict:
 
     `rows` is the assignment list as GET /api/courses/<cid>/assignments
     draws it: `waiting` is never-graded work, `resubmitted` is work handed in
-    again after a grade.
+    again after a grade, `turned_in` is everyone who handed work in.
+
+    `done` is the assignments with work turned in and none of it waiting.
+    The plan offers them only when Regrade graded is ticked, and never ticks
+    them for you.
     """
-    assignments, skipped = [], []
+    assignments, skipped, done = [], [], []
     for row in rows or []:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         fresh, again = _int(row.get("waiting")), _int(row.get("resubmitted"))
+        turned = row.get("turned_in")
         if row.get("graded") or fresh + again <= 0:
+            had_work = _int(turned) > 0 if turned is not None else bool(row.get("has_submissions"))
+            if had_work and not skip_reason(row):
+                done.append({
+                    "id": str(row["id"]), "name": row.get("name") or "",
+                    "due_at": row.get("due_at"), "points_possible": row.get("points_possible"),
+                    "fresh": 0, "resubmitted": 0,
+                    "turned_in": None if turned is None else _int(turned),
+                    "has_rubric": bool(row.get("has_rubric")),
+                    "is_discussion": bool(row.get("is_discussion")),
+                    "is_quiz": "online_quiz" in (row.get("submission_types") or []),
+                    "published": row.get("published"),
+                    "synced_at": row.get("synced_at"),
+                })
             continue
         item = {
             "id": str(row["id"]), "name": row.get("name") or "",
             "due_at": row.get("due_at"), "points_possible": row.get("points_possible"),
             "fresh": fresh, "resubmitted": again,
+            "turned_in": None if turned is None else max(_int(turned), fresh + again),
             "has_rubric": bool(row.get("has_rubric")),
             "is_discussion": bool(row.get("is_discussion")),
             "is_quiz": "online_quiz" in (row.get("submission_types") or []),
@@ -551,7 +572,8 @@ def plan_rows(rows: list[dict]) -> dict:
     order = lambda a: (a["due_at"] is None, str(a["due_at"] or ""), a["name"].lower())  # noqa: E731
     assignments.sort(key=order)
     skipped.sort(key=order)
-    return {"assignments": assignments, "skipped": skipped,
+    done.sort(key=order)
+    return {"assignments": assignments, "skipped": skipped, "done": done,
             "fresh": sum(a["fresh"] for a in assignments),
             "resubmitted": sum(a["resubmitted"] for a in assignments)}
 
@@ -568,7 +590,7 @@ def plan(app, course_id, log=None) -> dict:
     except Exception as exc:  # noqa: BLE001
         raise Refused(f"Could not read how grading stands in Canvas: {_first(exc)}") from exc
     out = plan_rows(rows)
-    for row in out["assignments"]:
+    for row in out["assignments"] + out["done"]:
         row["notes"] = split_instructions(app.store.instructions(course_id, row["id"]))[0]
     batch = load(app.store, course_id)
     out["instructions"] = str(batch.get("instructions") or "")
@@ -648,6 +670,12 @@ def targets(extracted: dict, draft: dict, adir: Path | None = None) -> tuple[lis
     return sorted(grade, key=_uid_key), sorted(ready, key=_uid_key)
 
 
+def everyone_turned_in(extracted: dict) -> list[str]:
+    """Regrade graded: every student who turned work in, graded or not."""
+    uids = {str(i.get("user_id") or "") for i in gradesync.turned_in(extracted or {})}
+    return sorted((u for u in uids if u), key=_uid_key)
+
+
 def _uid_key(uid: str):
     return (0, int(uid)) if str(uid).isdigit() else (1, str(uid))
 
@@ -700,8 +728,13 @@ def _quiet(sink, label: str):
 
 
 # --------------------------------------------------------------------- running
-def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
+def run(app, course_id, assignment_ids, log=None, instructions=None,
+        regrade: bool = False) -> dict:
     """Sync and grade the open work in each picked assignment. Stoppable.
+
+    `regrade` (Regrade graded) grades everyone who turned work in, a grade
+    already on Canvas or a draft here included. Missing work is still left
+    alone: regrading is for work, not for zeros.
 
     Assignments the plan would skip are refused here as well, so a page
     cannot send one. An assignment that fails to sync or grade is named in
@@ -735,6 +768,7 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     batch["started_at"] = started_at
     batch.pop("finished_at", None)
     batch["stopped"] = False
+    batch["regrade"] = bool(regrade)
     if text is not None:
         batch["instructions"] = text
         batch["reading"] = reading
@@ -816,14 +850,17 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     for aid in synced:
         if stopped():
             break
-        _blender_pass(app, course_id, report[aid], log)
+        _blender_pass(app, course_id, report[aid], log, everyone=regrade)
 
     # 3. Who is still open in each, and who is already drafted.
     work: list[tuple[str, list[str]]] = []
     for aid in synced:
         slot_ = report[aid]
-        grade, ready = targets(store.extracted(course_id, aid), store.draft(course_id, aid),
-                               store.assignment_dir(course_id, aid))
+        if regrade:
+            grade, ready = everyone_turned_in(store.extracted(course_id, aid)), []
+        else:
+            grade, ready = targets(store.extracted(course_id, aid), store.draft(course_id, aid),
+                                   store.assignment_dir(course_id, aid))
         slot_["ready"] = ready
         keep(slot_, ready)
         if grade:
@@ -887,16 +924,18 @@ def run(app, course_id, assignment_ids, log=None, instructions=None) -> dict:
     return result
 
 
-def _blender_pass(app, course_id, slot_: dict, log) -> None:
-    """Read the open students' .blend files. Files already read and unchanged
-    are reused, so this costs time only on new ones. What happened goes on the
-    slot for the queue to show."""
+def _blender_pass(app, course_id, slot_: dict, log, everyone: bool = False) -> None:
+    """Read the open students' .blend files (everyone's who turned work in,
+    for Regrade graded). Files already read and unchanged are reused, so this
+    costs time only on new ones. What happened goes on the slot for the queue
+    to show."""
     store, aid, name = app.store, slot_["id"], slot_["name"]
     extracted = store.extracted(course_id, aid) or {}
     draft = store.draft(course_id, aid) or {}
     entries = draft.get("students") or {}
     rubric, possible = draft.get("rubric") or [], draft.get("points_possible")
-    open_ = gradesync.open_submissions(extracted, entries, rubric, possible)
+    open_ = (gradesync.turned_in(extracted) if everyone
+             else gradesync.open_submissions(extracted, entries, rubric, possible))
     uids = [str(i.get("user_id")) for i in open_ if any(blender.blend_parts(i))]
     if not uids:
         return

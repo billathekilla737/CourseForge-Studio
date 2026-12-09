@@ -712,6 +712,7 @@ class App:
             row["waiting"] = state["fresh"]
             row["resubmitted"] = state["resubmitted"]
             row["resubmitted_since"] = state["resubmitted_since"]
+            row["turned_in"] = state.get("turned_in")
             row["status_checked_at"] = state["checked_at"]
         return cached
 

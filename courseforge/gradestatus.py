@@ -165,7 +165,8 @@ def _split(state: dict) -> dict:
 
 def state_for(cdir: Path, row: dict, cache: dict, read) -> dict:
     """{"graded", "waiting", "fresh", "resubmitted", "resubmitted_since",
-    "checked_at"} for one assignment-list row.
+    "turned_in", "checked_at"} for one assignment-list row. `turned_in` is how
+    many students handed work in, graded or not; None when nothing says.
 
     The light check is used when it was made against this same list row and
     is newer than the assignment's own extracted.json. Otherwise the answer
@@ -181,6 +182,7 @@ def state_for(cdir: Path, row: dict, cache: dict, read) -> dict:
         return _split({"graded": bool(seen.get("graded")), "waiting": _int(seen.get("waiting")),
                        "resubmitted": seen.get("resubmitted"),
                        "resubmitted_since": seen.get("resubmitted_since"),
+                       "turned_in": seen.get("turned_in"),
                        "checked_at": seen.get("checked_at")})
     extracted = read(adir / "extracted.json", {}) or {}
     draft = read(adir / "draft.json", {}) or {}
@@ -192,6 +194,7 @@ def state_for(cdir: Path, row: dict, cache: dict, read) -> dict:
     # Not checked since the last sync: Canvas's own count, as before. Which of
     # those are resubmissions comes from the sync.
     out["waiting"] = 0 if out["graded"] else _int(row.get("needs_grading"))
+    out["turned_in"] = len(gradesync.turned_in(extracted)) if extracted else None
     out["checked_at"] = None
     return _split(out)
 

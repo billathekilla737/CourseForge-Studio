@@ -1222,6 +1222,47 @@ For 3D modeling courses, a **Blender pass** button appears on any assignment wit
   arrowing down the roster does not fetch a model for everyone you pass. Anything
   over 25 MB still waits for a click.
 
+**Animated files** are also stepped through one frame at a time, so motion is
+graded from the .blend and not from a video of it. The report then gives the height
+and speed of every bounce, squash, stretch and volume at each landing, how a body
+winds up, eases and stops, how far each part of a tail trails and whether it
+settles, how many frames the student's name is readable from their camera, and the
+strips in the video editor.
+
+When a rubric row's name asks for one of those, the measurement sets its points: full
+marks, the middle tier, or zero. Claude scores the other rows and writes the comment,
+and nothing posts until you've reviewed it. The rationale on a measured row starts
+"Measured from the .blend" and gives the numbers. These row names are recognized
+(write them this way, or close to it):
+
+| Row name | Full marks when |
+|---|---|
+| Three or more bounces, each lower than the last | That many landings, each fall shorter (the number can change) |
+| Slow at the top of each bounce, fastest at the floor | Every fall starts slow and lands at top speed |
+| Curved path between bounces | Every fall follows a curve |
+| Squash at the floor, with the volume kept | It squashes, keeps its volume within 10% and stays on the floor |
+| Stretch on the way down, round at the top | It gets taller while falling and is round at each top |
+| Anticipation before the main move | It moves backward first, by at least 3% of the move |
+| Body eases out of its start and into its stop | Both ends are under 60% of top speed |
+| Tail drags behind, each segment later than the one before | The end trails, and each part is at least a frame later |
+| Tail carries on after the stop, then settles | It swings back and forth and is still by the last frame |
+| Your name on screen for the whole clip | The student's name is readable on 95% of frames |
+| Opening (or closing) title card with your name and contact | Text before the first (after the last) clip has both |
+| At least three pieces of your own animation | That many different clips in the edit |
+| A breakdown line on every shot | Every clip has text over it |
+| No unlicensed music, and credit for any music | There's no sound in the edit; any sound is left to you |
+
+A row stays with Claude when the file doesn't settle it: a crouch where a backward
+move was expected, a name that isn't the one in Canvas, text turned into a mesh, a
+ball moved by a physics simulation, or one row for squash and stretch together. Your
+grading instructions also win. If they change a measured row, the draft keeps the new
+score and a flag shows what was measured. A ball or body with a key on every frame is
+flagged too, since that can mean baked or imported motion. It costs no points.
+
+Only animated files take the extra time, usually about a second, and a scene too heavy
+to step through in 30 seconds keeps the rest of its report. Set
+`"motion_scoring": false` in `config.json` to leave every row to Claude.
+
 The prompt states explicitly that the renders came from this tool, not the
 student, and that lighting, background and framing must never be commented on or
 deducted for. Without that, the model reliably critiques *your* renderer and the

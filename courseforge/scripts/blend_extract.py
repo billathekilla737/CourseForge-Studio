@@ -4,7 +4,8 @@
             --python blend_extract.py -- --out <dir> [--no-render] [--no-glb]
 
 Writes into <dir>:
-    stats.json      everything a 3D modeling rubric can check mechanically
+    stats.json      everything a 3D modeling rubric can check mechanically, and
+                    how things move when the file is animated (blend_motion.py)
     view_*.png      front / right / persp / top solid renders, plus a wireframe
     model.glb       glTF for the browser viewer
 
@@ -971,6 +972,9 @@ def render_views(out_dir):
     scene.render.resolution_x = scene.render.resolution_y = RENDER_SIZE
     scene.render.resolution_percentage = 100
     scene.render.film_transparent = False
+    # With strips in the video editor Blender renders the edit in place of the
+    # scene, and opens every movie file the student's strips point at to do it.
+    scene.render.use_sequencer = False
     # A student who set their output to video leaves image_settings restricted to
     # ("FFMPEG",), and assigning "PNG" raises TypeError. media_type, new in 5.0, is
     # what puts the still formats back on the menu.
@@ -1138,6 +1142,26 @@ def looks_like_startup_file():
         return False
 
 
+# ------------------------------------------------------------------- motion
+def motion_module():
+    """blend_motion.py from beside this file, without touching sys.path: a
+    student's folder must never be somewhere Python looks for modules."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "blend_motion.py")
+    spec = importlib.util.spec_from_file_location("blend_motion", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def write_stats(out_dir, result):
+    """Whole or not at all: the caller may stop Blender at any moment."""
+    path = os.path.join(out_dir, "stats.json")
+    with open(path + ".part", "w", encoding="utf-8") as fh:
+        json.dump(result, fh, indent=2)
+    os.replace(path + ".part", path)
+
+
 # --------------------------------------------------------------------- main
 def main():
     args = argv_after_dashes()
@@ -1153,6 +1177,14 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     result = {"ok": True, "errors": [], "notes": []}
+    motion = view = None
+    try:
+        motion = motion_module()
+        view = motion.view_settings(bpy.context.scene)
+        motion_error = ""
+    except Exception:
+        motion_error = traceback.format_exc()[-400:]
+
     try:
         result["notes"] = harden_scene()
     except Exception:
@@ -1200,8 +1232,24 @@ def main():
             result["errors"].append("glb: " + traceback.format_exc()[-900:])
             result["glb"] = None
 
-    with open(os.path.join(out_dir, "stats.json"), "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2)
+    # Motion goes last, with everything else already on disk. One frame of a
+    # heavy simulation can outlast the time limit, and that should cost the
+    # motion and not the whole report. No stats at all means the file could not
+    # be read, and the report has to go on saying so.
+    if motion and view and result.get("stats"):
+        result["stats"]["motion"] = {
+            "version": motion.VERSION, "fps": 0, "frames": [0, 0], "seconds": 0,
+            "unmeasured": "Blender ran out of time while stepping through the frames"}
+        write_stats(out_dir, result)
+        try:
+            result["stats"]["motion"] = motion.measure(view)
+        except Exception:
+            result["stats"]["motion"] = None
+            result["errors"].append("motion: " + traceback.format_exc()[-900:])
+    elif not motion and (result["stats"].get("animation") or {}).get("keyframes"):
+        # Only an animated file has anything to miss (a Blender without numpy).
+        result["errors"].append("motion: " + motion_error)
+    write_stats(out_dir, result)
     print("BLEND_EXTRACT_DONE")
     return 0
 

@@ -19,6 +19,8 @@ import subprocess
 import threading
 from pathlib import Path
 
+from . import motion
+
 SCRIPT = Path(__file__).resolve().parent / "scripts" / "blend_extract.py"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 VIEW_ORDER = ["persp", "front", "right", "top", "wire"]
@@ -134,6 +136,8 @@ def extract(blend_path: Path, out_dir: Path, configured: str = "",
     """Open one .blend headless and return the parsed result."""
     exe = find_blender(configured)
     out_dir.mkdir(parents=True, exist_ok=True)
+    stats_path = out_dir / "stats.json"
+    before = stats_path.stat().st_mtime_ns if stats_path.is_file() else None
 
     cmd = [exe, "-b", str(blend_path), "--factory-startup", "--disable-autoexec",
            "--python", str(SCRIPT), "--", "--out", str(out_dir)]
@@ -151,15 +155,18 @@ def extract(blend_path: Path, out_dir: Path, configured: str = "",
         out, _ = proc.communicate(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.communicate()
-        raise BlenderError(
-            f"Blender did not finish within {timeout_s}s on {blend_path.name}. "
-            "The scene may be very heavy; raise blend_timeout_s or grade it by hand.")
+        out, _ = proc.communicate()
+        # Motion is measured last, after the report and pictures are saved. If
+        # this run got that far, keep them: only the motion is missing.
+        if not stats_path.is_file() or stats_path.stat().st_mtime_ns == before:
+            raise BlenderError(
+                f"Blender did not finish within {timeout_s}s on {blend_path.name}. "
+                "The scene may be very heavy; raise blend_timeout_s or grade it by hand."
+            ) from None
     finally:
         with _LOCK:
             _ACTIVE.discard(proc)
 
-    stats_path = out_dir / "stats.json"
     if not stats_path.is_file():
         tail = "\n".join((out or "").strip().splitlines()[-12:])
         raise BlenderError(f"Blender produced no stats for {blend_path.name}.\n{tail}")
@@ -560,6 +567,7 @@ def scene_report(result: dict, filename: str) -> str:
         lines.append(f"Animation: {len(anim['actions'])} actions, "
                      f"{anim.get('keyframes', 0)} keyframes, "
                      f"frames {scene.get('frame_start')}-{scene.get('frame_end')}.")
+    lines.extend(motion.report_lines(stats.get("motion")))
 
     detail = stats.get("objects") or []
     omitted = stats.get("objects_omitted") or 0
@@ -612,7 +620,7 @@ def scene_report(result: dict, filename: str) -> str:
     if result.get("default_scene"):
         lines.insert(1, "WARNING: this looks like Blender's untouched startup file "
                         "(a single default Cube, Camera and Light).")
-    if result.get("empty_scene"):
+    if result.get("empty_scene") and not (stats.get("motion") or {}).get("edit"):
         lines.insert(1, "WARNING: the file opens but contains no mesh objects at all.")
     if result.get("notes"):
         lines.append("")
@@ -711,6 +719,9 @@ def apply_result(part: dict, result: dict, adir: Path, uid: str, stem: str,
         if dest.is_file():
             served[key] = dest.relative_to(files).as_posix()
 
+    # Only on animated work, so a modeling part is stored exactly as before.
+    measured = (result.get("stats") or {}).get("motion")
+    edited = bool((measured or {}).get("edit"))     # a reel has no meshes to miss
     part["kind"] = "blend"
     part["note"] = ""
     part["text"] = scene_report(result, filename)
@@ -720,12 +731,20 @@ def apply_result(part: dict, result: dict, adir: Path, uid: str, stem: str,
         "model": served.get("model"),
         "glb_bytes": result.get("glb_bytes") or 0,
         "default_scene": bool(result.get("default_scene")),
-        "empty_scene": bool(result.get("empty_scene")),
+        "empty_scene": bool(result.get("empty_scene")) and not edited,
         "notes": result.get("notes") or [],
         "errors": result.get("errors") or [],
         "stats": _ui_stats(result.get("stats") or {}),
     }
+    if measured:
+        part["data"]["motion"] = measured
     return part["data"]
+
+
+def _motion_unread(result: dict) -> bool:
+    """An animated file read before motion was measured: worth reading again."""
+    stats = result.get("stats") or {}
+    return bool((stats.get("animation") or {}).get("keyframes")) and "motion" not in stats
 
 
 def blend_parts(entry: dict):
@@ -801,7 +820,7 @@ def process_assignment(cfg, store, course_id, assignment_id,
             # Already rendered and still current: minutes of Blender saved, and
             # the part comes out identical to a freshly rendered one.
             earlier = cached_result(out_dir, path)
-            if earlier:
+            if earlier and not _motion_unread(earlier):
                 apply_result(part, earlier, adir, uid, path.stem, name, path.parent)
                 return True, f"{name}: already read, reused", True
         ok, why = looks_like_blend(path)

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Protocol
 from urllib.parse import unquote_plus
 
-from . import (audit, blender, browse, curve, folders, gradesync, humanize, latepolicy,
+from . import (audit, blender, browse, curve, folders, gradesync, humanize, latepolicy, motion,
                llm, nicknames, overlap, quizgrade, teaching, videoread, watchnotes)
 from .canvas import MAX_DOWNLOAD_BYTES, CanvasClient
 from .config import Config
@@ -894,7 +894,7 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
 def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                  instructions: str, label: str,
                  pseud: Pseudonymizer | None = None,
-                 addressed: bool = False) -> str:
+                 addressed: bool = False, settled: dict | None = None) -> str:
     lines: list[str] = []
     lines.append(f"# Assignment: {assignment.get('name','(untitled)')}")
     lines.append(f"Points possible: {assignment.get('points_possible')}")
@@ -1102,6 +1102,8 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                 "Any additional images are the student's own screenshots, which they "
                 "did choose. Those are fair to comment on.")
         lines.append("")
+
+    lines += motion.prompt_lines(settled or {}, rubric, bool(instructions.strip()))
 
     ids = ", ".join(f'"{c["id"]}"' for c in rubric)
     lines.append("## Reply format")
@@ -1374,9 +1376,13 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         rubric = quizgrade.criteria(quiz["questions"])
     _item(progress, label, "reading the submission",
           _brief(len(entry.get("text") or "")))
+    # Rubric rows the motion in the .blend settles by measurement. Empty for
+    # everything that isn't animated, and then nothing below changes.
+    settled = ({} if grade_written or not getattr(cfg, "motion_scoring", True)
+               else motion.score(entry, rubric))
     prompt = build_prompt(assignment, rubric, entry, instructions, label,
                           pseud=Pseudonymizer(students or [], enabled=cfg.pseudonymize),
-                          addressed=addressed)
+                          addressed=addressed, settled=settled)
 
     # Student screenshots always go. The contact sheet does not, once the
     # .blend has been read: the model was scoring the picture and missing
@@ -1483,6 +1489,11 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         scores[cid] = float(curve.whole_points(max(0.0, min(points, crit["points"]))))
         rationales[cid] = str(item.get("rationale") or "")
 
+    flags = [str(f) for f in (data.get("flags") or [])]
+    kept, changed = motion.apply(settled, rubric, scores, rationales, bool(instructions.strip()))
+    measured = set(kept)
+    flags += changed
+
     # A criterion the reply never scored used to land on 0 with nothing said
     # about it, which reads in the UI exactly like a deliberate zero. Fill it
     # in, but say so: a missing score is a review item, not a grade.
@@ -1490,7 +1501,6 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     for cid in missing:
         scores[cid] = 0.0
 
-    flags = [str(f) for f in (data.get("flags") or [])]
     needs_human = bool(data.get("needs_human"))
     reason = str(data.get("needs_human_reason") or "")
 
@@ -1545,7 +1555,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
                                   or any(v.strip() for v in rationales.values())):
         _item(progress, label, f"{humanize.model_for(cfg)} is editing the feedback", "")
         fields = {"comment": comment}
-        fields.update({f"rationale:{cid}": text for cid, text in rationales.items()})
+        # A measured reason is already plain and its numbers are the point.
+        fields.update({f"rationale:{cid}": text for cid, text in rationales.items()
+                       if cid not in measured})
         fields, edited = humanize.humanize_fields(fields, cfg, humanize.KIND_GRADE)
         comment = fields.get("comment", comment)
         rationales = {cid: fields.get(f"rationale:{cid}", text)
@@ -1561,6 +1573,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         comment = (comment.rstrip() + " " + COMMENT_SUBMISSION_NOTE
                    if comment.strip() else COMMENT_SUBMISSION_NOTE)
         flags = [*flags, COMMENT_WORK_FLAG] if COMMENT_WORK_FLAG not in flags else flags
+
+    for moved in motion.motions(entry):
+        flags += [f for f in motion.flags(moved) if f not in flags]
 
     confidence = ("low" if (repaired or missing)
                   else str(data.get("confidence") or "medium"))

@@ -81,6 +81,10 @@ class Config:
     # Grade a video from a transcript made on this computer plus still frames
     # sent as pictures (videoread.py). Off: videos are left to the instructor.
     video_grading: bool = True
+    # Score the rubric rows that the motion in an animated .blend settles by
+    # measurement (motion.py). False leaves every row to Claude; the numbers
+    # are still in the scene report.
+    motion_scoring: bool = True
 
     # How stale the term schedule may be before opening it refetches from
     # Canvas in the background. The cached copy shows immediately either way.

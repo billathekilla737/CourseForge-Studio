@@ -28,7 +28,7 @@ In Canvas, set the module's minimum score to the full point total and make that 
 
 At least 80% of the course grade should come from work Canvas scores by itself, like multiple-choice quizzes and tests. Go by the grade weights when you add it up. Essay questions count toward the other 20%, even when they're on a test.
 
-That other 20% should be work that software like CourseForge can grade. Before you decide what students turn in, check that CourseForge can read it. It handles Blender files, Word documents, PDFs and code. It can't grade video or Unity projects, so if students turn in a video, ask for the Blender file along with it.
+That other 20% should be work that software like CourseForge can grade. Before you decide what students turn in, check that CourseForge can read it. It handles Blender files, Word documents, PDFs and code. It can read a video too, but only as a transcript and some still frames, which is slow and misses most of the motion. For anything made in Blender, have students turn in the Blender file. It can't grade Unity projects.
 
 ### 5. Write a rubric for every project
 

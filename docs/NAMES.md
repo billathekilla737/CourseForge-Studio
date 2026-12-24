@@ -11,7 +11,7 @@ knowing which is which matters if anyone asks you to defend it.
 | Scope | One assignment | One course |
 | Stable | For that assignment | For the life of the course |
 | Map kept at | `data/<course>/<assignment>/map.json` | `data/<course>/names.json` |
-| Also scrubs | Emails, phone numbers, SIS and user ids, the student's own name inside their writing | — |
+| Also scrubs | Emails, phone numbers, SIS and user ids, names inside students' writing and in file names | — |
 
 Different tag shapes on purpose. A conversation that says `S-014` and a
 gradebook that says `S-014` would look like they meant the same person, and
@@ -138,6 +138,8 @@ The Canvas name is what gets saved, pushed, and matched for a late-policy
 waiver that uses the legal spelling. A waiver can also name the nickname
 ("Ignore Jack's tardy submission"). The nickname is one more spelling the
 Assistant swaps for a tag, so typing it does not send the nickname out.
+Grading swaps it too, in a student's writing and in file names. By itself it
+has to be four letters or more there, and not an ordinary word (Sky).
 `names.json` and `map.json` still store the Canvas name and still never
 leave this computer. The nickname book does travel, in your Canvas user
 files as `nicknames.json`, the same way notes do.

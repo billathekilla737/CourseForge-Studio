@@ -363,7 +363,8 @@ out in a picture), it scores what it can see, gives the benefit of the doubt on
 the rest, says in the rationale what it could not check, and flags the student
 for your review. Only a deliverable that was not turned in, or a flaw it can
 actually see, costs points. Student names are kept out of filenames sent to
-the model too, including ones joined with underscores (`Jacy_Ladner_Lantern.blend`).
+the model too, including ones joined with underscores (`Pat_Doe_Lantern.blend`)
+or run together (`PatDoe2.png`).
 
 **Work turned in through a comment.** Some students paste a link, or attach
 the file, in the comment box on the submission instead of submitting. Canvas
@@ -610,14 +611,19 @@ By default `pseudonymize` is **on**:
 
 - Students are relabeled `S-001`, `S-002`… in stable user-id order
 - Names on the roster, and nicknames you've set, are swapped for those tags in the
-  student's writing and in file names
+  student's writing and in file names. A name run into a file's name counts
+  (`PatDoe2.png`, `pdoe.png`), and so does one with its accents or apostrophe lost
+- Inside a script a tag has no hyphen, `S001_Controller`, so the code still reads as
+  code and its class still has the file's name
 - Emails, phone numbers, SIS ids and login ids are scrubbed
 - The identity map is written to `data/<course>/<assignment>/map.json` and
   **never leaves this machine**
 
 This is best effort, not a guarantee — a name written into an essay, or a name
-visible in a screenshot, can survive. What it does guarantee is that the roster
-mapping stays local.
+visible in a screenshot, can survive. So can one stuck to another word with nothing
+to tell them apart (`finaldoe.png`, `patlevel.png`), a first name on a variable
+(`patSpeed`), and anyone who isn't on the roster. What it does guarantee is that the
+roster mapping stays local.
 
 Everything downloaded or produced lives under `data/`, which is gitignored along
 with `config.json` and `*.token`. Nothing in this repo should ever contain

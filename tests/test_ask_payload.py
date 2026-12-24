@@ -410,12 +410,14 @@ class AskingSends(StudentWork):
         self.store.save_instructions(
             "1", "2", "Patty may skip room 3. Pat_Doe_essay.docx is a draft.")
         report = blender.scene_report({"stats": {"counts": {"objects": 1}}}, "Pat_Doe_chair.blend")
-        shots = [Extracted(f"Doe-Pat-{n}.png", kind="image",
-                           path=str(picture(self.files / f"Doe-Pat-{n}.png", n))) for n in range(4)]
+        shots = [Extracted(name, kind="image", path=str(picture(self.files / name, n)))
+                 for n, name in enumerate(("Doe-Pat-0.png", "PatDoe1.png", "pdoe2.png",
+                                           "patdoelevel3.png"))]
         entry = self.turned_in(
             Extracted("Canvas text entry", text="Patty Doe. It's all in Pat_Doe_essay.docx, with "
                                                 "help from Sam Roe."),
             Extracted("Pat_Doe_essay.docx", text="My three rooms."),
+            Extracted("PatDoeDoor.cs", text="class PatDoeDoor { }"),
             Extracted("Pat_Doe_chair.blend", kind="blend", text=report),
             Extracted("Pat_Doe_old.doc", kind="binary", note="legacy .doc"),
             *shots, self.clip("Pat_Doe_level.mp4"), self.clip("Patty_menu.mp4", read=False),
@@ -427,9 +429,12 @@ class AskingSends(StudentWork):
                      {"role": "claude", "text": "Pat Doe wrote it."}])
         self.assertEqual(len(pictures_in(content)), 2 + 4)
         said = "\n".join([self.systems()[-1], *(b["text"] for b in content if b["type"] == "text")])
-        names = r"(?<![a-z])(?:pat|doe|patty|sam|roe)(?![a-z])"
+        names = r"(?:patdoe|pdoe|(?<![a-z])(?:pat|doe|patty|sam|roe)(?![a-z]))"
         self.assertEqual(re.findall(f".*{names}.*", said, re.I), [])
-        for kept in ("--- S-001 essay.docx ---", "scene report for S-001 chair.blend",
+        for kept in ("- Picture 1: S-001 0.png (", "- Picture 2: S-001 1.png (",
+                     "- 2 pictures: S-001 2.png, S-001 level3.png",
+                     "--- S001_Door.cs ---\nclass S001_Door { }",
+                     "--- S-001 essay.docx ---", "scene report for S-001 chair.blend",
                      "all in S-001 essay.docx", "S-001 level.mp4: its transcript",
                      "S-001 menu.mp4, a video", "S-001 old.doc:", "S-002's idea?"):
             self.assertIn(kept, said)

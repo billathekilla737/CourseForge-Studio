@@ -446,9 +446,11 @@ class GradingSends(StudentWork):
             text="--- Pat_Doe_essay.docx ---\nPatty here. My map is Patty_map.png, from "
                  "Level_1.Pat_Doe.\n\nBlender scene report for Pat_Doe_chair.blend",
             filenames=["Pat_Doe_essay.docx", "Patty_map.png", "Level_1.Pat_Doe",
-                       "Pat_Doe_chair.blend"])
+                       "Pat_Doe_chair.blend", "PatDoe2.png", "pdoe_old.png"])
         prompt = content[-1]["text"]
-        self.assertEqual(re.findall(r".*(?<![a-z])(?:pat|doe|patty)(?![a-z]).*", prompt, re.I), [])
+        names = r"(?:patdoe|pdoe|(?<![a-z])(?:pat|doe|patty)(?![a-z]))"
+        self.assertEqual(re.findall(f".*{names}.*", prompt, re.I), [])
+        self.assertIn("S-001 chair.blend, S-001 2.png, S-001 old.png", prompt)
         self.assertIn("--- S-001 essay.docx ---\nS-001 here. My map is S-001 map.png, from "
                       "Level_1.S-001.\n\nBlender scene report for S-001 chair.blend", prompt)
 

@@ -6,18 +6,19 @@ import json
 import re
 import shutil
 import threading
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from . import (audit, blender, browse, curve, folders, gradesync, humanize, latepolicy, motion,
                llm, nicknames, overlap, quizgrade, teaching, videoread, watchnotes)
 from .canvas import MAX_DOWNLOAD_BYTES, CanvasClient
 from .config import Config
-from .extract import (ARCHIVE_EXT, CODE_EXT, LINKED_KIND, Extracted, Submission,
-                      expand_archive, extract_submission, html_to_text, rce_file_refs,
-                      reread_nameless, with_linked_media)
+from .extract import (ARCHIVE_EXT, CODE_EXT, IMAGE_EXT, LINKED_KIND, VIDEO_EXT, Extracted,
+                      Submission, expand_archive, extract_submission, html_to_text,
+                      rce_file_refs, reread_nameless, with_linked_media)
 from .pseudonym import Pseudonymizer
 from .store import Store
 from .style import HUMANIZE_RULES
@@ -38,6 +39,14 @@ _SYNC_LOCKS_GUARD = threading.Lock()
 # is a reason to stop, not a detail to grade around.
 DOCUMENT_EXT = (".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xlsm", ".xls", ".pdf",
                 ".odt", ".pages", ".rtf")
+# Finds the files a text mentions, and whose computer a path is on. Not code: in
+# a script, player.c can be a variable.
+FILE_NAMED = re.compile(
+    r"(?<![\w.\-])[\w.\-]{1,120}\.(?:"
+    + "|".join(sorted(e[1:] for e in {*IMAGE_EXT, *VIDEO_EXT, *ARCHIVE_EXT, *DOCUMENT_EXT,
+                                      ".blend", ".fbx", ".obj", ".psd"}))
+    + r")\b", re.IGNORECASE)
+HOME_FOLDER = re.compile(r"\b(?:Users|home)[\\/]+([\w.\-]+)", re.IGNORECASE)
 
 
 def sync_lock(course_id, assignment_id) -> threading.Lock:
@@ -899,25 +908,40 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
 def _words_for_model(text: str, entry: dict, pseud: Pseudonymizer) -> str:
     """Something this student wrote, with no student's name in it.
 
-    Their file names are done first, as safe_filename does them. One stands over
-    the text of each file and in a Blender scene report, and "Pat Doe essay.docx"
-    is Pat_Doe_essay.docx on disk, which the scrub reads as one long word.
+    A file's name is done first, and as safe_filename does it, so that it reads
+    the same wherever it comes up: over the file's text, in a sentence, or as the
+    name of the class in a script.
     """
     own = entry.get("name") or ""
     if pseud.enabled and text:
-        names = {str(f) for f in entry.get("filenames") or []}
+        names = {*FILE_NAMED.findall(text), *HOME_FOLDER.findall(text),
+                 *map(str, entry.get("filenames") or [])}
         for part in entry.get("parts") or []:
             if isinstance(part, dict):
                 names |= {str(part.get("label") or ""), Path(part.get("path") or "").name}
-        there = text.lower()
-        for name in sorted(names - {""}, key=lambda n: (-len(n), n)):
-            if name.lower() not in there:
+                if part.get("kind") == "blend":     # people name objects as they name files
+                    names |= set(re.findall(r"[^\W\d_]+[\d_.\-A-Z][\w.\-]*",
+                                            str(part.get("text") or "")))
+        there, swaps = text.lower(), {}
+        for name in sorted({n for f in names
+                            for n in (f, unquote_plus(f), f.rpartition("/")[2])}):
+            stem, dot, ext = name.rpartition(".")
+            if (stem or name).lower() not in there:
                 continue
             safe = safe_filename(name, pseud, own)
-            if safe != name:
-                text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _m: safe, text,
-                              flags=re.IGNORECASE)
-    return nicknames.redact(pseud.scrub(pseud.scrub_roster(text), own_name=own), pseud)
+            if safe == name:
+                continue
+            swaps[name.lower()] = safe
+            if stem and dot + ext.lower() in CODE_EXT:
+                swaps.setdefault(stem.lower(), safe[:-len(dot + ext)])
+        if swaps:
+            found = "|".join(re.escape(n) for n in sorted(swaps, key=len, reverse=True))
+            # An i finds a Turkish one too, and the name with that isn't in swaps.
+            text = re.sub(rf"(?<!\w)(?:{found})(?!\w)",
+                          lambda m: (swaps.get(m.group().lower())
+                                     or safe_filename(m.group(), pseud, own)),
+                          text, flags=re.IGNORECASE)
+    return nicknames.redact(pseud.scrub(pseud.scrub_roster(text, own), own_name=own), pseud)
 
 
 def _comment_lines(entry: dict, pseud: Pseudonymizer | None) -> list[str]:
@@ -1516,26 +1540,30 @@ def video_handling(cfg: Config) -> str:
 def safe_filename(name: str, pseud, own_name: str = "") -> str:
     """A filename as a model may see it: no student's name in it.
 
-    Name matching works on whole words, and in "Jacy_Ladner_texture.png" the
-    underscores make the name part of one long word, so it went through. The
-    name is looked for with underscores, dashes and dots read as spaces; if
-    anything is found, that spaced-out, scrubbed form is what is sent.
+    A name in there is seldom a word by itself: Pat_Doe_level.png, PatDoe2.png.
+    It is looked for with underscores, dashes and dots read as spaces, and run
+    into other words. If anything is found, that spaced-out, scrubbed form is
+    what is sent.
     """
     text = str(name or "")
     if not getattr(pseud, "enabled", False):
         return pseud.scrub(text, own_name=own_name) if pseud is not None else text
 
     def hidden(part: str) -> str:
-        spaced = re.sub(r"[_\-.]+", " ", part).strip()
+        spaced = re.sub(r"[_\-.+]+", " ", unicodedata.normalize("NFC", unquote(part))).strip()
         clean = nicknames.redact(
-            pseud.scrub(pseud.scrub_roster(spaced), own_name=own_name), pseud)
+            pseud.scrub_file_name(spaced, own_name, nicknames.lookup), pseud)
         return part if clean == spaced else clean
 
     stem, dot, ext = text.rpartition(".")
     if not dot:
         stem, ext = text, ""
+    clean = hidden(stem)
+    if clean != stem and dot + ext.lower() in CODE_EXT:
+        # The class in it is called the same, and has to stay a name code can use.
+        clean = re.sub(r"\bS-(?=\d)", "S", clean).replace(" ", "_")
     # Not every last dot starts an extension: "Level_1.Pat_Doe".
-    clean = hidden(stem) + dot + (ext if ext.isalnum() else hidden(ext))
+    clean += dot + (ext if ext.isalnum() and len(ext) < 6 else hidden(ext))
     return pseud.scrub(clean, own_name=own_name)
 
 

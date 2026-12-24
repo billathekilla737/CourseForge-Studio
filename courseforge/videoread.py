@@ -18,12 +18,15 @@ tools.py). Without them every video is left for the instructor to watch.
 """
 from __future__ import annotations
 
+import glob
 import hashlib
 import importlib.metadata
 import importlib.util
 import json
 import threading
 from pathlib import Path
+
+from . import folders
 
 VERSION = 1                    # bump to redo every cached reading
 FRAMES = 36                    # spread evenly through the video
@@ -90,19 +93,37 @@ def _sig(path: Path) -> str:
 
 
 def key(video) -> str:
-    """A short id for one file, the same on every computer that has it."""
+    """A short id for one of a student's files, the same on every computer
+    that has it. Another student's file can have the same one."""
     return hashlib.sha1(Path(video).name.encode("utf-8")).hexdigest()[:10]
 
 
 def cache_dir_for(video: Path, root: Path) -> Path:
-    """video/<stem>-<hash>/ under the assignment: one folder per file."""
-    return root / f"{video.stem[:40]}-{key(video)}"
+    """video/<stem>-<hash>/ under the assignment: one folder per student's file.
+
+    The student's id is in the hash because two of them can both turn in a
+    clip.mp4. By name alone the second reading replaced the first, and two made
+    side by side put one student's frames under the other's transcript.
+    """
+    whose = f"{folders.id_of(video.parent)}/{video.name}"
+    return root / f"{video.stem[:40]}-{hashlib.sha1(whose.encode('utf-8')).hexdigest()[:10]}"
 
 
 def cached(video: Path, root: Path) -> dict | None:
     """The reading already on disk for this exact file, or None. Never computes."""
+    hit = _reading_in(cache_dir_for(video, root), video)
+    if hit:
+        return hit
+    # An older version kept it by the file's name alone. That one is still good
+    # unless another student here has a file of the same name.
+    hit = _reading_in(root / f"{video.stem[:40]}-{key(video)}", video)
+    alike = video.parent.parent.glob(f"*/{glob.escape(video.name)}") if hit else ()
+    return None if any(other != video for other in alike) else hit
+
+
+def _reading_in(folder: Path, video: Path) -> dict | None:
     try:
-        meta_path = cache_dir_for(video, root) / "reading.json"
+        meta_path = folder / "reading.json"
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("sig") != _sig(video):
             return None

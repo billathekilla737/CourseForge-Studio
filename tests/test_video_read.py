@@ -2,15 +2,19 @@
 computer and still frames on contact sheets. Never watched, and it says so.
 
 These read a real video, so they need the optional reader (faster-whisper, the
-`video` extra) and are skipped without it. What is sent, and what is said about
-it, is tested without: test_picture_payload.py and test_video_told.py."""
+`video` extra) and are skipped without it, apart from TwoStudentsOneFileName.
+What is sent, and what is said about it, is tested without: test_picture_payload.py
+and test_video_told.py."""
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+
+from PIL import Image
 
 from courseforge import grader, videoread
 from courseforge.claude_cli import ClaudeResult
@@ -97,6 +101,93 @@ class AVideoIsRead(Fixture):
         out = videoread.attach_cached(stored, self.root)
         self.assertEqual(out["7"]["parts"][0]["transcript"], SPEECH)
         self.assertNotIn("transcript", stored["7"]["parts"][0])
+
+
+class TwoStudentsOneFileName(unittest.TestCase):
+    """Readings were kept by the file's name alone. When two students both
+    turned in a clip.mp4, one reading replaced the other, and two made side by
+    side put one student's frames under the other's transcript."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.adir = Path(tmp.name)
+        self.root = self.adir / "video"
+        self.pat = self.turned_in("7 - Doe, Pat", b"Pat's video")
+        self.sam = self.turned_in("8 - Roe, Sam", b"Sam's, a longer one")
+        self.colour = {self.pat: (200, 0, 0), self.sam: (0, 0, 200)}
+        for name, stand_in in (("_frames", self.frames), ("_transcribe", self.transcribe)):
+            patcher = mock.patch.object(videoread, name, side_effect=stand_in)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.meanwhile = lambda video: None
+
+    def turned_in(self, folder, data):
+        path = self.adir / "files" / folder / "clip.mp4"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        return path
+
+    def frames(self, video, count):
+        return 60.0, [(1.0, Image.new("RGB", (32, 24), self.colour[video]))]
+
+    def transcribe(self, video):
+        self.meanwhile(video)
+        return [{"start": 1.0, "end": 2.0, "text": video.parent.name}], "en"
+
+    def check(self, video):
+        """The reading on disk has this student's words and this student's frames."""
+        reading = videoread.cached(video, self.root)
+        self.assertEqual(reading["transcript"][0]["text"], video.parent.name)
+        with Image.open(reading["sheets"][0]) as sheet:
+            got = sheet.getpixel((200, 200))
+        self.assertTrue(all(abs(a - b) < 9 for a, b in zip(got, self.colour[video])), got)
+
+    def test_one_after_the_other(self):
+        for video in (self.pat, self.sam):
+            videoread.read(video, self.root)
+        self.check(self.pat)
+        self.check(self.sam)
+
+    def test_side_by_side_as_a_class_is_graded(self):
+        """Pat's frames are on disk and Pat's sound is being transcribed when
+        Sam's video is read from start to finish."""
+        waiting, done = threading.Event(), threading.Event()
+
+        def meanwhile(video):
+            if video == self.pat:
+                waiting.set()
+                self.assertTrue(done.wait(10))
+        self.meanwhile = meanwhile
+        pats = threading.Thread(target=videoread.read, args=(self.pat, self.root))
+        pats.start()
+        self.assertTrue(waiting.wait(10))
+        videoread.read(self.sam, self.root)
+        done.set()
+        pats.join()
+        self.check(self.pat)
+        self.check(self.sam)
+
+    def as_before(self, video):
+        """Put a reading where an older version kept it."""
+        new = videoread.cache_dir_for(video, self.root)
+        videoread.read(video, self.root)
+        old = self.root / f"clip-{videoread.key(video)}"
+        self.assertNotEqual(new, old)
+        new.rename(old)
+
+    def test_a_reading_from_before_is_not_made_again(self):
+        self.as_before(self.pat)
+        self.sam.unlink()
+        self.check(self.pat)
+        with mock.patch.object(videoread, "_frames", side_effect=AssertionError("re-read")):
+            videoread.read(self.pat, self.root)
+
+    def test_unless_it_could_have_been_mixed_up(self):
+        self.as_before(self.pat)
+        self.assertIsNone(videoread.cached(self.pat, self.root))
+        videoread.read(self.pat, self.root)
+        self.check(self.pat)
 
 
 @unittest.skipUnless(videoread.installed(), "the video reader is not installed")
@@ -203,7 +294,6 @@ class GradingReadsIt(Fixture):
         shots = []
         for i in range(8):
             p = self.adir / "files" / f"7_shot{i}.png"
-            from PIL import Image
             Image.new("RGB", (10, 10)).save(p)
             shots.append(str(p))
         _, seen = self.run_grade(self.entry(images=shots))

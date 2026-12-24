@@ -878,16 +878,17 @@ def _hide_nicks(cfg: Config, store: Store, course_id, text: str) -> str:
 
 def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
     """The copy of a submission that may leave the machine: tags, no PII."""
+    own = entry.get("name") or ""
     work = entry.get("body_text")
     if work is None:
-        work = entry.get("text") or ""
-        if entry.get("discussion"):
-            return pseud.scrub(pseud.scrub_roster(work),
-                               own_name=entry.get("name") or "")
-    if entry.get("discussion"):
+        work = entry.get("text") or ""          # a discussion is already in it
+    elif entry.get("discussion"):
         work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
-    return pseud.scrub(pseud.scrub_roster(work or ""),
-                       own_name=entry.get("name") or "")
+    for part in entry.get("parts") or []:
+        if isinstance(part, dict) and part.get("kind") == "blend" and part.get("path"):
+            # The report calls the file by its name on disk: see image_facts.
+            work = work.replace(Path(part["path"]).name, str(part.get("label") or ""))
+    return pseud.scrub(pseud.scrub_roster(work, own), own_name=own)
 
 
 # ------------------------------------------------------------------ prompts
@@ -895,6 +896,7 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                  instructions: str, label: str,
                  pseud: Pseudonymizer | None = None,
                  addressed: bool = False, settled: dict | None = None) -> str:
+    own = entry.get("name") or ""
     lines: list[str] = []
     lines.append(f"# Assignment: {assignment.get('name','(untitled)')}")
     lines.append(f"Points possible: {assignment.get('points_possible')}")
@@ -961,14 +963,12 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                 "lateness; the Studio applies the syllabus late policy after you score.")
     meta.append(f"word count: {entry.get('words', 0)}")
     if entry.get("filenames"):
-        files = list(entry["filenames"])
-        if pseud is not None:
-            files = [safe_filename(f, pseud, entry.get("name") or "") for f in files]
-        meta.append("files: " + ", ".join(files))
+        meta.append("files: " + ", ".join(
+            safe_filename(f, pseud, own) for f in entry["filenames"]))
     lines.append(" | ".join(meta))
     if entry.get("unreadable"):
         lines.append("NOTE - these parts could not be converted to text: "
-                     + "; ".join(entry["unreadable"])
+                     + "; ".join(safe_filename(u, pseud, own) for u in entry["unreadable"])
                      + ". They were submitted; you cannot read them. Do not take "
                        "points off for anything only they would show.")
     blend = blend_report_present(entry)
@@ -997,7 +997,7 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
         # never saw, from the filename.
         lines.append(
             "NOTE - this submission includes video you cannot watch: "
-            + "; ".join(entry["videos"])
+            + "; ".join(safe_filename(v, pseud, own) for v in entry["videos"])
             + ". The instructor watches it separately. Judge only the text and "
             "images below, never the video's contents, and if the rubric turns "
             "on what the video shows, set needs_human true and say which "
@@ -1023,15 +1023,16 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             "say in the rationale that you could not open it, and set needs_human "
             "true. Do not mention in your comment where the work was turned in; a "
             "sentence about that is added to the comment for you.")
-        own = entry.get("name") or ""
         for w in entry["comment_work"]:
             said = str(w.get("text") or "").strip()
             if pseud is not None:
-                said = pseud.scrub(pseud.scrub_roster(said), own_name=own)
+                said = pseud.scrub(pseud.scrub_roster(said, own), own_name=own)
             lines.append(f"- comment posted {w.get('at') or ''}: {said[:2000]}")
         lines.append("")
 
-    facts = image_facts(entry.get("images") or [], pseud, entry.get("name") or "")
+    facts = image_facts(entry.get("images") or [], pseud, own,
+                        labels={p.get("path"): p.get("label") for p in entry.get("parts") or []
+                                if isinstance(p, dict)})
     if facts:
         lines.append("## Measured from the image files the student submitted")
         lines.append(
@@ -1188,24 +1189,10 @@ def read_videos(entry: dict, progress: Progress = _noop, label: str = "") -> dic
 
 
 def safe_filename(name: str, pseud, own_name: str = "") -> str:
-    """A filename as a model may see it: no student's name in it.
-
-    Name matching works on whole words, and in "Jacy_Ladner_texture.png" the
-    underscores make the name part of one long word, so it went through. The
-    name is looked for with underscores, dashes and dots read as spaces; if
-    anything is found, that spaced-out, scrubbed form is what is sent.
-    """
+    """A filename, or a part's label, as a model may see it: no student's name
+    in it. The page and the files on disk keep the name the student gave."""
     text = str(name or "")
-    stem, dot, ext = text.rpartition(".")
-    if not dot:
-        stem, ext = text, ""
-    spaced = re.sub(r"[_\-.]+", " ", stem).strip()
-    if not spaced or not getattr(pseud, "enabled", False):
-        return pseud.scrub(text, own_name=own_name) if pseud is not None else text
-    clean = pseud.scrub(pseud.scrub_roster(spaced), own_name=own_name)
-    if clean == spaced:
-        return pseud.scrub(text, own_name=own_name)
-    return clean + (f".{ext}" if ext else "")
+    return text if pseud is None else pseud.scrub_filename(text, own_name)
 
 
 COMMENT_SUBMISSION_NOTE = (
@@ -1220,10 +1207,15 @@ COMMENT_WORK_FLAG = "work was turned in through a submission comment"
 COUNT_COLOURS_UP_TO = 1024
 
 
-def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12) -> list[str]:
+def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12,
+                labels: dict | None = None) -> list[str]:
     """Size, format and, for texture-sized images, the exact number of colours,
     measured from each submitted image file. Asked for after a 64 x 64 pixel-art
-    texture lost points for "about 20 shades" counted off a UV screenshot."""
+    texture lost points for "about 20 shades" counted off a UV screenshot.
+
+    `labels` is path -> the student's own filename. An image out of a zip is
+    saved under the first 20 letters of the zip's name, which can stop halfway
+    through a surname, and half a surname is not one that can be found."""
     try:
         from PIL import Image
     except Exception:  # noqa: BLE001  no Pillow: the model looks for itself
@@ -1233,9 +1225,7 @@ def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12) -> list[
         path = Path(raw)
         if not path.is_file():
             continue
-        name = path.name
-        if pseud is not None:
-            name = safe_filename(name, pseud, own_name)
+        name = safe_filename((labels or {}).get(str(raw)) or path.name, pseud, own_name)
         try:
             with Image.open(path) as im:
                 w, h = im.size
@@ -1653,6 +1643,7 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
             noted = nicknames.redact(pseud.scrub_roster(noted), pseud)
         lines += ["", "## Instructor's custom grading instructions", noted]
 
+    own = entry.get("name") or ""
     lines += ["", f"## Student {label}",
               f"status: {entry.get('status')} | words: {entry.get('words', 0)}"
               + (" | LATE" if entry.get("late") else "")]
@@ -1661,7 +1652,8 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
                         for c in rubric)
         lines.append(f"current draft score: {graded['total']} ({got})")
     if entry.get("unreadable"):
-        lines.append("NOTE - not converted to text: " + "; ".join(entry["unreadable"]))
+        lines.append("NOTE - not converted to text: "
+                     + "; ".join(safe_filename(u, pseud, own) for u in entry["unreadable"]))
 
     work = _work_for_model(entry, pseud) or "(nothing submitted)"
     if len(work) > MAX_WORK_CHARS:
@@ -1672,11 +1664,11 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
         role = "Instructor asked" if turn.get("role") == "user" else "You answered"
         text = turn.get("text") or ""
         if cfg.pseudonymize:
-            text = pseud.scrub_roster(text)
+            text = pseud.scrub_roster(text, own)
         lines.append(f"## {role}\n{text}")
     asked = question.strip()
     if cfg.pseudonymize:
-        asked = nicknames.redact(pseud.scrub_roster(asked), pseud)
+        asked = nicknames.redact(pseud.scrub_roster(asked, own), pseud)
     lines += ["", "## The instructor's question", asked]
 
     result = llm.run("\n".join(lines), model=cfg.model,

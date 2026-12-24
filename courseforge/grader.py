@@ -876,6 +876,36 @@ def _hide_nicks(cfg: Config, store: Store, course_id, text: str) -> str:
     return nicknames.redact(pseud.scrub_roster(text), pseud)
 
 
+def _scene_reports(entry: dict, pseud: Pseudonymizer) -> list[str]:
+    """The report on each .blend, under its filename like any other file.
+
+    Read from the parts, the one place a report always is: body_text holds what
+    the sync read, and Blender runs after the sync. So an entry saved by any
+    version has its report sent without syncing again.
+
+    A report is full of names the student typed: the .blend's own, textures,
+    objects, linked files. Each is cleaned the way the `files:` line is. The
+    .blend goes by the student's filename and not the one on disk, which for a
+    file out of a zip can stop halfway through a surname.
+    """
+    own = entry.get("name") or ""
+    reports = []
+    for part in entry.get("parts") or []:
+        if not isinstance(part, dict) or part.get("kind") != "blend":
+            continue
+        report = str(part.get("text") or "").strip()
+        if not report:
+            continue
+        label = safe_filename(part.get("label") or "", pseud, own)
+        if part.get("path"):
+            report = report.replace(Path(part["path"]).name, label)
+        # _work_for_model finds a name beside any mark but an underscore.
+        report = re.sub(r'[^\s,;()"]*_[^\s,;()"]*',
+                        lambda m: safe_filename(m[0], pseud, own), report)
+        reports.append(f"--- {label} ---\n{report}")
+    return reports
+
+
 def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
     """The copy of a submission that may leave the machine: tags, no PII."""
     work = entry.get("body_text")
@@ -884,6 +914,10 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
         if entry.get("discussion"):
             return pseud.scrub(pseud.scrub_roster(work),
                                own_name=entry.get("name") or "")
+    else:
+        # First, so a long write-up or a zip full of code is what gets cut at
+        # MAX_WORK_CHARS. The prompt says the report is there.
+        work = "\n\n".join([*_scene_reports(entry, pseud), work]).strip()
     if entry.get("discussion"):
         work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
     return pseud.scrub(pseud.scrub_roster(work or ""),

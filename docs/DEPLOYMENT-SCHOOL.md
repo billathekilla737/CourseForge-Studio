@@ -350,14 +350,17 @@ Roll back by pinning the previous tag; migrations are additive within a release.
   to providing the service, no redisclosure, records under the school's direct
   control. Ask legal to confirm the Anthropic commercial terms and a
   zero-data-retention configuration meet that bar, and record the answer here.
-- **What reaches Anthropic.** Pseudonymised submission text, assignment
-  description, rubric, instructor instructions, Blender contact sheets, PDF
-  figure crops for alt text, course page HTML, and aggregate statistics for the
-  class summary. **What never leaves the school:** names, emails, SIS and login
-  ids, the pseudonym map, video, raw attachments, grades tied to identity.
-  Pseudonymisation is on by default and cannot be turned off by an instructor
-  in the hosted build. Free-text and in-image names can survive best-effort
-  scrubbing; say so.
+- **What reaches Anthropic.** Pseudonymised submission text, transcripts of
+  student videos (pseudonymised the same way) and still frames from them,
+  assignment description, rubric, instructor instructions, Blender contact
+  sheets, PDF figure crops for alt text, course page HTML, and aggregate
+  statistics for the class summary. **What never leaves the school:** names,
+  emails, SIS and login ids, the pseudonym map, video files and their sound, raw
+  attachments, grades tied to identity. Pseudonymisation is on by default and
+  cannot be turned off by an instructor in the hosted build. Free-text and
+  in-image names can survive best-effort scrubbing, and a face in a still frame
+  is not scrubbed at all; say so. With `"video_grading": false`, nothing from
+  student videos is sent.
 - **Anthropic data handling.** Commercial API data is not used for training by
   default. Request zero data retention for the organisation. Cite the current
   Commercial Terms and the ZDR addendum by URL and date here once obtained.

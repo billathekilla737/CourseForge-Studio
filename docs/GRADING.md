@@ -34,9 +34,10 @@ It is a drafting tool. It never posts a grade you have not looked at.
   rubric sliders. Move a slider and your score replaces Claude's.
 - **Watch video submissions in place.** A `.mov`, `.mp4` or `.webm` attachment
   plays in the review pane, with speed controls for getting through a stack of
-  screen recordings. Video is never sent to Claude -- it is the most expensive
-  thing a student can turn in and the cheapest thing to watch -- so those
-  students come back as "video to watch" for you to score by hand.
+  screen recordings. Claude can't watch video, so it drafts the grade from a
+  transcript and still frames, and the draft says so. A student whose only work
+  is a video it can't read comes back as "video to watch" for you to score by
+  hand. See [Video submissions](#video-submissions).
 - **Long jobs run in the background.** Closing the progress dialog on an
   auto-grade or a Blender pass does not stop it: the job condenses to a chip in
   the header with its own progress bar, and clicking the chip puts the dialog
@@ -342,7 +343,8 @@ For each student the prompt contains:
    then added to that. Word, PowerPoint, Excel and text PDFs are read as
    text. Screenshots (PNG, JPEG and the other common picture types), pictures
    pasted inside those Office files, and scanned PDFs are sent as images and
-   graded from what is on the page. Video is not sent; you watch that.
+   graded from what is on the page. A video is sent as a transcript and still
+   frames; see [Video submissions](#video-submissions).
 
 Image files are measured before they are sent. Each submitted picture's size
 goes into the prompt, and for texture-sized images (up to 1024 pixels a side)
@@ -430,6 +432,60 @@ sign-off. A student reads two sentences and skims anything longer, so a long com
 is a wasted one. Comments stay on this machine unless you tick **Include this
 comment when pushing** on that student, then choose **Only comments I ticked**
 (or **Every student's comment**) on the push dialog. The default is scores only.
+
+### Video submissions
+
+Claude takes text and pictures, not video. Before a student is graded, this
+computer makes two things Claude can read from each video they turned in:
+
+- A transcript of what is said, with times. The sound never leaves this
+  computer. Names in the transcript are swapped for tags like any other text,
+  though a mis-heard name can slip through.
+- 36 still frames spread evenly through the video, nine to a contact sheet, each
+  stamped with its time. They are sent as they are, so a face on a webcam or a
+  name on the screen goes with them.
+
+Those are snapshots. Claude doesn't see motion or hear tone of voice and pacing,
+so a rubric row about movement, timing or delivery still needs you to watch. The
+draft carries the flag "graded from a transcript and still frames", and its
+confidence is never above medium. The flag doesn't hold the draft back: a push
+takes it like any other, and so does **Approve the N unflagged shown** in Grade
+all. The transcript sits under the player in the review pane, and clicking a
+time plays the video from there.
+
+Each student is limited to:
+
+- Three videos. Any more are left for you to watch.
+- Eight pictures, the student's own first. One video makes four contact sheets
+  and a sheet that doesn't fit isn't sent, so a third video, or one handed in
+  with eight screenshots, is graded from its transcript alone.
+- 60,000 characters of text, transcripts included, which is a little over an
+  hour of talking. The rest is cut.
+
+A video that can't be read is also left for you to watch: a damaged file, one
+with no picture, one over three hours long, or a recording kept in Canvas
+(Canvas Studio or the media recorder), which is never downloaded. When that is
+all the student turned in, they get no score and the reason "1 video to watch -
+grade it yourself". When there is other work, Claude grades that, and is told
+not to judge the video and to hold the draft for you if the rubric turns on it.
+A video skipped at download for its size isn't here to read until **Re-sync**
+fetches it.
+
+Reading a video needs `faster-whisper`, which the install steps above don't
+include:
+
+```bash
+python -m pip install faster-whisper
+```
+
+Until it's installed, every video is left for you to watch. The first
+transcription also downloads a speech model from Hugging Face. Video reading is
+on by default; set `"video_grading": false` in `config.json` to send nothing
+from a video and watch them all yourself.
+
+Animation made in Blender is better turned in as the `.blend` than as a video.
+Its motion is measured from the file, frame by frame; see **Animated files**
+under [Blender (.blend) submissions](#blender-blend-submissions).
 
 ### House style
 
@@ -1288,9 +1344,11 @@ Blender's own parser, which is the same risk class as opening a student PDF.
   from text; those courses are listed but their submissions are not analyzed.
 - **Handwriting and scans.** Images are surfaced in the review pane and flagged
   for you, not guessed at.
-- **Grading video.** Video plays in the review pane and is never sent to a model.
-  A `.avi`, `.wmv` or `.mkv` -- or a `.mov` holding something a browser cannot
-  decode, such as ProRes -- offers a download link instead of a player.
+- **Watching video.** Claude grades a video from a transcript and still frames,
+  so motion, timing and tone of voice are yours to judge. See
+  [Video submissions](#video-submissions). A `.avi`, `.wmv` or `.mkv` -- or a
+  `.mov` holding something a browser cannot decode, such as ProRes -- is read the
+  same way, but offers a download link instead of a player.
 - **Images embedded in the Canvas text box.** Those live in the student's personal
   files rather than as submission attachments; the tool detects them and links you
   to SpeedGrader.

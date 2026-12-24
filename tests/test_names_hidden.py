@@ -72,7 +72,7 @@ class NamesHidden(unittest.TestCase):
     def work(self, text, own="Pat Doe", kind="text", files=()):
         """What goes out of one file's text. It's named in `files`."""
         return grader._work_for_model(
-            {"name": own, "body_text": text, "filenames": list(files),
+            {"name": own, "body_text": "" if kind == "blend" else text, "filenames": list(files),
              "parts": [{"label": f, "kind": kind, "text": text, "path": ""} for f in files]},
             self.pseud)
 
@@ -173,9 +173,11 @@ class NamesHidden(unittest.TestCase):
         self.assertEqual(
             self.work("Blender scene report for room.blend\nDoe_Chair, DoeTable.002, Plane.001, "
                       "chair", kind="blend", files=["room.blend"]),
-            "Blender scene report for room.blend\nS-001 Chair, S-001 Table.002, Plane.001, chair")
+            "--- room.blend ---\nBlender scene report for room.blend\n"
+            "S-001 Chair, S-001 Table.002, Plane.001, chair")
         self.assertEqual(self.work("chair, chair_leg", "Carl Hair", "blend", ["room.blend"]),
-                         "chair, S-012 leg", "a plain word is not a name run into another")
+                         "--- room.blend ---\nchair, S-012 leg",
+                         "a plain word is not a name run into another")
 
     def test_names_stay_when_tags_are_off(self):
         self.pseud = Pseudonymizer([{"id": 1, "name": "Pat Doe"}], enabled=False)

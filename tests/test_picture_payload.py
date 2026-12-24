@@ -210,7 +210,8 @@ class GradingSends(StudentWork):
         out = grader.grade_one(self.cfg, {"name": "Show me", "points_possible": 10}, RUBRIC,
                                entry, "", students=[{"id": 7, "name": "Pat Doe"}])
         shown = grader.attach_video_notes(self.cfg, {"7": entry}, {"students": {"7": out}})
-        self.page = {p["label"]: p["video_note"] for p in shown["7"]["parts"]}
+        self.page = {p["label"]: p["video_note"] for p in shown["7"]["parts"]
+                     if p["kind"] == "video"}
         return out, self.contents()[-1] if self.contents() else []
 
     def agree(self, out, content, shots=0):
@@ -343,6 +344,21 @@ class GradingSends(StudentWork):
         self.assertIn(f"three.mp4: its transcript is in the work below, as far as {cut};", prompt)
         self.assertIn(f"its transcript as far as {cut} and 36 still frames", self.page["three.mp4"])
         self.assertEqual(prompt.count("[...truncated for length...]"), 1)    # the writing
+        self.assertLess(len(prompt), 125_000)
+
+    def test_scene_reports_do_not_push_out_what_is_said(self):
+        """They go ahead of the writing, and come out of its room."""
+        videos = [self.video(n, lines=900) for n in ("one.mp4", "two.mp4", "three.mp4")]
+        scenes = [{"label": f"chair{n}.blend", "kind": "blend", "path": f"/x/chair{n}.blend",
+                   "text": f"Blender scene report for chair{n}.blend\n" + "Lid 4 faces\n" * 200
+                           + f"end of scene {n}"} for n in range(1, 4)]
+        out, content = self.grade(videos=videos, text="word " * 15_000,
+                                  parts=[*videos, *scenes])
+        prompt = self.agree(out, content)
+        for scene in scenes:
+            self.assertIn(f"--- {scene['label']} ---\n{scene['text']}\n", prompt)
+        self.assertEqual(prompt.count("[...truncated for length...]"), 1)    # the writing
+        self.assertEqual(len(re.findall(r"^\[transcript cut at", prompt, re.M)), 3)
         self.assertLess(len(prompt), 125_000)
 
     def test_a_fourth_video_is_yours_to_watch(self):

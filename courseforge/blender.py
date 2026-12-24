@@ -902,12 +902,20 @@ def refresh_entry(entry: dict) -> dict:
     """Recompute the derived fields on one extracted entry after parts change.
 
     Sync computes these too; keeping the logic in one place stops a graded
-    discussion that also has a .blend from silently losing its discussion text.
+    discussion that also has a .blend from silently losing its discussion text,
+    and a quiz its written answers, which are in body_text and in no part.
+
+    body_text is what the sync read and stays that way. `text` is the reports,
+    then body_text, then the discussion, and grader._work_for_model puts the
+    copy that is sent together in the same order. An entry saved before syncs
+    kept body_text has only its parts to go by.
     """
     parts = entry.get("parts") or []
+    body = entry.get("body_text")
+    kinds = ("text", "blend") if body is None else ("blend",)
     chunks = [f"--- {p.get('label')} ---\n{p.get('text')}" for p in parts
-              if p.get("kind") in ("text", "blend") and (p.get("text") or "").strip()]
-    text = "\n\n".join(chunks).strip()
+              if p.get("kind") in kinds and (p.get("text") or "").strip()]
+    text = "\n\n".join([*chunks, body or ""]).strip()
 
     disc = entry.get("discussion")
     if disc:

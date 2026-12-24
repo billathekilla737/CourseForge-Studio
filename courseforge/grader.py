@@ -895,13 +895,41 @@ def _hide_nicks(cfg: Config, store: Store, course_id, text: str) -> str:
     return nicknames.redact(pseud.scrub_roster(text), pseud)
 
 
+def _scene_reports(entry: dict) -> list[str]:
+    """The report on each .blend, under its filename like any other file.
+
+    Read from the parts, the one place a report always is: body_text holds what
+    the sync read, and Blender runs after the sync. So an entry saved by any
+    version has its report sent without syncing again.
+    """
+    return [f"--- {part.get('label')} ---\n{_by_its_label(part['text'].strip(), part)}"
+            for part in entry.get("parts") or []
+            if isinstance(part, dict) and part.get("kind") == "blend"
+            and str(part.get("text") or "").strip()]
+
+
+def _by_its_label(report: str, part: dict) -> str:
+    """A scene report calls the .blend by its name on disk. For a file out of a
+    zip that can stop halfway through a surname, and half a surname is not one
+    that can be found, so here it goes by the student's own filename."""
+    on_disk, label = Path(part.get("path") or "").name, str(part.get("label") or "")
+    return report if not on_disk or on_disk in label else report.replace(on_disk, label)
+
+
 def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
     """The copy of a submission that may leave the machine: tags, no PII."""
     work = entry.get("body_text")
     if work is None:
-        work = entry.get("text") or ""          # the discussion is already in it
-    elif entry.get("discussion"):
-        work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
+        work = entry.get("text") or ""          # the reports and the discussion are already in it
+        for part in entry.get("parts") or []:
+            if isinstance(part, dict) and part.get("kind") == "blend":
+                work = _by_its_label(work, part)
+    else:
+        # Reports first, so a long write-up or a zip full of code is what gets
+        # cut at MAX_WORK_CHARS. The prompt says the report is there.
+        work = "\n\n".join([*_scene_reports(entry), work]).strip()
+        if entry.get("discussion"):
+            work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
     return _words_for_model(work, entry, pseud)
 
 
@@ -1415,8 +1443,8 @@ def _with_videos(entry: dict, rows: list[dict], read: list[tuple[dict, dict]],
     if not texts:
         return out
 
-    def joined(before):
-        return "\n\n".join(t for t in [_cut((before or "").strip()), *texts] if t)
+    def joined(before, room=MAX_WORK_CHARS):
+        return "\n\n".join(t for t in [_cut((before or "").strip(), max(room, 0)), *texts] if t)
 
     to_watch = list(entry.get("videos") or [])
     for row in rows:
@@ -1424,9 +1452,11 @@ def _with_videos(entry: dict, rows: list[dict], read: list[tuple[dict, dict]],
             to_watch.remove(row["label"])
     text = joined(entry.get("text"))
     out.update(text=text, words=len(text.split()), video_sheets=sheets, videos=to_watch)
-    # body_text is what _work_for_model sends when a sync recorded it.
+    # body_text is what _work_for_model sends when a sync recorded it, after the
+    # scene reports, which come out of the same room.
     if out.get("body_text") is not None:
-        out["body_text"] = joined(out["body_text"])
+        out["body_text"] = joined(out["body_text"],
+                                  MAX_WORK_CHARS - sum(map(len, _scene_reports(entry))))
     return out
 
 
@@ -2129,10 +2159,14 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     if instructions.strip():
         lines += ["", "## Instructor's custom grading instructions", typed(instructions.strip())]
 
-    # The words are counted from what they wrote, before any transcript is added.
+    # Counted from what they wrote. A transcript isn't in the count yet, and a
+    # scene report is, since the Blender pass counts the page's text again.
+    reports = _scene_reports(entry)
+    words = max(0, int(entry.get("words") or 0) - sum(len(r.split()) for r in reports))
+    ours = ["the scene report"] * bool(reports) + ["transcripts"] * any(v["lines"] for v in videos)
     lines += ["", f"## Student {label}",
-              f"status: {entry.get('status')} | words of text: {entry.get('words', 0)}"
-              + (" (not counting transcripts)" if any(v["lines"] for v in videos) else "")
+              f"status: {entry.get('status')} | words of text: {words}"
+              + (f" (not counting {' or '.join(ours)})" if ours else "")
               + (" | LATE" if entry.get("late") else "")
               + (" | files: " + ", ".join(_name_for_model(f, pseud, entry.get("name") or "")
                                           for f in entry["filenames"])

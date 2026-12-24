@@ -10,6 +10,7 @@ does, with a real Store underneath.
 A question never starts a reading of a video, which can take minutes. Every
 question asked here checks that.
 """
+import copy
 import re
 import shutil
 import tempfile
@@ -20,6 +21,7 @@ from unittest import mock
 from courseforge import blender, grader, llm, nicknames, videoread
 from courseforge.extract import Extracted, Submission
 from courseforge.store import Store
+from tests.test_blend_report import SETUP_STATS
 from tests.test_picture_payload import (REPLY, RUBRIC, StudentWork, ViaTheApi, ViaTheCli,
                                         picture, pictures_in)
 
@@ -61,16 +63,21 @@ class AskingSends(StudentWork):
         return Extracted(name, kind="video", path=part["path"], data=part["data"])
 
     def turned_in(self, *parts, **changes):
-        """The entry a sync writes for these parts."""
+        """The entry a sync writes for these parts, and the Blender pass after it
+        for a .blend that has its report."""
         sub = Submission(list(parts))
-        return {"user_id": "7", "name": "Pat Doe", "pseudonym": "S-001", "status": "submitted",
-                "filenames": [Path(p.path).name for p in parts if p.path],
-                "parts": [{"label": p.label, "kind": p.kind, "note": p.note, "words": p.words,
-                           "text": p.text, "path": p.path, "data": p.data} for p in parts],
-                "body_text": sub.text, "text": sub.text, "words": sub.words,
-                "unreadable": [p.label for p in sub.unreadable],
-                "images": [p.path for p in sub.images], "videos": [p.label for p in sub.videos],
-                "sheets": [], "models": [], "_files_dir": str(self.adir / "files"), **changes}
+        read = Submission([p for p in parts if p.kind != "blend"])
+        entry = {"user_id": "7", "name": "Pat Doe", "pseudonym": "S-001", "status": "submitted",
+                 "filenames": [Path(p.path).name for p in parts if p.path],
+                 "parts": [{"label": p.label, "kind": p.kind, "note": p.note, "words": p.words,
+                            "text": p.text, "path": p.path, "data": p.data} for p in parts],
+                 "body_text": read.text, "text": read.text, "words": read.words,
+                 "unreadable": [p.label for p in sub.unreadable],
+                 "images": [p.path for p in sub.images], "videos": [p.label for p in sub.videos],
+                 "sheets": [], "models": [], "_files_dir": str(self.adir / "files")}
+        if any(p.kind == "blend" for p in parts):
+            blender.refresh_entry(entry)
+        return {**entry, **changes}
 
     # -- asking
     def ask(self, entry, question="What did they turn in?", history=None, graded=None):
@@ -311,6 +318,38 @@ class AskingSends(StudentWork):
         self.assertIn("## Video: quiet.mp4", self.agree(out, content))
 
     # -- Blender
+    def scene(self, name):
+        """A .blend that Blender has read."""
+        return Extracted(name, kind="blend", text=blender.scene_report(
+            {"stats": copy.deepcopy(SETUP_STATS)}, name))
+
+    def test_only_a_blend(self):
+        out, content = self.ask(self.turned_in(self.scene("chair.blend")))
+        prompt = self.agree(out, content)
+        self.assertIn("--- chair.blend ---\nBlender scene report for chair.blend\n", prompt)
+        self.assertIn("words of text: 0 (not counting the scene report)", prompt)
+
+    def test_a_blend_beside_writing_and_a_video(self):
+        out, content = self.ask(self.turned_in(
+            self.scene("chair.blend"), Extracted("essay.docx", text="My three rooms."),
+            self.clip()))
+        prompt = self.agree(out, content)
+        self.assertIn("words of text: 6 (not counting the scene report or transcripts)", prompt)
+        self.assertLess(prompt.index("Blender scene report for"), prompt.index("My three rooms."))
+        self.assertLess(prompt.index("My three rooms."), prompt.index("## Video: clip.mp4"))
+
+    def test_reports_come_out_of_the_writings_room_and_not_the_videos(self):
+        clips = [self.clip(f"clip{n}.mp4", lines=900) for n in range(1, 4)]
+        scenes = [self.scene(f"chair{n}.blend") for n in range(1, 5)]
+        self.assertGreater(sum(len(s.text) for s in scenes), 6_000, "enough to push something out")
+        out, content = self.ask(self.turned_in(
+            Extracted("essay.docx", text="word " * 15_000), *scenes, *clips))
+        prompt = self.agree(out, content)
+        for scene in scenes:
+            self.assertIn(scene.text, prompt)
+        self.assertEqual(prompt.count("[...truncated for length...]"), 1)       # the essay
+        self.assertEqual(len(re.findall(r"^\[transcript cut at", prompt, re.M)), 3)
+
     def test_a_contact_sheet_is_described_when_it_goes_and_when_it_does_not(self):
         picture(self.files / "chair.sheet.png", 9)
         report = blender.scene_report({"stats": {"counts": {"objects": 1}}}, "chair.blend")

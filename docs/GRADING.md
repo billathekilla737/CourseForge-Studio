@@ -588,7 +588,8 @@ students in the job log.
 By default `pseudonymize` is **on**:
 
 - Students are relabeled `S-001`, `S-002`… in stable user-id order
-- Each student's own name is stripped from their submission text
+- Names on the roster, and nicknames you've set, are swapped for those tags in the
+  student's writing and in file names
 - Emails, phone numbers, SIS ids and login ids are scrubbed
 - The identity map is written to `data/<course>/<assignment>/map.json` and
   **never leaves this machine**

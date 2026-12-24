@@ -883,14 +883,45 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
     """The copy of a submission that may leave the machine: tags, no PII."""
     work = entry.get("body_text")
     if work is None:
-        work = entry.get("text") or ""
-        if entry.get("discussion"):
-            return pseud.scrub(pseud.scrub_roster(work),
-                               own_name=entry.get("name") or "")
-    if entry.get("discussion"):
+        work = entry.get("text") or ""          # the discussion is already in it
+    elif entry.get("discussion"):
         work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
-    return pseud.scrub(pseud.scrub_roster(work or ""),
-                       own_name=entry.get("name") or "")
+    return _words_for_model(work, entry, pseud)
+
+
+def _words_for_model(text: str, entry: dict, pseud: Pseudonymizer) -> str:
+    """Something this student wrote, with no student's name in it.
+
+    Their file names are done first, as safe_filename does them. One stands over
+    the text of each file and in a Blender scene report, and "Pat Doe essay.docx"
+    is Pat_Doe_essay.docx on disk, which the scrub reads as one long word.
+    """
+    own = entry.get("name") or ""
+    if pseud.enabled and text:
+        names = {str(f) for f in entry.get("filenames") or []}
+        for part in entry.get("parts") or []:
+            if isinstance(part, dict):
+                names |= {str(part.get("label") or ""), Path(part.get("path") or "").name}
+        there = text.lower()
+        for name in sorted(names - {""}, key=lambda n: (-len(n), n)):
+            if name.lower() not in there:
+                continue
+            safe = safe_filename(name, pseud, own)
+            if safe != name:
+                text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", lambda _m: safe, text,
+                              flags=re.IGNORECASE)
+    return nicknames.redact(pseud.scrub(pseud.scrub_roster(text), own_name=own), pseud)
+
+
+def _comment_lines(entry: dict, pseud: Pseudonymizer | None) -> list[str]:
+    """What the student typed in submission comments that hold work."""
+    lines = []
+    for w in entry.get("comment_work") or []:
+        said = str(w.get("text") or "").strip()
+        if pseud is not None:
+            said = _words_for_model(said, entry, pseud)
+        lines.append(f"- comment posted {w.get('at') or ''}: {said[:2000]}")
+    return lines
 
 
 def _cut(work: str, limit: int = MAX_WORK_CHARS) -> str:
@@ -1029,12 +1060,7 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             "say in the rationale that you could not open it, and set needs_human "
             "true. Do not mention in your comment where the work was turned in; a "
             "sentence about that is added to the comment for you.")
-        own = entry.get("name") or ""
-        for w in entry["comment_work"]:
-            said = str(w.get("text") or "").strip()
-            if pseud is not None:
-                said = pseud.scrub(pseud.scrub_roster(said), own_name=own)
-            lines.append(f"- comment posted {w.get('at') or ''}: {said[:2000]}")
+        lines += _comment_lines(entry, pseud)
         lines.append("")
 
     facts = image_facts(entry.get("images") or [], pseud, entry.get("name") or "")
@@ -1439,16 +1465,21 @@ def safe_filename(name: str, pseud, own_name: str = "") -> str:
     anything is found, that spaced-out, scrubbed form is what is sent.
     """
     text = str(name or "")
+    if not getattr(pseud, "enabled", False):
+        return pseud.scrub(text, own_name=own_name) if pseud is not None else text
+
+    def hidden(part: str) -> str:
+        spaced = re.sub(r"[_\-.]+", " ", part).strip()
+        clean = nicknames.redact(
+            pseud.scrub(pseud.scrub_roster(spaced), own_name=own_name), pseud)
+        return part if clean == spaced else clean
+
     stem, dot, ext = text.rpartition(".")
     if not dot:
         stem, ext = text, ""
-    spaced = re.sub(r"[_\-.]+", " ", stem).strip()
-    if not spaced or not getattr(pseud, "enabled", False):
-        return pseud.scrub(text, own_name=own_name) if pseud is not None else text
-    clean = pseud.scrub(pseud.scrub_roster(spaced), own_name=own_name)
-    if clean == spaced:
-        return pseud.scrub(text, own_name=own_name)
-    return clean + (f".{ext}" if ext else "")
+    # Not every last dot starts an extension: "Level_1.Pat_Doe".
+    clean = hidden(stem) + dot + (ext if ext.isalnum() else hidden(ext))
+    return pseud.scrub(clean, own_name=own_name)
 
 
 COMMENT_SUBMISSION_NOTE = (

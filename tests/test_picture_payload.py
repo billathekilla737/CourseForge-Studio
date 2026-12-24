@@ -24,7 +24,7 @@ from unittest import mock
 
 from PIL import Image
 
-from courseforge import claude_cli, grader, llm, videoread
+from courseforge import claude_cli, grader, llm, nicknames, videoread
 
 REPLY = json.dumps({"criteria": [{"id": "c1", "points": 8, "rationale": "Fine."}],
                     "comment": "Good.", "flags": [], "confidence": "high",
@@ -417,6 +417,22 @@ class GradingSends:
         for name in ("Pat", "Doe"):
             self.assertNotIn(name, prompt)
             self.assertNotIn(name, json.dumps(out))
+
+    def test_a_name_over_a_files_text_goes_nowhere(self):
+        """A sync puts each file's name above its text, and a scene report says
+        whose .blend it read."""
+        nicknames.bind(self.adir)
+        self.addCleanup(nicknames.bind, None)
+        nicknames.current().write({"7": {"nickname": "Patty", "updated": ""}})
+        _out, content = self.grade(
+            text="--- Pat_Doe_essay.docx ---\nPatty here. My map is Patty_map.png, from "
+                 "Level_1.Pat_Doe.\n\nBlender scene report for Pat_Doe_chair.blend",
+            filenames=["Pat_Doe_essay.docx", "Patty_map.png", "Level_1.Pat_Doe",
+                       "Pat_Doe_chair.blend"])
+        prompt = content[-1]["text"]
+        self.assertEqual(re.findall(r".*(?<![a-z])(?:pat|doe|patty)(?![a-z]).*", prompt, re.I), [])
+        self.assertIn("--- S-001 essay.docx ---\nS-001 here. My map is S-001 map.png, from "
+                      "Level_1.S-001.\n\nBlender scene report for S-001 chair.blend", prompt)
 
 
 class GradingThroughTheCli(ViaTheCli, GradingSends, unittest.TestCase):

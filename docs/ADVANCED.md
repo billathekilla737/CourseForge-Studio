@@ -86,6 +86,9 @@ signed in.
   Later, `python -m courseforge tools` reports the same thing,
   `python -m courseforge tools --install --yes` does the install, and
   `python -m courseforge tools --ask-again` brings the first-run offer back.
+- Optional, for grading student videos: the video reader, **faster-whisper**, which comes from pip.
+  The same first-launch offer and commands cover it, and so does an Install button above any video
+  that's waiting for it. See [Video submissions](GRADING.md#video-submissions).
 
 ## Setup
 
@@ -96,7 +99,7 @@ pip install -r requirements.lock
 pip install -e .
 ```
 
-`requirements.lock` pins hashes for the libraries that parse student files. Re-check with `python -m pip_audit -r requirements.lock` when you bump them.
+`requirements.lock` pins hashes for the libraries that parse student files, except the optional video reader, which needs a different set of versions on each Python. Re-check with `python -m pip_audit -r requirements.lock` when you bump them.
 
 Someone who does not use git can instead take
 [the latest zip](https://github.com/billathekilla737/CourseForge-Studio-app/archive/refs/heads/main.zip),

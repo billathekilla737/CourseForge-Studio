@@ -77,6 +77,8 @@ until you clear them.
 - **Claude Code CLI**, installed and logged in — <https://claude.com/claude-code>
 - A **Canvas API token** — [step 2](#2-put-your-canvas-token-in-a-file) below
 - `pip install -e .[pdf]` (the only third-party dependency; everything else is stdlib)
+- Optional, to grade student videos: the video reader. See
+  [Video submissions](#video-submissions).
 
 ---
 
@@ -447,20 +449,31 @@ computer makes two things Claude can read from each video they turned in:
 
 Those are snapshots. Claude doesn't see motion or hear tone of voice and pacing,
 so a rubric row about movement, timing or delivery still needs you to watch. The
-draft carries the flag "graded from a transcript and still frames", and its
-confidence is never above medium. The flag doesn't hold the draft back: a push
-takes it like any other, and so does **Approve the N unflagged shown** in Grade
-all. The transcript sits under the player in the review pane, and clicking a
-time plays the video from there.
+draft carries the flag "graded from a transcript and still frames", or one
+saying there was no speech or no room for frames, and its confidence is never
+above medium. The flag doesn't hold the draft back: a push takes it like any
+other, and so does **Approve the N unflagged shown** in Grade all.
+
+In the review pane, a line under each player says what the grade was given of
+that video: "Graded from its transcript and 36 still frames", or fewer, or why
+it wasn't read. Under that is the transcript, and clicking a time plays the
+video from there. An older version could drop frames without saying so. A grade
+that lost some says that on the card, and re-grading sends them.
 
 Each student is limited to:
 
 - Three videos. Any more are left for you to watch.
-- Eight pictures, the student's own first. One video makes four contact sheets
-  and a sheet that doesn't fit isn't sent, so a third video, or one handed in
-  with eight screenshots, is graded from its transcript alone.
-- 60,000 characters of text, transcripts included, which is a little over an
-  hour of talking. The rest is cut.
+- Eight pictures of their own, which is `max_images_per_student` in
+  `config.json`. When more were turned in, the draft carries a flag such as
+  "2 pictures not sent to Claude".
+- Twenty pictures in all, since past twenty Claude holds each one to a smaller
+  size. A video makes four contact sheets, so eight screenshots and three videos
+  all fit. If you raise the eight, the videos share the room that's left, and a
+  video that can't send all four sends ones from across its whole length.
+- 55,000 characters of transcript between all their videos, which is a little
+  over an hour of talking. Past that the longest ones are cut, and Claude and the
+  line under the player both say at what time. The student's writing has its own
+  limit of 60,000.
 
 A video that can't be read is also left for you to watch: a damaged file, one
 with no picture, one over three hours long, or a recording kept in Canvas
@@ -471,17 +484,31 @@ not to judge the video and to hold the draft for you if the rubric turns on it.
 A video skipped at download for its size isn't here to read until **Re-sync**
 fetches it.
 
-Reading a video needs `faster-whisper`, which the install steps above don't
-include:
+Reading a video needs an optional library, `faster-whisper`, which the install
+steps above don't include. Studio offers it the first time it starts, with the
+other optional tools, and again on a card above a student's first video, with an
+**Install it** button. From a terminal, this installs every optional tool that's
+missing:
+
+```bash
+python -m courseforge tools --install --yes
+```
+
+And this installs only the video reader (`pip install -e .[video]` does the same
+in a clone):
 
 ```bash
 python -m pip install faster-whisper
 ```
 
-Until it's installed, every video is left for you to watch. The first
-transcription also downloads a speech model from Hugging Face. Video reading is
-on by default; set `"video_grading": false` in `config.json` to send nothing
-from a video and watch them all yourself.
+Until it's installed, every video is left for you to watch, and the cards and
+`python -m courseforge doctor` both say so. The first video with sound also
+downloads a speech model from Hugging Face, so the computer has to be able to
+reach `huggingface.co`. If it can't, videos with sound are left to you and the
+card says why.
+
+Video reading is on by default. Set `"video_grading": false` in `config.json` to
+send nothing from a video and watch them all yourself.
 
 Animation made in Blender is better turned in as the `.blend` than as a video.
 Its motion is measured from the file, frame by frame; see **Animated files**

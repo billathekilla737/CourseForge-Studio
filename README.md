@@ -47,6 +47,8 @@ to help you grade, make your course accessible, and build course content.
 
 Closing the small window shuts the app down.
 
+**Students turning in videos?** Grading those takes one more piece, the video reader. The app offers to install it the first time it starts, and again above any video it can't read yet.
+
 **Updates:** when a new version is out, an **Update** button appears in that small window. Your settings and work are kept.
 
 **Something not working?** Open the black window again (Install, step 3) and run `python -m courseforge doctor`. It checks your Canvas token, your Claude login and the optional tools.

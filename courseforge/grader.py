@@ -23,6 +23,7 @@ from .store import Store
 from .style import HUMANIZE_RULES
 
 MAX_WORK_CHARS = 60_000        # keep one student's work well inside a single turn
+TRANSCRIPT_CHARS = 55_000      # what is said in all their videos, on top of that
 
 # One sync of one assignment at a time. Opening an assignment syncs it, and
 # so does the Re-sync button; the two used to run side by side, one writing a
@@ -474,6 +475,7 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
         progress(f"{_mb(plan['bytes'])} to download across {plan['students']} students:"
                  " waiting for your answer")
         return {"download_check": {**plan, "free_bytes": free,
+                                   "videos": video_handling(cfg),
                                    "assignment_name": assignment.get("name", "")}}
     if choice == "all" and free is not None and plan["bytes"] + 256_000_000 > free:
         raise RuntimeError(f"Not enough free disk space: {_mb(plan['bytes'])} to download, "
@@ -687,8 +689,9 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             "words": parsed.words,
             "unreadable": [p.label for p in parsed.unreadable],
             "images": [p.path for p in parsed.images],
-            # Video is listed, never read. The UI plays it; grading it is the
-            # instructor's job, and the auto-skip below says so by name.
+            # Listed here, read when the student is graded (read_videos). One
+            # that isn't read then is the instructor's to watch, and the
+            # auto-skip below says so by name.
             "videos": [p.label for p in parsed.videos],
             "sheets": [], "models": [],
             "_files_dir": str(adir / "files"),
@@ -890,6 +893,10 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
                        own_name=entry.get("name") or "")
 
 
+def _cut(work: str, limit: int = MAX_WORK_CHARS) -> str:
+    return work if len(work) <= limit else work[:limit] + "\n\n[...truncated for length...]"
+
+
 # ------------------------------------------------------------------ prompts
 def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                  instructions: str, label: str,
@@ -978,26 +985,23 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             "photos, scanned PDF pages, or pictures pasted into a Word, "
             "PowerPoint or Excel file. Grade from what is visible in them. A "
             "short text extract is not the whole submission.")
-    if entry.get("videos_read"):
+    if entry.get("pictures_left_out"):
         lines.append(
-            "NOTE - this submission is a video, read for you two ways: a "
-            "transcript of its audio, made automatically and able to mis-hear "
-            "words (names and game terms especially), and still frames spread "
-            "evenly through it, tiled three across on the attached sheets with "
-            "each frame's time in the corner. You see snapshots, not motion, and "
-            "you cannot hear tone or pacing. Grade what the transcript and frames "
-            "show, and cite times when you do. Where a criterion turns on "
-            "something only watching would show, score what the evidence "
-            "supports and say in that rationale what you could not see. Do not "
-            "mention the transcript or frames in the comment to the student: "
-            "write it as about their video.")
+            f"NOTE - {_plural(entry['pictures_left_out'], 'more picture')} came with "
+            "this submission than are attached here. Do not take points off for "
+            "anything only a picture you were not given would show, and say in the "
+            "rationale when a criterion depends on one.")
+    videos_read = [v for v in entry.get("videos_sent") or [] if not v["why"]]
+    if videos_read:
+        lines.append(_video_note(videos_read, pseud, entry.get("name") or ""))
     if entry.get("videos"):
         # A submission that is part write-up, part screen recording still gets
         # graded on the write-up. Without this the model scores the video it
         # never saw, from the filename.
         lines.append(
             "NOTE - this submission includes video you cannot watch: "
-            + "; ".join(entry["videos"])
+            + "; ".join(_name_for_model(v, pseud, entry.get("name") or "")
+                        for v in entry["videos"])
             + ". The instructor watches it separately. Judge only the text and "
             "images below, never the video's contents, and if the rubric turns "
             "on what the video shows, set needs_human true and say which "
@@ -1006,8 +1010,9 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     lines.append("## The student's work")
     work = (_work_for_model(entry, pseud) if pseud is not None
             else (entry.get("text") or ""))
-    if len(work) > MAX_WORK_CHARS:
-        work = work[:MAX_WORK_CHARS] + "\n\n[...truncated for length...]"
+    # read_videos has already cut the writing and the transcripts, each to its
+    # own length, so neither pushes the other out here.
+    work = _cut(work, MAX_WORK_CHARS * (2 if videos_read else 1))
     lines.append(work if work.strip() else "(nothing submitted)")
     lines.append("")
 
@@ -1085,7 +1090,8 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     elif entry.get("sheets"):
         lines.append("## About the attached contact sheet")
         lines.append(
-            "One image is attached: a contact sheet of the student's 3D model, three "
+            ("Picture 1 is" if entry.get("video_sheets") else "One image is attached:")
+            + " a contact sheet of the student's 3D model, three "
             "across and two down, read left to right then top to bottom. The tiles are "
             "a 3/4 perspective view, front, right, top, and a wireframe pass.\n"
             "\n"
@@ -1099,8 +1105,10 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             "the model is what the assignment asked for.")
         if entry.get("images"):
             lines.append(
-                "Any additional images are the student's own screenshots, which they "
-                "did choose. Those are fair to comment on.")
+                "Any additional images"
+                + (" that are not frames from a video" if entry.get("video_sheets") else "")
+                + " are the student's own screenshots, which they did choose. Those are "
+                "fair to comment on.")
         lines.append("")
 
     lines += motion.prompt_lines(settled or {}, rubric, bool(instructions.strip()))
@@ -1143,48 +1151,282 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     return "\n".join(lines)
 
 
-VIDEO_SHEETS_MAX = 8            # contact sheets per student, across every video
 VIDEOS_READ_MAX = 3             # past this, the rest wait for the instructor
+VIDEO_SHEETS_MAX = 12           # contact sheets per student: four for each of those
 VIDEO_FLAG = "graded from a transcript and still frames"
+VIDEO_FLAG_NO_FRAMES = "graded from a video transcript, no still frames"
+VIDEO_FLAG_NO_SPEECH = "graded from a video's still frames, no speech heard"
+VIDEO_OFF = "video grading is switched off in config.json"
+VIDEO_NO_READER = "the video reader is not installed on this computer"
 
 
-def read_videos(entry: dict, progress: Progress = _noop, label: str = "") -> dict:
-    """The entry with each downloaded video turned into a transcript (added to
-    the text) and contact sheets (sent as pictures). A video that cannot be
-    read stays listed as one to watch. The entry passed in is not modified."""
+def own_pictures(cfg: Config, entry: dict) -> tuple[list[Path], dict]:
+    """The pictures that will be sent before any video's, in order, and the
+    entry corrected to match, because the prompt describes the entry: no
+    contact sheet or picture that is not going, and a count of the student's
+    pictures left out (past max_images_per_student, or not able to be sent).
+
+    Student screenshots always go. The contact sheet does not, once the .blend
+    has been read: the model was scoring the picture and missing facts the
+    file already stated. blend_vision still sends the sheet when there is no
+    scene report.
+    """
+    sheets, sheet = entry.get("sheets") or [], []
+    if sheets and getattr(cfg, "blend_vision", True) and not blend_report_present(entry):
+        sheet = [Path(entry.get("_files_dir") or "") / sheets[0]]
+    theirs = [Path(p) for p in entry.get("images") or []]
+    sent = llm.sendable(sheet + theirs, int(getattr(cfg, "max_images_per_student", 8) or 8))
+    going = [str(p) for p in sent if p not in sheet]
+    return sent, {**entry,
+                  "sheets": sheets if sheet and sheet[0] in sent else [],
+                  "images": going, "pictures_left_out": len(theirs) - len(going)}
+
+
+def video_plan(cfg: Config, entry: dict) -> list[tuple[dict, str]]:
+    """Each downloaded video, and why grading will leave it to the instructor:
+    "" for one it will read. The page asks this too, so what a card says
+    before anyone grades is what the grader goes on to do."""
     parts = [p for p in entry.get("parts") or []
              if isinstance(p, dict) and p.get("kind") == "video" and p.get("path")
              and Path(p["path"]).is_file()]
     if not parts:
-        return entry
-    files_dir = Path(entry.get("_files_dir") or Path(parts[0]["path"]).parent)
-    root = files_dir.parent / "video"
-    texts, sheets, read_labels = [], [], []
-    for part in parts[:VIDEOS_READ_MAX]:
-        name = part.get("label") or Path(part["path"]).name
-        try:
-            reading = videoread.read(Path(part["path"]), root,
-                                     progress=lambda msg: _item(progress, label, msg, ""))
-        except Exception as exc:  # noqa: BLE001  the video stays one to watch
-            _item(progress, label, "could not read the video", str(exc)[:80])
-            continue
-        texts.append(videoread.as_text(name, reading))
-        sheets.extend(reading.get("sheets") or [])
-        read_labels.append(name)
-    if not read_labels:
-        return entry
-    def joined(before):
-        return "\n\n".join(t for t in [(before or "").strip(), *texts] if t)
+        return []
+    why = ("" if getattr(cfg, "video_grading", True) else VIDEO_OFF)
+    if not why and not videoread.installed():
+        why = VIDEO_NO_READER
+    late = f"only a student's first {VIDEOS_READ_MAX} videos are read"
+    return [(part, why or (late if n >= VIDEOS_READ_MAX else ""))
+            for n, part in enumerate(parts)]
 
+
+def _share(room: int, wants: list[int]) -> list[int]:
+    """`room` between videos that want this much each, dealt one at a time, so
+    the third of three videos is never the one left with nothing."""
+    got = [0] * len(wants)
+    while room > 0 and got != wants:
+        for i, want in enumerate(wants):
+            if room > 0 and got[i] < want:
+                got[i] += 1
+                room -= 1
+    return got
+
+
+def _frames(video: dict) -> str:
+    return (_plural(video["frames"], "still frame") if video["frames"] >= video["of"]
+            else f"{video['frames']} of its {video['of']} still frames")
+
+
+def _frames_attached(video: dict) -> str:
+    """Which attached pictures are this video's frames, as the prompt says it."""
+    if not video["frames"]:
+        return "no still frames attached"
+    first, last = video["pictures"]
+    return _frames(video) + (f" on pictures {first} to {last}" if last > first
+                             else f" on picture {first}")
+
+
+def _video_note(videos: list[dict], pseud, own_name: str) -> str:
+    """What the model is told about the videos that were read for it, and
+    which of the attached pictures belong to each."""
+    framed = any(v["frames"] for v in videos)
+    said = ("NOTE - this submission includes video, read for you "
+            + ("two ways: a transcript of its audio, made automatically and able to "
+               "mis-hear words (names and game terms especially), and still frames "
+               "spread evenly through it, tiled three across on contact sheets with "
+               "each frame's time in the corner." if framed else
+               "as a transcript of its audio, made automatically and able to mis-hear "
+               "words (names and game terms especially). No still frames of it are "
+               "attached, so you have seen nothing of what is on the screen.")
+            + " What you have of each:")
+    rows = [f"- {_name_for_model(v['label'], pseud, own_name)}: "
+            + ("its transcript is in the work below"
+               + (f", as far as {v['cut']}" if v["cut"] else "") if v["lines"]
+               else "no speech was heard in it")
+            + f"; {_frames_attached(v)}" for v in videos]
+    then = (("No other attached picture comes from a video. You see snapshots, not "
+             "motion, and you cannot hear tone or pacing. Grade what the transcript "
+             "and frames show" if framed else
+             "You cannot hear tone or pacing either. Grade what the transcript shows")
+            + ", and cite times when you do. Where a criterion turns on something only "
+              "watching would show, score what the evidence supports and say in that "
+              "rationale what you could not see. Do not mention the transcript"
+            + (" or frames" if framed else "")
+            + " in the comment to the student: write it as about their video.")
+    return "\n".join([said, *rows, then])
+
+
+def read_videos(cfg: Config, entry: dict, own: int = 0, pseud=None,
+                progress: Progress = _noop, label: str = "") -> dict:
+    """The entry with each downloaded video turned into a transcript (added to
+    the text) and contact sheets (sent as pictures, after the `own` ones the
+    student handed in).
+
+    `videos_sent` records what of every downloaded video goes to the model: how
+    much of the transcript, how many frames and on which pictures, or why
+    nothing does. The prompt, the grade and the page are all written from it. A
+    video that is not read stays listed as one to watch. The entry passed in is
+    not modified.
+    """
+    plan = video_plan(cfg, entry)
+    if not plan:
+        return entry
+    files_dir = Path(entry.get("_files_dir") or Path(plan[0][0]["path"]).parent)
+    root = files_dir.parent / "video"
+    rows, read = [], []
+    for part, why in plan:
+        path = Path(part["path"])
+        row = {"id": videoread.key(path), "label": part.get("label") or path.name,
+               "frames": 0, "why": why}
+        rows.append(row)
+        if why:
+            if why != VIDEO_OFF:
+                _item(progress, label, "a video is left for you to watch", why)
+            continue
+        try:
+            read.append((row, videoread.read(
+                path, root, progress=lambda msg: _item(progress, label, msg, ""))))
+        except Exception as exc:  # noqa: BLE001  the video stays one to watch
+            row["why"] = _why_unread(exc)
+            _item(progress, label, "could not read the video", str(exc)[:80])
+
+    # The frames come on top of the student's own pictures, not out of their
+    # allowance: a screenshot is never dropped to make room for a frame. With
+    # the usual eight there is room for every sheet of three videos.
+    sheets_each = _share(min(VIDEO_SHEETS_MAX, llm.MAX_IMAGES - own),
+                         [len(r.get("sheets") or []) for _row, r in read])
+    chars_each = _share(TRANSCRIPT_CHARS, [sum(len(line) + 1 for line in videoread.spoken(r)[0])
+                                           for _row, r in read])
+    texts, sheets = [], []
+    for (row, reading), count, chars in zip(read, sheets_each, chars_each):
+        lines, cut = videoread.spoken(reading, chars)
+        picked, frames = videoread.pick_sheets(reading, count)
+        if not picked and not lines:
+            row["why"] = ("nothing is said in it, and the student's own pictures left "
+                          "no room for its still frames")
+            continue
+        first = own + len(sheets) + 1
+        sheets += picked
+        row.update(lines=len(lines), cut=cut, frames=frames,
+                   of=int(reading.get("frames") or 0),
+                   pictures=[first, first + len(picked) - 1] if picked else [])
+        texts.append(videoread.as_text(
+            _name_for_model(row["label"], pseud, entry.get("name") or ""),
+            reading, _frames_attached(row), chars))
+    out = {**entry, "videos_sent": rows}
+    if not texts:
+        return out
+
+    def joined(before):
+        return "\n\n".join(t for t in [_cut((before or "").strip()), *texts] if t)
+
+    to_watch = list(entry.get("videos") or [])
+    for row in rows:
+        if not row["why"] and row["label"] in to_watch:
+            to_watch.remove(row["label"])
     text = joined(entry.get("text"))
-    out = {**entry, "text": text, "words": len(text.split())}
+    out.update(text=text, words=len(text.split()), video_sheets=sheets, videos=to_watch)
     # body_text is what _work_for_model sends when a sync recorded it.
     if out.get("body_text") is not None:
         out["body_text"] = joined(out["body_text"])
-    return {**out,
-            "video_sheets": sheets[:VIDEO_SHEETS_MAX],
-            "videos_read": read_labels,
-            "videos": [v for v in entry.get("videos") or [] if v not in read_labels]}
+    return out
+
+
+def _why_unread(exc: Exception) -> str:
+    """Kept with the grade, so only words that cannot hold a file's name."""
+    if isinstance(exc, videoread.Unreadable):
+        return str(exc)
+    if isinstance(exc, ImportError):
+        return ("the video reader is installed but did not start; "
+                "python -m courseforge doctor says why")
+    return f"reading it failed ({getattr(exc, 'strerror', None) or type(exc).__name__})"
+
+
+def _name_for_model(name: str, pseud, own_name: str) -> str:
+    return safe_filename(name, pseud, own_name) if pseud is not None else str(name)
+
+
+# What the page says about a video. Written here, beside the prompt's version
+# and from the same record, so the two cannot come to disagree.
+def video_note(video: dict, now: str = "") -> str:
+    """What one grade was given of one video, from its videos_sent row. `now`
+    is why the next grade would not read it (video_plan), or ""."""
+    if video["why"]:
+        # A reason that was about this computer can be out of date by the time
+        # the page is opened: the reader installed, the setting turned on.
+        why = now if video["why"] in (VIDEO_OFF, VIDEO_NO_READER) else video["why"]
+        return (f"Not read for this grade: {why}." if why else
+                "Not read for this grade, but grading can read it now. Re-grade to send it.")
+    heard = ("its transcript" + (f" as far as {video['cut']}" if video["cut"] else "")
+             if video["lines"] else "")
+    if not video["frames"]:
+        given = f"{heard} alone. None of its still frames were sent"
+    elif not heard:
+        given = f"{_frames(video)}. No speech was heard in it"
+    else:
+        given = f"{heard} and {_frames(video)}"
+    return f"Graded from {given}. Watch it to check the score."
+
+
+def _note_from_before(entry: dict, videos: int, now: str) -> str:
+    """For a grade made before videos_sent was kept. Pictures past the eighth
+    were dropped on the way to the Claude CLI (past the fourth on the API), and
+    a third video's never got that far."""
+    reached = 4 if llm.backend_name() == "api" else 8
+    if int(entry.get("images_sent") or 0) > reached or videos > 2:
+        return ("Graded by an older version, which left out some of this student's "
+                "still frames." + ("" if now else " Re-grade to send them."))
+    return "Graded from its transcript and still frames. Watch it to check the score."
+
+
+def attach_video_notes(cfg: Config, extracted: dict, draft: dict) -> dict:
+    """The workspace's copy of each student, with a line on every downloaded
+    video: what the grade was given of it, or before there is one, what grading
+    will do with it. `video_unread` marks one the grade was given nothing of.
+    The stored extract is not modified."""
+    graded = (draft or {}).get("students") or {}
+    out = dict(extracted or {})
+    for uid, info in (extracted or {}).items():
+        plan = video_plan(cfg, info) if isinstance(info, dict) else []
+        if not plan:
+            continue
+        entry = graded.get(str(uid)) or {}
+        if not entry.get("videos_sent") and (entry.get("ai") or {}).get("videos_sent"):
+            entry = entry["ai"]        # Claude's grade, kept under the instructor's own
+        sent = {v["id"]: v for v in entry.get("videos_sent") or []}
+        notes = {}
+        for part, why in plan:
+            row = sent.get(videoread.key(part["path"]))
+            notes[id(part)] = {
+                "video_unread": bool(row and row["why"]),
+                "video_note": (
+                    video_note(row, why) if row
+                    else _note_from_before(entry, len(plan), why)
+                    if not sent and VIDEO_FLAG in (entry.get("flags") or [])
+                    else f"Grading leaves this one to you: {why}." if why
+                    else "Grading reads it as a transcript and still frames.")}
+        out[uid] = {**info, "parts": [{**p, **notes[id(p)]} if id(p) in notes else p
+                                      for p in info["parts"]]}
+    return out
+
+
+def video_needs(cfg: Config, extracted: dict) -> list[str]:
+    """The optional tool this assignment is waiting for, by its tools.py name."""
+    waiting = any(why == VIDEO_NO_READER for info in (extracted or {}).values()
+                  if isinstance(info, dict) for _part, why in video_plan(cfg, info))
+    return ["video_reader"] if waiting else []
+
+
+def video_handling(cfg: Config) -> str:
+    """What becomes of a student's video on this computer, for the question a
+    large sync asks before anyone decides to skip one."""
+    if not getattr(cfg, "video_grading", True):
+        return ("Video grading is switched off in config.json, so videos are only for "
+                "you to watch here. Nothing from them is sent to Claude.")
+    if not videoread.installed():
+        return ("The video reader is not installed on this computer, so for now videos "
+                "are only for you to watch here. Nothing from them is sent to Claude.")
+    return ("Grading sends Claude a transcript and still frames from each video, made on "
+            "this computer, and never the video itself. One you skip is left for you to watch.")
 
 
 def safe_filename(name: str, pseud, own_name: str = "") -> str:
@@ -1279,16 +1521,27 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     base = {"user_id": uid, "source": "claude",
             "graded_at": datetime.now().isoformat(timespec="seconds")}
 
+    # Which pictures go is settled first, because everything after it says so:
+    # the prompt, the grade and the page.
+    pseud = Pseudonymizer(students or [], enabled=cfg.pseudonymize)
+    images, entry = own_pictures(cfg, entry)
     # Claude takes no video, so a downloaded one is read into a transcript and
     # still frames first. Done here, per student, so a re-grade of one student
     # reads only that student's video; the reading is cached on disk.
-    if getattr(cfg, "video_grading", True) and entry.get("status") != "unsubmitted":
-        entry = read_videos(entry, progress, label)
+    if entry.get("status") != "unsubmitted":
+        entry = read_videos(cfg, entry, len(images), pseud, progress, label)
+    images += [Path(p) for p in entry.get("video_sheets") or []]
+    # Without the file names: a draft is keyed by user id and holds no names,
+    # because it travels to Canvas when an assignment is handed off.
+    video_record = ({"videos_sent": [{k: v for k, v in row.items() if k != "label"}
+                                     for row in entry["videos_sent"]]}
+                    if entry.get("videos_sent") else {})
 
     # A .blend-only or screenshot-only submission has no text but is still real
     # work, so "nothing to read" has to account for images too.
     has_work = (bool((entry.get("text") or "").strip())
-                or bool(entry.get("sheets")) or bool(entry.get("images")))
+                or bool(entry.get("sheets")) or bool(entry.get("images"))
+                or bool(entry.get("pictures_left_out")))
     if entry.get("status") == "unsubmitted" or not has_work:
         videos = entry.get("videos") or []
         elsewhere = [p.get("label") for p in entry.get("parts") or []
@@ -1307,9 +1560,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             reason = f"{elsewhere[0].lower()} - open it in SpeedGrader and grade it yourself"
             videos = elsewhere
         elif videos:
-            # Video is never sent to a model: it is the most expensive thing a
-            # student can turn in and the cheapest thing to watch. Say that
-            # plainly rather than reporting an empty submission.
+            # Nothing of it was read: video grading is off, the reader is not
+            # installed, or the file would not open. videos_sent says which.
+            # Say there is a video rather than reporting an empty submission.
             reason = f"{_plural(len(videos), 'video')} to watch - grade it yourself"
         else:
             reason = "submission has no readable text"
@@ -1338,6 +1591,7 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             "needs_human": True,
             "needs_human_reason": (reason if videos
                                    else reason + " - decide yourself whether it scores zero"),
+            **video_record,
         }
 
     # A document the sync could not read is not "no work": it is work the
@@ -1347,9 +1601,13 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     # the Word file. So: with little else to read there is no score at all,
     # only a plain reason; with real text beside the broken file the score is
     # drafted but held for a person (see below), and the push will not send it.
+    # The same goes for pictures none of which can be sent, with nothing else:
+    # Claude was told the work was in the attached images when there were none.
     broken = unreadable_documents(entry)
-    if broken and len((entry.get("text") or "").split()) < 40:
-        reason = ("could not read " + "; ".join(broken)
+    unseen = not images and not (entry.get("text") or "").strip()
+    if unseen or (broken and len((entry.get("text") or "").split()) < 40):
+        reason = (("could not read " + "; ".join(broken) if broken else
+                   f"{_plural(entry['pictures_left_out'], 'picture')} could not be sent to Claude")
                   + " - re-sync the assignment, then re-grade this student")
         _item(progress, label, "skipped", reason[:80], finished=True)
         # Left to the instructor because the work is only a link in a comment:
@@ -1364,10 +1622,11 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             "rationales": {},
             "comment": COMMENT_SUBMISSION_NOTE if remind else "",
             **({"post_comment": True} if remind else {}),
-            "flags": ["document could not be read"],
+            "flags": ["document could not be read" if broken else "picture could not be sent"],
             "confidence": "low",
             "needs_human": True,
             "needs_human_reason": reason,
+            **video_record,
         }
 
     quiz = entry.get("quiz") or {}
@@ -1381,26 +1640,7 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     settled = ({} if grade_written or not getattr(cfg, "motion_scoring", True)
                else motion.score(entry, rubric))
     prompt = build_prompt(assignment, rubric, entry, instructions, label,
-                          pseud=Pseudonymizer(students or [], enabled=cfg.pseudonymize),
-                          addressed=addressed, settled=settled)
-
-    # Student screenshots always go. The contact sheet does not, once the
-    # .blend has been read: the model was scoring the picture and missing
-    # facts the file already stated. blend_vision still sends the sheet when
-    # there is no scene report.
-    images: list[Path] = []
-    files_dir = Path(entry.get("_files_dir") or "")
-    if getattr(cfg, "blend_vision", True) and not blend_report_present(entry):
-        for name in (entry.get("sheets") or [])[:1]:
-            if files_dir:
-                images.append(files_dir / name)
-    for path in (entry.get("images") or []):
-        images.append(Path(path))
-    cap = int(getattr(cfg, "max_images_per_student", 8) or 8)
-    images = [p for p in images if p.is_file()][:cap]
-    # The video's frames come on top of the student's own pictures, not out of
-    # their allowance: a screenshot is never dropped to make room for a frame.
-    images += [Path(p) for p in entry.get("video_sheets") or [] if Path(p).is_file()]
+                          pseud=pseud, addressed=addressed, settled=settled)
 
     # Vision on opus is several times the price for no better judgment of whether
     # a chair looks like a chair. Never the other way round: see vision_model_for.
@@ -1427,7 +1667,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             result = llm.run(prompt if attempt == 1 else prompt + RETRY_NUDGE,
                                     model=model, timeout_s=cfg.claude_timeout_s,
                                     system=SYSTEM_PROMPT, images=images,
-                                    on_activity=activity)
+                                    on_activity=activity,
+                                    # The prompt names the frames by number.
+                                    numbered=bool(entry.get("video_sheets")))
         except llm.NotLoggedIn:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -1579,11 +1821,20 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
 
     confidence = ("low" if (repaired or missing)
                   else str(data.get("confidence") or "medium"))
-    if entry.get("videos_read"):
+    videos_read = [v for v in entry.get("videos_sent") or [] if not v["why"]]
+    if videos_read:
         # Read, not watched. Never more sure than that.
-        flags = [*flags, VIDEO_FLAG] if VIDEO_FLAG not in flags else flags
+        flag = (VIDEO_FLAG_NO_FRAMES if not any(v["frames"] for v in videos_read)
+                else VIDEO_FLAG if any(v["lines"] for v in videos_read)
+                else VIDEO_FLAG_NO_SPEECH)
+        flags = [*flags, flag] if flag not in flags else flags
         if confidence == "high":
             confidence = "medium"
+    if entry.get("videos"):
+        flags = [*flags, f"{_plural(len(entry['videos']), 'video')} to watch, "
+                         "not part of this grade"]
+    if entry.get("pictures_left_out"):
+        flags = [*flags, f"{_plural(entry['pictures_left_out'], 'picture')} not sent to Claude"]
     _item(progress, label, "scored", f"{total} pts", finished=True)
     out = {
         **base,
@@ -1597,7 +1848,9 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         "needs_human_reason": reason,
         "cost_usd": round(spend, 4),
         "model": model,
+        # Every one of these went: the call is refused rather than cut short.
         "images_sent": len(images),
+        **video_record,
         "humanized": edited,
     }
     if entry.get("comment_work"):
@@ -1663,9 +1916,7 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     if entry.get("unreadable"):
         lines.append("NOTE - not converted to text: " + "; ".join(entry["unreadable"]))
 
-    work = _work_for_model(entry, pseud) or "(nothing submitted)"
-    if len(work) > MAX_WORK_CHARS:
-        work = work[:MAX_WORK_CHARS] + "\n\n[...truncated for length...]"
+    work = _cut(_work_for_model(entry, pseud) or "(nothing submitted)")
     lines += ["", "## The student's work", work, ""]
 
     for turn in (history or [])[-6:]:

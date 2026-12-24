@@ -34,6 +34,9 @@ dependencies = [
 [project.optional-dependencies]
 # The PDF/UA engine. PyMuPDF is AGPL-3.0 or commercial -- see docs/THIRD-PARTY-NOTICES.md.
 pdf = ["pymupdf>=1.24", "pikepdf>=9.0", "fonttools>=4.50"]
+# Grading student videos: a transcript and still frames, made on this computer. Brings
+# PyAV. Not in requirements.lock, because each Python version needs a different build.
+video = ["faster-whisper>=1.0"]
 # The API-key backend used by a hosted (school) build. The local build uses the Claude CLI.
 api = ["anthropic>=1.0"]
 dev = ["pytest>=8.0"]

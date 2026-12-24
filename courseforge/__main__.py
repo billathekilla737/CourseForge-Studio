@@ -130,6 +130,9 @@ def cmd_doctor(cfg: Config) -> int:
                 print(f"                 install: {info['install']}")
 
     print()
+    print("\n                 ".join(_video_lines(cfg, found.get("video_reader") or {})))
+
+    print()
     try:
         from .server import App
         areas = App(cfg).area_status
@@ -149,6 +152,31 @@ def cmd_doctor(cfg: Config) -> int:
                                  if cfg.allow_canvas_writes else 'LOCKED OFF'}")
     print("\n" + ("All good." if ok else "Some checks failed -- see above."))
     return 0 if ok else 1
+
+
+def _video_lines(cfg: Config, reader: dict) -> list[str]:
+    """What doctor says about student videos. Never a failure: without the
+    reader they are graded by watching them, but it has to say so."""
+    from . import videoread
+    if not cfg.video_grading:
+        return ["Video grading  : OFF (video_grading is false in config.json)",
+                "Every student video is left for you to watch."]
+    if not reader.get("ok"):
+        return ["Video grading  : the video reader is not installed",
+                "Every student video is left for you to watch, and Claude is",
+                "given nothing from it.",
+                f"install: {reader.get('install')}"]
+    state = videoread.check()
+    if not state["ok"]:
+        return ["Video grading  : the video reader is installed but does not start",
+                state["detail"],
+                "Every student video is left for you to watch until it does.",
+                f"reinstall: python -m pip install --force-reinstall {videoread.PACKAGE}"]
+    return [f"Video grading  : on, from a transcript and still frames  ({videoread.PACKAGE} "
+            f"{reader.get('version')})",
+            "speech model: downloaded" if state["model"] else
+            "speech model: not here yet. The first video with sound downloads it",
+            *([] if state["model"] else ["from huggingface.co, which this computer has to be able to reach."])]
 
 
 def cmd_courses(cfg: Config) -> int:
@@ -186,7 +214,7 @@ def cmd_tools(cfg: Config, install: bool = False, yes: bool = False,
         print("\nOr let this do the ones a package manager knows about:")
         print("  python -m courseforge tools --install --yes")
     else:
-        print("\nEverything optional is here.")
+        print("\nNothing is missing.")
     return 0
 
 

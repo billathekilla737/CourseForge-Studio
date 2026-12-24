@@ -11,13 +11,11 @@ imported lazily so the local build never needs it.
 """
 from __future__ import annotations
 
-import base64
 import os
 import time
-from pathlib import Path
 from typing import Callable
 
-from .claude_cli import ClaudeError, ClaudeResult, NotLoggedIn, parse_json_ex
+from .claude_cli import ClaudeError, ClaudeResult, NotLoggedIn, image_blocks, parse_json_ex
 
 # Aliases the UI offers -> current model ids. Overridable via Config.api_models.
 DEFAULT_MODELS = {
@@ -32,8 +30,6 @@ PRICES = {
     "claude-haiku-4-5": (1.0, 5.0),
 }
 MAX_TOKENS = 16000
-MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-         ".gif": "image/gif", ".webp": "image/webp"}
 
 
 def _client(cfg):
@@ -56,31 +52,18 @@ def resolve_model(alias: str, cfg=None) -> str:
     return table.get((alias or "opus").lower(), alias)
 
 
-def _image_block(path: Path) -> dict | None:
-    media = MEDIA.get(path.suffix.lower())
-    if not media:
-        return None
-    data = path.read_bytes()
-    if len(data) > 3_500_000:
-        return None
-    return {"type": "image", "source": {"type": "base64", "media_type": media,
-                                        "data": base64.standard_b64encode(data).decode("ascii")}}
-
-
 def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         system: str | None = None, expect_json: bool = True,
         images: list | None = None,
-        on_activity: Callable[[dict], None] | None = None, cfg=None) -> ClaudeResult:
+        on_activity: Callable[[dict], None] | None = None, cfg=None,
+        numbered: bool = False) -> ClaudeResult:
     import anthropic
 
     client = _client(cfg)
     model_id = resolve_model(model, cfg)
-    content: list[dict] = []
-    for img in (images or [])[:4]:
-        block = _image_block(Path(img))
-        if block:
-            content.append(block)
-    content.append({"type": "text", "text": prompt})
+    # The same blocks the CLI backend sends, so a prompt that says which
+    # pictures are attached is right on either one.
+    content = [*image_blocks(images, numbered), {"type": "text", "text": prompt}]
 
     kwargs = dict(model=model_id, max_tokens=MAX_TOKENS,
                   messages=[{"role": "user", "content": content}])

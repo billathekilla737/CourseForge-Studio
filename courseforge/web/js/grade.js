@@ -3327,7 +3327,7 @@ function askLargeDownload(info, opts = {}) {
       over ${esc(sizeText(info.limit_bytes))}, ${esc(sizeText(info.over_limit_bytes))} together.` : ''}</p>
     ${free == null ? '' : `<p class="hint">Free on this computer: ${esc(sizeText(free))}.${
       fits ? '' : ' Not enough to download everything.'}</p>`}
-    <p class="hint">Videos are only for you to watch here; they are never sent to Claude.
+    <p class="hint">${esc(info.videos || '')}
       A skipped file stays listed on the student's card, and Re-sync asks again.</p>
     <div class="foot"><span class="spacer"></span>
       <button class="btn" id="dlCancel" type="button">Not now</button>
@@ -5528,8 +5528,8 @@ function renderRoster() {
       ? `<span class="tag warn" title="${esc((e.late_penalty && e.late_penalty.summary) || '')}">−${num(lateOff(e))}</span>`
       : ((e && e.late_penalty && e.late_penalty.waived)
         ? `<span class="tag" title="${esc(e.late_penalty.summary || '')}">late waived</span>` : '');
-    // Video never gets an automatic score, so the roster has to say which rows
-    // are waiting on someone to sit and watch them.
+    // A video is graded from a transcript and still frames at best, and not at
+    // all when it could not be read, so the roster says who handed one in.
     const vidMark = (s.videos || []).length
       ? `<span class="vidMark" title="${esc((s.videos || []).join(', '))} — plays in the work pane">▶</span>` : '';
     // Is this grade in Canvas, and can the student see it? Quiet glyph: the
@@ -6239,6 +6239,7 @@ function curveSteps(e) {
 
 function noScoreNote(s, e) {
   const why = unscoredReason(s, e);
+  const unread = [...new Set((s.parts || []).filter(p => p.video_unread).map(p => p.video_note))];
   return `<div class="callout" style="margin-bottom:14px"><b>No score:
     ${esc(why)}.</b> This is not a zero. It is left out of the class average, the
     letter grades and the rubric analysis, and it is not pushed to Canvas.
@@ -6246,7 +6247,9 @@ function noScoreNote(s, e) {
       ? 'Whether a missing submission earns a zero is your call: set it below, or let your Canvas missing-submission policy handle it.'
       : why === LATE_TURN_IN
         ? 'This came in after the last grading run. Grade this student, or score it by hand.'
-        : 'Open the submitted work and score it by hand, or re-sync if the file should have been readable.'}</div>`;
+        : unread.length
+          ? `${esc(unread.join(' '))} To score it by hand, watch the submitted work.`
+          : 'Open the submitted work and score it by hand, or re-sync if the file should have been readable.'}</div>`;
 }
 
 function aiDeltaNote(e) {
@@ -6487,12 +6490,11 @@ function blendCard(p) {
 }
 
 /* --------------------------------------------------------------- video */
-/* A screen recording is graded by watching it, not by reading it, so the only
-   job here is to make watching fast: it plays in place, seeks against a byte
-   range off local disk, and remembers nothing about the grade. Nothing on this
-   card is ever sent to Claude -- video is by far the most expensive thing a
-   student can submit and the cheapest thing to watch, so the tool watches
-   nothing and says so. */
+/* Claude takes no video. The file stays on this computer, and grading sends a
+   transcript and still frames made from it here, unless video_grading is false.
+   So a score from one is a score to check, and the card makes checking fast: it
+   plays in place, seeks against a byte range off local disk, and says what the
+   grade was given (video_note, written by grader.py from what was sent). */
 const VIDEO_RATES = [1, 1.25, 1.5, 2];
 
 /* Mirrors VIDEO_EXT and VIDEO_PLAYABLE in extract.py. Kept here as well because
@@ -6506,9 +6508,9 @@ function isVideoPart(p) {
   return p.kind === 'video' || (!!p.path && VIDEO_RE.test(p.path));
 }
 
-/* What the grader read from this video: the transcript made on this computer.
-   A time jumps the player there, so a line in a rationale can be checked in
-   seconds. Shown only once the video has been read. */
+/* The transcript made on this computer. A time jumps the player there, so a
+   line in a rationale can be checked in seconds. Shown only once the video has
+   been read. How much of it a grade was given is in the card's note. */
 function clockText(sec) {
   const s = Math.max(0, Math.floor(+sec || 0));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), r = s % 60;
@@ -6517,16 +6519,13 @@ function clockText(sec) {
 function transcriptBlock(p) {
   if (!Array.isArray(p.transcript)) return '';
   const lines = p.transcript;
-  const head = lines.length
-    ? `Transcript · ${lines.length} ${lines.length === 1 ? 'line' : 'lines'}`
-    : 'No speech heard';
+  if (!lines.length) return '<div class="vidTranscript">No speech heard</div>';
   return `<details class="vidTranscript">
-    <summary>${head} <span class="wc">made on this computer, can mis-hear words ·
-      graded with ${num(p.read_frames || 0)} still frames</span></summary>
-    ${lines.length ? `<div class="tsLines">${lines.map(t =>
+    <summary>Transcript · ${lines.length} ${lines.length === 1 ? 'line' : 'lines'}
+      <span class="wc">made on this computer, can mis-hear words</span></summary>
+    <div class="tsLines">${lines.map(t =>
       `<div class="tsLine"><button class="tsJump" type="button" data-t="${+t.start || 0}"
-        title="Play from here">${clockText(t.start)}</button> ${esc(t.text || '')}</div>`).join('')}</div>`
-      : '<div class="hint" style="padding:6px 0">The grader went by the still frames alone.</div>'}
+        title="Play from here">${clockText(t.start)}</button> ${esc(t.text || '')}</div>`).join('')}</div>
   </details>`;
 }
 
@@ -6542,6 +6541,7 @@ function videoCard(p) {
   const playable = d.playable != null ? d.playable : VIDEO_PLAYABLE_RE.test(name);
   const head = `<h4>${esc(p.label)} <span class="wc">video${
     size ? ' · ' + size : ''}</span></h4>`;
+  const said = p.video_note ? `<span class="videoNote">${esc(p.video_note)}</span>` : '';
 
   if (!playable) {
     return `<div class="workSec videoCard">${head}
@@ -6549,6 +6549,7 @@ function videoCard(p) {
         cannot play. Download it and open it in a desktop player, or watch it in
         SpeedGrader.
         <div class="videoBar" style="margin-top:9px">
+          ${said}<span class="spacer" style="flex:1"></span>
           <a class="btn sm" href="${url}&amp;dl=1" download>Download</a>
         </div></div>${transcriptBlock(p)}</div>`;
   }
@@ -6562,9 +6563,7 @@ function videoCard(p) {
           `<button class="btn sm${r === 1 ? ' on' : ''}" data-rate="${r}"
             >${r}x</button>`).join('')}</span>
         <span class="spacer" style="flex:1"></span>
-        <span class="videoNote">${Array.isArray(p.transcript)
-          ? 'graded from its transcript and still frames — watch to check the score'
-          : 'grading reads it as a transcript and still frames'}</span>
+        ${said}
         <a class="btn sm" href="${url}&amp;dl=1" download>Download</a>
       </div>
     </div>${transcriptBlock(p)}</div>`;
@@ -7020,6 +7019,7 @@ function renderWork(s, e) {
         ${s.filenames.map(f => esc(decodeURIComponent(f))).join('<br>')}</div></div>`;
     }
     const seenPdf = new Set();
+    let needsShown = false;
     (s.parts || []).forEach(p => {
       if (s.quiz_review && s.quiz_review.length) {
         const stub = (p.text || '').trim();
@@ -7071,6 +7071,10 @@ function renderWork(s, e) {
                  && /Canvas Studio/.test(p.label || '')) {
         body += studioCard(p, s);
       } else if (isVideoPart(p)) {
+        if ((S.ws.needs || []).length && !needsShown) {
+          needsShown = true;
+          body += '<div class="workSec" id="videoNeeds"></div>';
+        }
         body += videoCard(p);
       } else if (p.kind === 'blend') {
         body += blendCard(p);
@@ -7113,8 +7117,21 @@ function renderWork(s, e) {
   wirePdf(host);
   wireViewers(host);
   wireVideos(host);
+  const needs = host.querySelector('#videoNeeds');
+  if (needs) needCards(S.ws.needs, needs, { found: reloadWork });
   wireStudio(host);
   host.scrollTop = 0;
+}
+
+/* The same assignment, read again and drawn where it is. */
+async function reloadWork() {
+  const ids = S.ids;
+  try {
+    const ws = await api(`/a/${ids.courseId}/${ids.assignmentId}`);
+    if (S.ids !== ids) return;
+    S.ws = ws;
+    render();
+  } catch (err) { setStatus('could not reload: ' + err.message, 'err'); }
 }
 
 /* ----------------------------------------------------------------- events */

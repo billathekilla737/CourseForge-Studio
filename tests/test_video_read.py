@@ -1,5 +1,9 @@
 """A video is graded from what a model can read: a transcript made on this
-computer and still frames on contact sheets. Never watched, and it says so."""
+computer and still frames on contact sheets. Never watched, and it says so.
+
+These read a real video, so they need the optional reader (faster-whisper, the
+`video` extra) and are skipped without it. What is sent, and what is said about
+it, is tested without: test_picture_payload.py and test_video_told.py."""
 import os
 import tempfile
 import time
@@ -31,6 +35,7 @@ def make_video(path: Path, seconds: int = 3, fps: int = 10) -> Path:
     return path
 
 
+@unittest.skipUnless(videoread.installed(), "the video reader is not installed")
 class Fixture(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -76,8 +81,9 @@ class AVideoIsRead(Fixture):
     def test_not_a_video(self):
         bad = self.adir / "files" / "7_bad.mp4"
         bad.write_bytes(b"not a video")
-        with self.assertRaises(videoread.Unreadable):
+        with self.assertRaises(videoread.Unreadable) as caught:
             videoread.read(bad, self.root)
+        self.assertNotIn("7_bad", str(caught.exception), "the reason is kept with the grade")
 
     def test_transcript_text(self):
         text = videoread.as_text("clip.mp4", videoread.read(self.video, self.root))

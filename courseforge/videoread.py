@@ -12,10 +12,15 @@ prompt says so, and the grade says it came from a reading of the video.
 
 Both are slow next to everything else the grader does, so they are kept beside
 the assignment in video/ and redone only when the file changes.
+
+The libraries are optional (`video` in pyproject.toml, `video_reader` in
+tools.py). Without them every video is left for the instructor to watch.
 """
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata
+import importlib.util
 import json
 import threading
 from pathlib import Path
@@ -25,14 +30,47 @@ FRAMES = 36                    # spread evenly through the video
 GRID = 3                       # 3 x 3 frames on each contact sheet
 TILE_W = 512                   # wide enough to read on-screen text in a game UI
 MAX_SECONDS = 3 * 60 * 60      # past this it is not a class video; leave it to a person
-WHISPER_MODEL = "base"         # already on this machine; small and quick on a CPU
+WHISPER_MODEL = "base"         # small and quick on a CPU; downloaded on first use
+PACKAGE = "faster-whisper"     # what pip installs; PyAV (av) comes with it
+LIBRARIES = ("faster_whisper", "av")
 
 _whisper = None
 _whisper_lock = threading.Lock()
 
 
 class Unreadable(RuntimeError):
-    """The file could not be opened as video."""
+    """The video could not be read. The message says why in a few words, and
+    never names the file: it is kept with the grade, and students name files
+    after themselves."""
+
+
+def installed() -> bool:
+    """Whether this computer has the libraries that read video. Looks without
+    loading them, because the page asks each time an assignment is opened."""
+    return all(importlib.util.find_spec(name) for name in LIBRARIES)
+
+
+def version() -> str:
+    try:
+        return importlib.metadata.version(PACKAGE)
+    except importlib.metadata.PackageNotFoundError:
+        return ""
+
+
+def check() -> dict:
+    """For doctor. Unlike installed(), this loads the libraries, so ones that
+    are there but broken say so, and looks for the speech model on disk."""
+    try:
+        import av  # noqa: F401
+        import faster_whisper
+    except Exception as exc:                      # noqa: BLE001  a missing DLL, say
+        return {"ok": False, "detail": f"{type(exc).__name__}: {exc}", "model": False}
+    try:
+        folder = faster_whisper.download_model(WHISPER_MODEL, local_files_only=True)
+        model = (Path(folder) / "model.bin").is_file()
+    except Exception:                             # noqa: BLE001  not downloaded yet
+        model = False
+    return {"ok": True, "detail": "", "model": model}
 
 
 def _stamp(seconds: float) -> str:
@@ -47,10 +85,14 @@ def _sig(path: Path) -> str:
     return f"{VERSION}:{st.st_size}:{st.st_mtime_ns}"
 
 
+def key(video) -> str:
+    """A short id for one file, the same on every computer that has it."""
+    return hashlib.sha1(Path(video).name.encode("utf-8")).hexdigest()[:10]
+
+
 def cache_dir_for(video: Path, root: Path) -> Path:
     """video/<stem>-<hash>/ under the assignment: one folder per file."""
-    digest = hashlib.sha1(str(video.name).encode("utf-8")).hexdigest()[:10]
-    return root / f"{video.stem[:40]}-{digest}"
+    return root / f"{video.stem[:40]}-{key(video)}"
 
 
 def cached(video: Path, root: Path) -> dict | None:
@@ -60,7 +102,10 @@ def cached(video: Path, root: Path) -> dict | None:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
         if meta.get("sig") != _sig(video):
             return None
-        meta["sheets"] = [str(meta_path.parent / name) for name in meta.get("sheets") or []]
+        sheets = [meta_path.parent / name for name in meta.get("sheets") or []]
+        if not all(sheet.is_file() for sheet in sheets):
+            return None                           # cleared out by hand: read it again
+        meta["sheets"] = [str(sheet) for sheet in sheets]
         return meta
     except (OSError, ValueError):
         return None
@@ -79,20 +124,23 @@ def _frames(video: Path, count: int) -> tuple[float, list]:
     try:
         container = av.open(str(video))
     except Exception as exc:                      # noqa: BLE001
-        raise Unreadable(f"could not open {video.name}: {exc}") from None
+        # Not str(exc), which has the whole path in it.
+        raise Unreadable("the file could not be opened as video ("
+                         f"{getattr(exc, 'strerror', None) or type(exc).__name__})") from None
     with container:
         streams = [s for s in container.streams if s.type == "video"]
         if not streams:
-            raise Unreadable(f"{video.name} has no picture")
+            raise Unreadable("the file has sound but no picture")
         stream = streams[0]
         if stream.duration and stream.time_base:
             duration = float(stream.duration * stream.time_base)
         else:
             duration = float(container.duration or 0) / 1_000_000
         if duration <= 0:
-            raise Unreadable(f"could not tell how long {video.name} is")
+            raise Unreadable("the file does not say how long it is")
         if duration > MAX_SECONDS:
-            raise Unreadable(f"{video.name} is {_stamp(duration)} long")
+            raise Unreadable(f"it is {_stamp(duration)} long, and the limit is "
+                             f"{_stamp(MAX_SECONDS)}")
         # Centre of each slice, so the first frame is not a black title card
         # and the last is not the stop-recording click.
         wanted = [duration * (i + 0.5) / count for i in range(count)]
@@ -110,7 +158,7 @@ def _frames(video: Path, count: int) -> tuple[float, list]:
             except Exception:                     # noqa: BLE001  one bad seek is one gap
                 continue
         if not out:
-            raise Unreadable(f"no frames could be read from {video.name}")
+            raise Unreadable("no picture in it could be read")
         return duration, out
 
 
@@ -146,7 +194,13 @@ def _model():
     global _whisper
     if _whisper is None:
         from faster_whisper import WhisperModel
-        _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+        try:
+            _whisper = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+        except Exception as exc:                  # noqa: BLE001  offline, or blocked
+            raise Unreadable(
+                "the speech model could not be loaded; the first video downloads it, so "
+                f"this computer has to be able to reach huggingface.co ({type(exc).__name__})"
+            ) from exc
     return _whisper
 
 
@@ -195,18 +249,50 @@ def read(video: Path, root: Path, progress=None) -> dict:
     return cached(video, root) or meta
 
 
-def as_text(label: str, reading: dict) -> str:
-    """The transcript as the grader's prompt and the work pane read it."""
-    head = (f"## Video: {label} ({_stamp(reading.get('duration') or 0)} long, "
-            f"{reading.get('frames', 0)} still frames on the attached sheets)")
-    lines = [f"[{_stamp(t['start'])}] {t['text']}" for t in reading.get("transcript") or []]
+def pick_sheets(reading: dict, count: int) -> tuple[list[str], int]:
+    """`count` of a video's contact sheets, and how many frames are on them.
+
+    When they cannot all go, the ones that do are spread over the whole video:
+    its opening minutes are the least telling part to be left with.
+    """
+    sheets, frames = reading.get("sheets") or [], int(reading.get("frames") or 0)
+    count = max(0, min(count, len(sheets)))
+    picked = [int((i + 0.5) * len(sheets) / count) for i in range(count)]
+    per = GRID * GRID
+    return ([sheets[i] for i in picked],
+            sum(max(0, min(per, frames - per * i)) for i in picked))
+
+
+def spoken(reading: dict, limit: int = 0) -> tuple[list[str], str]:
+    """The transcript as timed lines, and the time it stops at when more was
+    said than `limit` characters hold ("" when all of it is there)."""
+    lines, used = [], 0
+    for said in reading.get("transcript") or []:
+        line = f"[{_stamp(said['start'])}] {said['text']}"
+        used += len(line) + 1
+        if limit and used > limit:
+            return lines, _stamp(said["start"])
+        lines.append(line)
+    return lines, ""
+
+
+def as_text(label: str, reading: dict, frames: str = "", limit: int = 0) -> str:
+    """The transcript as the grader's prompt reads it. `frames` says which of
+    the attached pictures show this video. Only the caller knows that: it
+    depends on what else is being sent."""
+    head = (f"## Video: {label} ({_stamp(reading.get('duration') or 0)} long"
+            + (f"; {frames}" if frames else "") + ")")
+    lines, cut = spoken(reading, limit)
+    if cut:
+        lines.append(f"[transcript cut at {cut} for length; the video goes on]")
     body = "\n".join(lines) if lines else "(no speech was heard in this video)"
     return f"{head}\nTranscript of the audio:\n{body}"
 
 
 def attach_cached(extracted: dict, root: Path) -> dict:
     """Each video part that has been read gets its transcript, for the work
-    pane. Nothing is computed here; the stored extract is not modified."""
+    pane. Nothing is computed here; the stored extract is not modified. How
+    many frames a grade was given is in the grade (`videos_sent`), not here."""
     if not extracted or not root.is_dir():
         return extracted
     out = dict(extracted)
@@ -220,8 +306,7 @@ def attach_cached(extracted: dict, root: Path) -> dict:
                 path = Path(part["path"])
                 hit = cached(path, root) if path.is_file() else None
                 if hit:
-                    part = {**part, "transcript": hit.get("transcript") or [],
-                            "read_frames": hit.get("frames", 0)}
+                    part = {**part, "transcript": hit.get("transcript") or []}
                     changed = True
             parts.append(part)
         if changed:

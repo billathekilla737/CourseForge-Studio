@@ -183,7 +183,11 @@ IMAGE_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
                ".jpe": "image/jpeg", ".jfif": "image/jpeg",
                ".webp": "image/webp", ".gif": "image/gif"}
 MAX_IMAGE_BYTES = 3_500_000        # base64 inflates 4/3 against the 5 MB API limit
-MAX_IMAGES = 8
+# Pictures in one message, on either backend (claude_api uses this one too).
+# Past twenty the API holds every picture in the request to a smaller size, and
+# twenty is room for eight of a student's own pictures plus the four contact
+# sheets of each of three videos.
+MAX_IMAGES = 20
 
 
 def _shrink_image(path: Path) -> tuple[bytes, str] | None:
@@ -220,18 +224,69 @@ def _image_block(path: Path) -> dict | None:
                        "data": base64.b64encode(raw).decode("ascii")}}
 
 
-def _stream_payload(prompt: str, images: list[Path]) -> str:
+def _usable_image(path: Path) -> bool:
+    """True when _image_block would return a block. Reads the file only when it
+    has to be converted or shrunk first."""
+    try:
+        size = path.stat().st_size if path.is_file() else 0
+    except OSError:
+        return False
+    if path.suffix.lower() in IMAGE_MEDIA and 0 < size <= MAX_IMAGE_BYTES:
+        return True
+    return size > 0 and _shrink_image(path) is not None
+
+
+def sendable(images, limit: int = MAX_IMAGES) -> list[Path]:
+    """The pictures out of `images` that one message can carry: the first
+    `limit` that can be sent at all, in order.
+
+    A prompt that says which pictures are attached is written from this list,
+    and the same list is handed to run(). Picking them anywhere else is how a
+    prompt came to describe a video's frames that were never sent.
+    """
+    out: list[Path] = []
+    for path in map(Path, images or []):
+        if len(out) >= min(limit, MAX_IMAGES):
+            break
+        if _usable_image(path):
+            out.append(path)
+    return out
+
+
+def image_blocks(images, numbered: bool = False) -> list[dict]:
+    """A content block for every picture handed in, in order, or an error.
+
+    Never fewer than were handed in. The prompt has already said how many
+    pictures there are and what each one is, so leaving one out quietly has the
+    model grading something it was not shown.
+
+    `numbered` puts "Picture 1:" and so on ahead of each, for a prompt that
+    refers to them that way. It is what the API documents for several images.
+    The error has no file name in it: a failed grade is saved with its reason,
+    and students name files after themselves.
+    """
+    paths = [Path(p) for p in images or []]
+    if len(paths) > MAX_IMAGES:
+        raise ClaudeError(f"{len(paths)} pictures were handed to one message, "
+                          f"which can carry {MAX_IMAGES}.")
+    blocks = []
+    for n, path in enumerate(paths, start=1):
+        block = _image_block(path)
+        if block is None:
+            raise ClaudeError(f"Picture {n} of {len(paths)} could not be sent.")
+        if numbered:
+            blocks.append({"type": "text", "text": f"Picture {n}:"})
+        blocks.append(block)
+    return blocks
+
+
+def _stream_payload(prompt: str, images: list[Path], numbered: bool = False) -> str:
     """One NDJSON user message carrying the images and the prompt.
 
     Images first, then the text: that ordering is what the API documents for
     image-plus-question and it measurably helps.
     """
-    content: list[dict] = []
-    for path in images[:MAX_IMAGES]:
-        block = _image_block(path)
-        if block:
-            content.append(block)
-    content.append({"type": "text", "text": prompt})
+    content = [*image_blocks(images, numbered), {"type": "text", "text": prompt}]
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
@@ -359,7 +414,7 @@ def _consume(proc: subprocess.Popen, stdin_text: str, timeout_s: int,
 
 def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
             system: str | None, on_activity: Callable[[dict], None] | None,
-            partial: bool) -> tuple[str, str, int]:
+            partial: bool, numbered: bool = False) -> tuple[str, str, int]:
     """Launch one `claude -p` and return (stdout, stderr, returncode)."""
     tag = getattr(_OWNER, "tag", None)
     with _ACTIVE_LOCK:
@@ -374,7 +429,7 @@ def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
            "--strict-mcp-config", "--setting-sources", "user"]
     if images:
         cmd += ["--input-format", "stream-json"]
-        stdin_text = _stream_payload(prompt, images)
+        stdin_text = _stream_payload(prompt, images, numbered)
     else:
         stdin_text = prompt
     # Images already require stream-json; a watching caller needs it too, so it
@@ -439,13 +494,16 @@ def _rejected_flag(out: str, err: str) -> bool:
 def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         system: str | None = None, expect_json: bool = True,
         images: list[Path] | None = None,
-        on_activity: Callable[[dict], None] | None = None) -> ClaudeResult:
+        on_activity: Callable[[dict], None] | None = None,
+        numbered: bool = False) -> ClaudeResult:
     """Run one non-interactive Claude turn and return its output.
 
     With `images`, the call switches to stream-json input so the pictures ride
     along as base64 content blocks. That is both cheaper than granting the Read
     tool (measured: +$0.001 vs +$0.02 per call) and safer, since no tool access
-    and no directory is handed to the model at all.
+    and no directory is handed to the model at all. Every picture is sent or
+    the call is refused (image_blocks); choose them with sendable(). `numbered`
+    labels each one, for a prompt that refers to pictures by number.
 
     With `on_activity`, output is read as it arrives and the callback is handed
     {"phase", "chars", "thinking_tokens"} several times a second, so a caller
@@ -453,15 +511,14 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
     before.
     """
     images = [Path(p) for p in (images or [])]
-    images = [p for p in images if p.is_file()]
 
     try:
         out, err, code = _invoke(prompt, images, model, timeout_s, system,
-                                 on_activity, partial=True)
+                                 on_activity, partial=True, numbered=numbered)
     except _NoPartialSupport:
         # Older CLI: same call, coarser updates (no per-token deltas).
         out, err, code = _invoke(prompt, images, model, timeout_s, system,
-                                 on_activity, partial=False)
+                                 on_activity, partial=False, numbered=numbered)
 
     stdout = (out or "").strip()
     stderr = (err or "").strip()

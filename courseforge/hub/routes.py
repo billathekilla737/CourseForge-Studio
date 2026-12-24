@@ -127,13 +127,13 @@ def ledger_rows(req):
 
 
 # Which install_plan row gets a tool that an "Install X to enable" card names.
-# The Python libraries all arrive in one pip call, so several card names lead
-# to the same row.
+# The PDF and Office libraries all arrive in one pip call, so several card names
+# lead to the same row.
 INSTALL_ROW = {
     "tesseract": "tesseract", "java": "java", "verapdf": "verapdf",
     "pymupdf": "python", "pikepdf": "python", "fonttools": "python",
     "pypdf": "python", "python_pptx": "python", "python_docx": "python",
-    "pillow": "python", "pdf_engine": "python",
+    "pillow": "python", "pdf_engine": "python", "video_reader": "video_reader",
 }
 
 

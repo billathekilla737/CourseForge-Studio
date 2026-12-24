@@ -180,8 +180,10 @@
   /* -------------------------------------------------------- install cards */
   /* One card per missing tool: what is missing, what it enables, how to
      install it, and Check again. `tools` is the /api/health tools dict, or a
-     list of names looked up in the current S.health.tools. */
-  function needCards(tools, host) {
+     list of names looked up in the current S.health.tools. `opts.found` is
+     called once a tool that was missing is here, for a page that has more to
+     change than the card. */
+  function needCards(tools, host, opts = {}) {
     const fresh = (S.health && S.health.tools) || {};
     const names = Array.isArray(tools) ? tools : Object.keys(tools || {});
     const dict = Array.isArray(tools) ? {} : (tools || {});
@@ -200,6 +202,11 @@
         </span>
       </div>`).join('')}</div>`;
     host = el(host);
+    const recheck = name => {
+      needCards(names, host, opts);
+      const now = ((S.health && S.health.tools) || {})[name];
+      if (opts.found && now && now.ok) opts.found(name);
+    };
     if (host) {
       host.innerHTML = html;
       /* Installing a tool is not a Canvas write, so the server does not refuse
@@ -222,7 +229,7 @@
               if (out && out.tools) S.health = { ...(S.health || {}), tools: out.tools };
               setStatus((out && out.sentence_done) || 'done',
                 (out && (out.installed || []).length) ? 'ok' : 'err');
-              needCards(names, host);
+              recheck(name);
             }), { title: `Install ${label}?`, verb: 'Yes, install it',
             note: 'This changes this computer, not Canvas.' });
         };
@@ -236,7 +243,7 @@
           const still = ((S.health && S.health.tools) || {})[btn.dataset.check];
           setStatus(still && still.ok ? btn.dataset.check + ' found' : btn.dataset.check + ' still missing',
             still && still.ok ? 'ok' : 'err');
-          needCards(names, host);
+          recheck(btn.dataset.check);
         };
       });
     }

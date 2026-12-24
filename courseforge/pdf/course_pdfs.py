@@ -48,7 +48,7 @@ from . import fastlane as engine
 
 AREA = "pdf"
 MAX_ALT = 110
-DESCRIBE_BATCH = 10          # pictures per model call
+DESCRIBE_BATCH = min(10, llm.MAX_IMAGES)   # pictures per model call
 DESCRIBE_PARALLEL = 4        # calls in flight
 FETCH_PARALLEL = 6           # downloads at a time (pre-signed urls, no token)
 UPLOAD_PARALLEL = 6          # multipart uploads at a time; slots stay serial

@@ -71,6 +71,11 @@ def _module(name: str, pip: str, enables: str, label: str = "") -> dict:
                 "install": f"python -m pip install {pip}"}
 
 
+def wants_video(cfg=None) -> bool:
+    """Whether this computer grades video at all, and so needs the reader."""
+    return bool(getattr(cfg, "video_grading", True))
+
+
 def detect(cfg=None) -> dict:
     """Probe everything once. Cheap enough to run on every /api/health."""
     out: dict[str, dict] = {}
@@ -126,6 +131,17 @@ def detect(cfg=None) -> dict:
     out["python_docx"] = _module("docx", "python-docx", "Word remediation")
     out["pillow"] = _module("PIL", "pillow", "Thumbnails and contact sheets")
     out["anthropic"] = _module("anthropic", "anthropic", "The API-key backend (hosted build only)")
+    # Found without importing it, unlike the ones above: loading its speech
+    # engine is slow, and this runs on every /api/health. doctor loads it.
+    from . import videoread
+    here = videoread.installed()
+    out["video_reader"] = {
+        "label": "the video reader", "ok": here,
+        "version": videoread.version() if here else "",
+        "enables": "Video grading: a transcript and still frames from each student's video"
+                   + ("" if wants_video(cfg) else " (switched off: video_grading is false)"),
+        "install": f"python -m pip install {videoread.PACKAGE}",
+    }
 
     # --- claude cli -----------------------------------------------------------------
     claude = shutil.which("claude") or str(Path.home() / ".local" / "bin" / "claude.exe")
@@ -154,7 +170,7 @@ def detect(cfg=None) -> dict:
             winget_ok if name in ("tesseract", "java")
             else True if name in ("verapdf", "pymupdf", "pikepdf", "fonttools",
                                   "pypdf", "python_pptx", "python_docx",
-                                  "pillow", "pdf_engine")
+                                  "pillow", "pdf_engine", "video_reader")
             else False)
     return out
 
@@ -215,6 +231,13 @@ def install_plan(cfg=None) -> dict:
         pkgs = " ".join(names.get(k, k) for k in missing_py)
         rows.append({"tool": "python", "label": "Python libraries", "how": "pip",
                      "package": pkgs, "command": f"{sys.executable} -m pip install {pkgs}"})
+    if wants_video(cfg) and not found.get("video_reader", {}).get("ok"):
+        # A row of its own, not one more name in the pip call above: it is by
+        # far the biggest of them, and it failing must not take the rest along.
+        from . import videoread
+        rows.append({"tool": "video_reader", "label": f"Video reader ({videoread.PACKAGE})",
+                     "how": "pip", "package": videoread.PACKAGE,
+                     "command": f"{sys.executable} -m pip install {videoread.PACKAGE}"})
     return {"winget": winget_ok, "rows": rows, "found": found}
 
 

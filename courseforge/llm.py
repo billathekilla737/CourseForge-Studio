@@ -16,7 +16,8 @@ from __future__ import annotations
 from typing import Callable
 
 from . import claude_cli
-from .claude_cli import ClaudeError, ClaudeResult, NotLoggedIn  # noqa: F401  (re-exported)
+from .claude_cli import (MAX_IMAGES, ClaudeError, ClaudeResult,  # noqa: F401  (re-exported)
+                         NotLoggedIn, sendable)
 
 _cfg = None
 
@@ -35,14 +36,18 @@ def backend_name() -> str:
 def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         system: str | None = None, expect_json: bool = True,
         images: list | None = None,
-        on_activity: Callable[[dict], None] | None = None) -> ClaudeResult:
+        on_activity: Callable[[dict], None] | None = None,
+        numbered: bool = False) -> ClaudeResult:
+    """One model call. Either backend sends every picture in `images` or
+    refuses the call: at most MAX_IMAGES, chosen with sendable()."""
     if backend_name() == "api":
         from . import claude_api
         return claude_api.run(prompt, model=model, timeout_s=timeout_s, system=system,
                               expect_json=expect_json, images=images,
-                              on_activity=on_activity, cfg=_cfg)
+                              on_activity=on_activity, cfg=_cfg, numbered=numbered)
     return claude_cli.run(prompt, model=model, timeout_s=timeout_s, system=system,
-                          expect_json=expect_json, images=images, on_activity=on_activity)
+                          expect_json=expect_json, images=images,
+                          on_activity=on_activity, numbered=numbered)
 
 
 def doctor() -> dict:

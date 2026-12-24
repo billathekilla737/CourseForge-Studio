@@ -3,8 +3,9 @@
 Handles Canvas RCE HTML, Word (.docx, including text boxes), PowerPoint
 (.pptx), Excel (.xlsx), PDF (text, or page images when it is a scan), plain
 text, code, and screenshots (.png, .jpg, .jpeg, .webp, .gif, and the rest of
-IMAGE_EXT). Video is reported so the instructor can watch it; it is not sent
-to a model.
+IMAGE_EXT). Video is only listed here. The page plays it, and grading a student
+turns theirs into a transcript and still frames (videoread.py), unless
+video_grading is false.
 """
 from __future__ import annotations
 
@@ -24,9 +25,9 @@ IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".webp",
              ".heic", ".bmp", ".tif", ".tiff"}
 # What the grader can hand to Claude without a conversion step.
 VISION_EXT = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif"}
-# Screen recordings and phone video. Nothing reads these: they are handed to the
-# browser to play, and the instructor watches them. Deliberately not sent to a
-# model -- a minute of video costs many times what a whole essay does.
+# Screen recordings and phone video. Nothing here reads these: they are handed to
+# the browser to play. A model takes no video, so what grading sends of one is
+# made from the file on this computer (videoread.py): what is said, and stills.
 VIDEO_EXT = {".mov", ".mp4", ".m4v", ".webm", ".avi", ".mkv", ".mpg", ".mpeg",
              ".wmv", ".ogv", ".3gp", ".mts", ".flv"}
 # What a browser will actually play. The rest still gets a card and a download
@@ -578,8 +579,8 @@ def _extract_file_once(path: Path, label: str | None = None) -> Extracted:
             playable = ext in VIDEO_PLAYABLE
             return Extracted(
                 label, kind="video", path=str(path),
-                note=("video -- play it here and grade it yourself; it is never "
-                      "sent to Claude" if playable else
+                note=("video -- plays here; grading reads it as a transcript and "
+                      "still frames, unless video_grading is false" if playable else
                       f"video ({ext}) -- most browsers cannot play this one; "
                       "download it or open it in SpeedGrader"),
                 data={"ext": ext, "playable": playable,

@@ -19,8 +19,8 @@ Rules that hold here:
 - The picture the model gets is a PNG or JPEG under the size the backends
   accept; anything else (EMF, WMF, SVG, TIFF the machine cannot convert) is
   reported as "no picture available" so a person writes that one.
-- Batches of up to `BATCH` pictures per call (the backend caps how many images
-  ride along in one message) and `PARALLEL` calls at a time.
+- Batches of up to `BATCH` pictures per call, never more than one message
+  carries (llm.MAX_IMAGES), and `PARALLEL` calls at a time.
 """
 from __future__ import annotations
 
@@ -34,11 +34,7 @@ from . import gateway
 
 MAX_ALT = 110
 PARALLEL = 4
-try:  # the CLI backend only forwards this many images per message
-    from ..claude_cli import MAX_IMAGES as _BACKEND_CAP
-except Exception:  # noqa: BLE001
-    _BACKEND_CAP = 4
-BATCH = max(1, min(10, int(_BACKEND_CAP)))
+BATCH = min(10, llm.MAX_IMAGES)
 TITLE_BATCH = 20
 MODEL_MEDIA = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 MAX_IMAGE_BYTES = 3_400_000

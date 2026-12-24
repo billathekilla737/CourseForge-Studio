@@ -740,8 +740,10 @@ class App:
             self.store.read(adir / "submissions.json", []),
             adir / "files", course_id, assignment_id,
             getattr(self.cfg, "base_url", "") or "")
-        # A video graded from its transcript shows that transcript beside it.
-        extracted = videoread.attach_cached(extracted, adir / "video")
+        # A video that has been read shows its transcript beside the player, and
+        # every video says what the grade was given of it.
+        extracted = videoread.attach_cached(
+            grader.attach_video_notes(self.cfg, extracted, draft), adir / "video")
         try:
             waiting = self.grade_waiting(course_id, assignment_id, draft)
         except Exception:  # noqa: BLE001  the page opens; the button says "all"
@@ -757,6 +759,8 @@ class App:
             "late_waiver": latepolicy.waives_everyone(
                 self.store.instructions(course_id, assignment_id)),
             "pseudonymize": self.cfg.pseudonymize,
+            # Optional tools this work is waiting for, for an install card.
+            "needs": grader.video_needs(self.cfg, extracted),
             # The instructor's notes on these students, from any assignment.
             # Shown beside the work; never part of what a model is sent.
             "watch_notes": watchnotes.for_students(self.store.root, extracted.keys()),

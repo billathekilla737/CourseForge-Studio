@@ -39,7 +39,11 @@
   "download_confirm_mb": 500,
   "blend_vision": true,
   "vision_model": "sonnet",
+  "_max_images_per_student": "How many of a student's own pictures are sent with their work. A video's still frames come on top of this, up to 20 pictures in all.",
   "max_images_per_student": 8,
+
+  "_video_grading": "Grade a student's video from a transcript and still frames, both made on this computer; the video itself is never sent. Needs the optional video reader (python -m courseforge tools --install --yes). false leaves every video for you to watch, and nothing from it is sent to Claude.",
+  "video_grading": true,
 
   "_humanize": "The second pass. Every piece of prose the Studio writes -- the comment a student reads, the per-criterion rationales, the class summary, the teaching read, the overlap triage, an answered question, an announcement draft, an inbox reply -- goes back through the humanizer skill before it is shown, so it reads as a person wrote it. humanize_model is the editing model; sonnet is enough. humanize_skill_path empty means your installed ~/.claude/skills/humanizer/SKILL.md when present, else the copy bundled in courseforge/knowledge/humanizer.md. A pass that fails keeps the original words.",
   "humanize": true,

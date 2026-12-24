@@ -1,10 +1,10 @@
 """The first-run offer: install the optional tools before going in.
 
-Shown once, on the first launch, when something the accessibility areas use is
-missing. It is an offer and not a gate. Everything except OCR on scanned PDFs
-and the PDF/UA compliance proof works without any of it, and an instructor on a
-managed machine may simply not be allowed to install software, so "Not now"
-always works and the answer is remembered either way.
+Shown once, on the first launch, when an optional tool is missing. It is an
+offer and not a gate. Everything except OCR on scanned PDFs, the PDF/UA
+compliance proof and grading from video works without any of it, and an
+instructor on a managed machine may simply not be allowed to install software,
+so "Not now" always works and the answer is remembered either way.
 
 The install runs on a worker thread and reports line by line, because winget
 can sit for a minute on a slow link and a window that says nothing for a minute
@@ -97,8 +97,8 @@ class SetupWindow:
                  bg=BG, fg=INK).pack(anchor="w", pady=(18, 0), **pad)
         tk.Label(self.root,
                  text="CourseForge Studio works without them. They add OCR for scanned\n"
-                      "PDFs and the PDF/UA compliance proof. You can do this later from\n"
-                      "a terminal instead.",
+                      "PDFs, the PDF/UA compliance proof and grading from video. You can\n"
+                      "do this later from a terminal instead.",
                  font=self.f_body, bg=BG, fg=MUTED, justify="left").pack(anchor="w", pady=(6, 0), **pad)
 
         card = tk.Frame(self.root, bg=CARD)

@@ -27,6 +27,7 @@ from unittest import mock
 from PIL import Image
 
 from courseforge import claude_cli, grader, llm, nicknames, videoread
+from courseforge.pseudonym import Pseudonymizer
 
 REPLY = json.dumps({"criteria": [{"id": "c1", "points": 8, "rationale": "Fine."}],
                     "comment": "Good.", "flags": [], "confidence": "high",
@@ -208,7 +209,7 @@ class GradingSends(StudentWork):
                  "filenames": [v["label"] for v in videos],
                  "_files_dir": str(self.files), "parts": list(videos), **extra}
         out = grader.grade_one(self.cfg, {"name": "Show me", "points_possible": 10}, RUBRIC,
-                               entry, "", students=[{"id": 7, "name": "Pat Doe"}])
+                               entry, "", pseud=Pseudonymizer([{"id": 7, "name": "Pat Doe"}]))
         shown = grader.attach_video_notes(self.cfg, {"7": entry}, {"students": {"7": out}})
         self.page = {p["label"]: p["video_note"] for p in shown["7"]["parts"]
                      if p["kind"] == "video"}

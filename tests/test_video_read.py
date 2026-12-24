@@ -18,6 +18,7 @@ from PIL import Image
 
 from courseforge import grader, videoread
 from courseforge.claude_cli import ClaudeResult
+from courseforge.pseudonym import Pseudonymizer
 
 SPEECH = [{"start": 1.0, "end": 3.0, "text": "This is my game, Pat Doe speaking."},
           {"start": 65.0, "end": 68.0, "text": "The core loop is fishing."}]
@@ -269,7 +270,7 @@ class GradingReadsIt(Fixture):
                 mock.patch.object(grader.humanize, "enabled", return_value=False):
             out = grader.grade_one(self.cfg, {"name": "Show me", "points_possible": 10},
                                    rubric, entry, "",
-                                   students=[{"id": 7, "name": "Pat Doe"}])
+                                   pseud=Pseudonymizer([{"id": 7, "name": "Pat Doe"}]))
         return out, seen
 
     def test_a_video_only_submission_is_graded_not_skipped(self):

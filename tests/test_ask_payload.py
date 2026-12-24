@@ -20,6 +20,7 @@ from unittest import mock
 
 from courseforge import blender, grader, llm, nicknames, videoread
 from courseforge.extract import Extracted, Submission
+from courseforge.pseudonym import Pseudonymizer
 from courseforge.store import Store
 from tests.test_blend_report import SETUP_STATS
 from tests.test_picture_payload import (REPLY, RUBRIC, StudentWork, ViaTheApi, ViaTheCli,
@@ -162,7 +163,7 @@ class AskingSends(StudentWork):
         entry = self.turned_in(*self.pics(2), self.clip("a.mp4"), self.clip("b.mp4", said=False))
         self.listen(REPLY)
         graded = grader.grade_one(self.cfg, self.assignment, RUBRIC, entry, "",
-                                  students=self.students)
+                                  pseud=Pseudonymizer(self.students))
         graded_from = pictures_in(self.contents()[-1])
         self.listen("They built three rooms.")
         out, content = self.ask(entry, graded=graded)

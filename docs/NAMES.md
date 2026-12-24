@@ -7,7 +7,7 @@ knowing which is which matters if anyone asks you to defend it.
 | | Grading | The Assistant |
 |---|---|---|
 | Module | `courseforge/pseudonym.py` | `courseforge/identity.py` |
-| Tag | `S-001`, `S-002` | `Student-1`, `Student-2` |
+| Tag | `S-001`, `S-002`. `U-` and a Canvas id for anyone who enrolled later | `Student-1`, `Student-2` |
 | Scope | One assignment | One course |
 | Stable | For that assignment | For the life of the course |
 | Map kept at | `data/<course>/<assignment>/map.json` | `data/<course>/names.json` |

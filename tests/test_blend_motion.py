@@ -16,6 +16,7 @@ from unittest import mock
 
 from courseforge import blender, grader, motion
 from courseforge.claude_cli import ClaudeResult
+from courseforge.pseudonym import Pseudonymizer
 
 SAMPLES = json.loads((Path(__file__).with_name("motion_samples.json")).read_text(encoding="utf-8"))
 NAME = "Jordan Reyes"
@@ -166,7 +167,7 @@ class Grading(unittest.TestCase):
                 mock.patch.object(grader.humanize, "humanize_fields", side_effect=fake_edit):
             out = grader.grade_one(cfg or self.cfg, {"name": "Project 1", "points_possible": 100},
                                    rows, entry_for(sample), instructions,
-                                   students=[{"id": 7, "name": NAME}])
+                                   pseud=Pseudonymizer([{"id": 7, "name": NAME}]))
         return out, seen
 
     def test_the_measurement_decides_and_says_why(self):

@@ -879,7 +879,8 @@ def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None,
 
 
 def _hide_nicks(text: str, pseud: Pseudonymizer) -> str:
-    """Legal names and nicknames out of instructor text before it is sent."""
+    """Legal names and nicknames out of a text nobody in class is the author of,
+    before it is sent: the instructor's, or a passage two students share."""
     if not text or not pseud.enabled:
         return text or ""
     return nicknames.redact(pseud.scrub_roster(text), pseud)
@@ -1688,17 +1689,21 @@ def _num(value) -> str:
 # ------------------------------------------------------------------ grading
 def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
               instructions: str, progress: Progress = _noop,
-              students: list | None = None, addressed: bool = False) -> dict:
-    """Grade a single student. Returns a draft entry; never raises."""
+              pseud: Pseudonymizer | None = None, addressed: bool = False) -> dict:
+    """Grade a single student. Returns a draft entry; never raises.
+
+    `pseud` is _class_pseud's. Without it only the student's own name comes out.
+    """
     uid = entry["user_id"]
     label = (entry.get("pseudonym") if cfg.pseudonymize
              else nicknames.shown(entry.get("name") or "", uid)) or uid
     base = {"user_id": uid, "source": "claude",
             "graded_at": datetime.now().isoformat(timespec="seconds")}
 
+    if pseud is None:
+        pseud = Pseudonymizer([], enabled=cfg.pseudonymize)
     # Which pictures go is settled first, because everything after it says so:
     # the prompt, the grade and the page.
-    pseud = Pseudonymizer(students or [], enabled=cfg.pseudonymize)
     images, entry = own_pictures(cfg, entry)
     # Claude takes no video, so a downloaded one is read into a transcript and
     # still frames first. Done here, per student, so a re-grade of one student
@@ -2463,7 +2468,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
     if late_policy and late_policy.get("summary") and late_policy.get("kind") not in (None, "none"):
         progress(late_policy["summary"], 0, total)
 
-    roster = store.students(course_id)
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     # Stop from the progress chip. The page's sink says when it was pressed and
     # which job this is; a print-style progress function has neither.
     tag = getattr(progress, "job_id", None)
@@ -2476,7 +2481,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
             return None
         with llm.owned_by(tag):
             return grade_one(cfg, assignment, rubric, extracted[uid],
-                             instructions, progress, roster, picked)
+                             instructions, progress, pseud, picked)
 
     written: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -2697,8 +2702,7 @@ def overlap_check(cfg: Config, store: Store, course_id, assignment_id,
 
     # Only the strongest pairs go to the model, and only as pseudonyms.
     progress(f"asking {cfg.model} to read {_plural(len(notable), 'pair')}")
-    pair_pseud = Pseudonymizer(store.students(course_id) or [],
-                               enabled=cfg.pseudonymize)
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     lines = [f"# Assignment: {assignment.get('name','(untitled)')}", "",
              f"Overlap was measured on {overlap.DEFAULT_K}-word windows after "
              "removing every window the whole group shares (the prompt, the rubric, "
@@ -2720,9 +2724,8 @@ def overlap_check(cfg: Config, store: Store, course_id, assignment_id,
                          f"{pair['containment']:.0%} of the shorter submission's "
                          f"distinctive windows appear in the other.")
         for passage in pair["passages"][:3]:
-            quoted = passage["text"][:600]
-            if cfg.pseudonymize:
-                quoted = pair_pseud.scrub_roster(quoted)
+            # Cut to length after this, not before: half a surname cannot be found.
+            quoted = _hide_nicks(passage["text"], pseud)[:600]
             lines.append(f'- ({passage["words"]} words) "{quoted}"')
         lines.append("")
     ids = ", ".join(f'"{index}"' for index in range(1, len(notable) + 1))
@@ -2780,19 +2783,12 @@ def overlap_check(cfg: Config, store: Store, course_id, assignment_id,
         out["cost_usd"] = round(out["cost_usd"] + float(edited.get("cost_usd") or 0.0), 4)
 
     if cfg.pseudonymize:
-        # The model only ever saw S-0xx. Put the names back for the instructor.
+        # The model only ever saw tags. Put the names back for the instructor.
+        back = _names_by_tag(extracted, pseud)
         for pair in notable:
             for field in ("what_i_see", "innocent_explanation"):
-                text = pair.get(field) or ""
-                for uid, tag in labels.items():
-                    if tag and names.get(uid):
-                        text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=names[uid]: n, text)
-                pair[field] = text
-        note = out["read"]
-        for uid, tag in labels.items():
-            if tag and names.get(uid):
-                note = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=names[uid]: n, note)
-        out["read"] = note
+                pair[field] = _with_names(pair.get(field) or "", back)
+        out["read"] = _with_names(out["read"], back)
 
     _save_overlap(store, course_id, assignment_id, out)
     return out

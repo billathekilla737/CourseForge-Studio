@@ -222,15 +222,16 @@ def _summary(reading: dict) -> str:
 
 
 def _roster(app, course_id) -> list:
-    """The class list on this computer, fetched once if it is not here yet:
-    names in the instructions are swapped for tags against it."""
-    roster = app.store.students(course_id) or []
-    if roster:
-        return roster
-    roster = app.client.students(course_id) or []
-    if roster:
-        app.store.save_students(course_id, roster)
-    return roster
+    """Everyone the instructions could name, to swap for tags: the class list
+    on this computer, which still has whoever dropped, and then Canvas's, which
+    has whoever enrolled since. A list that is here already stays as it is,
+    because the tags on synced work are numbered by it."""
+    saved = app.store.students(course_id) or []
+    now = app.client.students(course_id) or []
+    if now and not saved:
+        app.store.save_students(course_id, now)
+    known = {(str(s.get("id")), s.get("name")) for s in saved}
+    return saved + [s for s in now if (str(s.get("id")), s.get("name")) not in known]
 
 
 def _phrase_reading(text: str, key: str, why: str) -> dict:

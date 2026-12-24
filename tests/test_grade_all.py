@@ -453,7 +453,8 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        self.app = bare_app(self.tmp)
+        self.canvas = mock.Mock(students=mock.Mock(return_value=self.ROSTER))
+        self.app = bare_app(self.tmp, self.canvas)
         self.app.cfg.pseudonymize = True
         store = self.app.store
         store.save_students("1", self.ROSTER)
@@ -525,6 +526,25 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
                                       reading)
         self.assertFalse(self.penalty("7")["applied"])
 
+    def test_the_first_class_list_is_kept(self):
+        self.app.store.save_students("1", [])
+        self.test_names_never_reach_claude()
+        self.assertEqual(self.app.store.students("1"), self.ROSTER)
+
+    def test_nothing_is_sent_until_canvas_says_who_is_in_the_class(self):
+        """Somebody may have enrolled since the list here was saved."""
+        self.canvas.students.side_effect = OSError("timed out")
+        answer = {"late": "none", "students": [], "why": "x"}
+        with self.claude(answer):
+            reading = gradeall.read_instructions(self.app, "1", "Ignore late grades.")
+            self.assertEqual(self.sent, [])
+            self.assertEqual((reading["source"], reading["scope"]), ("phrases", "all"))
+            self.assertIn("the instructions were not sent: timed out", reading["summary"])
+            self.canvas.students.side_effect = None
+            self.assertEqual(gradeall.read_instructions(self.app, "1", "Ignore late grades.")["source"],
+                             "claude")
+        self.assertEqual(len(self.sent), 1)
+
     def test_editing_the_words_on_the_assignment_drops_the_reading(self):
         self.apply("Late stuff is fine this once.", {"late": "all", "students": [], "why": ""})
         text = self.app.store.instructions("1", "10")
@@ -534,8 +554,7 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
 
     def test_the_run_writes_the_reading_the_page_showed(self):
         app = FakeApp(self.tmp, ROWS)
-        app.store = self.app.store
-        app.cfg = self.app.cfg
+        app.store, app.cfg, app.client = self.app.store, self.app.cfg, self.canvas
         with self.claude({"late": "all", "students": [], "why": "x"}):
             gradeall.read_instructions(app, "1", "Late stuff is fine.")
         with mock.patch.object(grader, "sync_assignment", return_value={}), \

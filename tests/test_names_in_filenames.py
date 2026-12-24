@@ -117,10 +117,11 @@ class Fixture(unittest.TestCase):
                 "criteria": [{"id": "c1", "points": 8, "rationale": "Fine."}], "comment": "Good.",
                 "flags": [], "confidence": "high", "needs_human": False, "needs_human_reason": ""})
 
+        synced = self.store.extracted(1, 2)
         with mock.patch.object(grader.llm, "run", side_effect=fake_run):
             self.graded = grader.grade_one(
-                self.cfg, self.store.assignment(1, 2), RUBRIC, self.store.extracted(1, 2)["7"], "",
-                students=self.store.students(1))
+                self.cfg, self.store.assignment(1, 2), RUBRIC, synced["7"], "",
+                pseud=grader._class_pseud(self.cfg, self.store, 1, synced))
             grader.ask_about(self.cfg, self.store, 1, 2, "7", question, history)
         self.assertEqual(len(sent), 2, "one of the prompts was never sent")
         return sent
@@ -261,13 +262,19 @@ class NoPromptHasTheName(Fixture):
         self.sync({"PatDoe_essay.docx": minimal_docx(), "Pat_Doe_broken.docx": b"never a zip"})
         self.store.save_students(1, ROSTER[1:])
         graded, asked = self.prompts()
-        self.assertUnnamed(graded)
-        self.assertUnnamed(asked)
-        self.assertIn("--- [NAME] essay.docx ---", graded)
-        self.assertIn("converted to text: [NAME] broken.docx. They were submitted", graded)
-        # A question goes by the synced work too, and that still has their tag.
-        self.assertIn("--- S-001 essay.docx ---", asked)
-        self.assertIn("- S-001 broken.docx: not converted to text", asked)
+        # The synced work still has their tag.
+        for prompt in (graded, asked):
+            self.assertUnnamed(prompt)
+            self.assertIn("--- S-001 essay.docx ---", prompt)
+        self.assertUnread(graded, asked, "S-001 broken.docx")
+
+    def test_a_grade_with_no_class_list(self):
+        self.sync({"PatDoe_essay.docx": minimal_docx()})
+        with mock.patch.object(grader.llm, "run", return_value=ClaudeResult("{}", {})) as run:
+            grader.grade_one(self.cfg, self.store.assignment(1, 2), RUBRIC,
+                             self.store.extracted(1, 2)["7"], "")
+        self.assertUnnamed(run.call_args[0][0])
+        self.assertIn("--- [NAME] essay.docx ---", run.call_args[0][0])
 
 
 class WhatWasSavedAndWhatIsShown(Fixture):

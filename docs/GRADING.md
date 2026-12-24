@@ -610,7 +610,8 @@ students in the job log.
 
 By default `pseudonymize` is **on**:
 
-- Students are relabeled `S-001`, `S-002`… in stable user-id order
+- Students are relabeled `S-001`, `S-002`… in stable user-id order. Anyone who enrolled
+  after the class list was first saved is `U-` and their Canvas id
 - Names on the roster, and nicknames you've set, are swapped for those tags in the
   student's writing and in file names. A name run into a file's name counts
   (`PatDoe2.png`, `pdoe.png`), and so does one with its accents or apostrophe lost
@@ -692,9 +693,10 @@ than working through one assignment at a time.
    box says what it understood: *waived for every assignment in this run*,
    *waived only for Jane Doe*, or *not waived*, with the words it went by.
    **Start grading** waits for that line, and the run goes by it. Reword the
-   box and it is read again. If Claude cannot be reached, the line says so and
-   the built-in phrase rules decide instead ("ignore late grades", "don't take
-   points off for late work", "no late penalty").
+   box and it is read again. If Claude cannot be reached, or Canvas cannot say
+   who is in the class, nothing is sent, the line says so and the built-in
+   phrase rules decide instead ("ignore late grades", "don't take points off for
+   late work", "no late penalty").
 
    The run's text and Claude's reading are saved into each ticked
    assignment's instructions as a marked block:

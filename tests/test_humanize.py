@@ -201,6 +201,10 @@ class ADamagedRewriteIsRefused(unittest.TestCase):
 
     def test_a_lost_student_tag(self):
         self.check("S-001 missed part 4.", "Jordan missed part 4.", "changed a student tag")
+        self.check("They credit U-5 for the lid.", "They credit a classmate for the lid.",
+                   "changed a student tag")
+        self.check("They credit U-5 for the lid.", "They credit student 5 for the lid.",
+                   "changed a number")
 
     def test_a_tag_turned_into_another_tag(self):
         self.check("Student-3 asked for more time.", "Student-4 asked for more time.",

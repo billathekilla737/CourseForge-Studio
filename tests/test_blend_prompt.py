@@ -142,9 +142,10 @@ class Fixture(unittest.TestCase):
                 "comment": "", "flags": [], "confidence": "high", "needs_human": False,
                 "needs_human_reason": ""})
 
+        synced = self.store.extracted(1, 2)
         with mock.patch.object(grader.llm, "run", side_effect=fake_run):
-            grader.grade_one(self.cfg, self.store.assignment(1, 2), RUBRIC,
-                             self.store.extracted(1, 2)[uid], "", students=self.store.students(1))
+            grader.grade_one(self.cfg, self.store.assignment(1, 2), RUBRIC, synced[uid], "",
+                             pseud=grader._class_pseud(self.cfg, self.store, 1, synced))
             grader.ask_about(self.cfg, self.store, 1, 2, uid, "Is it enough?")
         self.assertEqual(len(sent), 2, "one of the prompts was never sent")
         return sent

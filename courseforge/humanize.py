@@ -41,7 +41,7 @@ Rules this module keeps, in order of importance:
   - One model call per result, not per field. All the prose of one grade
     (the comment plus every rationale) travels as one JSON object.
   - The rewrite is checked before it is trusted: same numbers, same tags
-    (S-001, Student-3), same quoted phrases, no bloat, no dash that was not
+    (S-001, U-5, Student-3), same quoted phrases, no bloat, no dash that was not
     there before. A field that fails any check keeps its original.
   - Names never enter. Callers pass the text as the model produced it, with
     pseudonym tags still in place, and unmask afterwards.
@@ -301,7 +301,7 @@ def timeout_for(cfg) -> int:
 
 # ---------------------------------------------------------------- guards
 _NUMBER = re.compile(r"\d+(?:[.,]\d+)?")
-_TAG = re.compile(r"\b(?:S-\d{3,}|Student-\d+)\b")
+_TAG = re.compile(r"\b(?:S-\d{3,}|U-\d+|Student-\d+)\b")
 _QUOTED = re.compile(r'"([^"\n]{3,}?)"')
 _DASH = re.compile("[–—]")
 
@@ -389,7 +389,7 @@ def build_prompt(fields: dict[str, str], kind_name: str, brief: str) -> str:
         "only how it says it. Do not add facts, advice, praise or hedges.",
         "- Keep every number, score, percentage, criterion name, id, URL, date "
         "and time exactly as written.",
-        "- Keep every student tag (S-001, Student-3) exactly as written. Never "
+        "- Keep every student tag (S-001, U-5, Student-3) exactly as written. Never "
         "replace a tag with a name.",
         "- Keep every quoted phrase exactly as written. It is the student's own "
         "wording, and it is the evidence.",

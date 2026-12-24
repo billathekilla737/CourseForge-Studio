@@ -72,9 +72,20 @@ If a step doesn't work as written, fix it and run through the project again. If 
 
 Once the course is done and the instructor has given it the seal of approval, make a calendar for the semester it's being taught. Look the dates up at that point. If the instructor approves the course and forgets about the calendar, remind them.
 
+## Software
+
+### 12. Use Blender and Unity
+
+Blender is the preferred modeling software, and Unity is the preferred engine. Use Blender for models, animation and renders. Use Unity for anything students play, walk around in or put on a headset. The program teaches both in its other classes, so nobody loses class time learning a second engine.
+
+Don't move a course to a different engine or modeling program unless the instructor asks for it. Other software is fine for jobs these two don't do, like Audacity for sound, as long as it's free for students.
+
+Write the steps for the versions the lab has. Right now that's Blender 5.2 LTS and Unity 6.3 LTS.
+
 ## What this changes in the playbook
 
 - Sections 4 and 9 grade hands-on work as complete or incomplete from a checklist. Use a rubric now (rule 5).
+- Section 11 plans a GDevelop prototype for IMT 1213. Unity is the preferred engine now (rule 12).
 - Section 12 sets the syllabus quiz minimum at 15. It should be the full point total, whatever that is for the course (rule 3).
 - Section 14 says software steps were written from memory. They have to be tested now (rule 10).
 - Section 16 lays out the calendar early. You can still check the term dates while you plan, but the calendar students see gets made at the end (rule 11).

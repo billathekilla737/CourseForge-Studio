@@ -7,6 +7,8 @@ both backends: the NDJSON written to `claude -p`, and the arguments of
 messages.create. Every picture is told apart by its own bytes.
 
 No video library is needed. The readings are put where videoread keeps them.
+What a question about a student sends is in test_ask_payload.py, which uses the
+same stand-ins.
 """
 import base64
 import io
@@ -53,12 +55,14 @@ class _Stdin:
 class ClaudeProcess:
     """Stands in for `claude -p`: keeps what was written to it, then answers."""
     sent: list
+    commands: list
     reply = REPLY
     returncode = 0
 
     def __init__(self, cmd, **kw):
         self.args, self.stderr = cmd, io.StringIO("")
         self.stdin, self.stdout = _Stdin(self.sent), self._answer()
+        self.commands.append(cmd)
 
     def _line(self):
         return json.dumps({"type": "result", "result": self.reply, "is_error": False}) + "\n"
@@ -105,8 +109,9 @@ def anthropic_module(sent, reply=REPLY):
 class ViaTheCli:
     """Mixed into a TestCase: every llm.run call is caught at the process."""
     def listen(self, reply=REPLY):
-        sent = []
-        process = type("Process", (ClaudeProcess,), {"sent": sent, "reply": reply})
+        sent, commands = [], []
+        process = type("Process", (ClaudeProcess,),
+                       {"sent": sent, "commands": commands, "reply": reply})
         for patch in (mock.patch.object(claude_cli.subprocess, "Popen", process),
                       mock.patch.object(claude_cli, "cli_path", lambda: "claude"),
                       mock.patch.object(llm, "_cfg", SimpleNamespace(llm_backend="cli"))):
@@ -115,6 +120,9 @@ class ViaTheCli:
         self.contents = lambda: [json.loads(text)["message"]["content"]
                                  if text.startswith("{") else [{"type": "text", "text": text}]
                                  for text in sent]
+        self.models = lambda: [cmd[cmd.index("--model") + 1] for cmd in commands]
+        self.systems = lambda: [cmd[cmd.index("--append-system-prompt") + 1]
+                                for cmd in commands]
 
 
 class ViaTheApi:
@@ -128,6 +136,9 @@ class ViaTheApi:
             patch.start()
             self.addCleanup(patch.stop)
         self.contents = lambda: [kw["messages"][0]["content"] for kw in sent]
+        # "claude-sonnet-5" back to the name the grader asked for.
+        self.models = lambda: [kw["model"].split("-")[1] for kw in sent]
+        self.systems = lambda: [kw["system"] for kw in sent]
 
 
 def pictures_in(content) -> list[bytes]:
@@ -135,16 +146,13 @@ def pictures_in(content) -> list[bytes]:
             for block in content if block["type"] == "image"]
 
 
-# ------------------------------------------------------------------- grading
-class GradingSends:
-    """One student, graded for real as far as the wire. Run on each backend."""
+class StudentWork:
+    """One student's pictures and videos on disk. Mixed into a TestCase."""
+    lead = "7_"                             # how an older sync kept them, all in files/
 
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.adir = Path(tmp.name)
-        self.files = self.adir / "files"
-        self.files.mkdir()
+    def work_in(self, adir: Path, files: Path):
+        self.adir, self.files = adir, files
+        files.mkdir(parents=True, exist_ok=True)
         self.shades = iter(range(10, 9000, 7))
         self.frames_on = {}                 # a sheet's bytes -> (its video, frames on it)
         self.names = {}                     # the id a grade keeps -> the video's name
@@ -153,17 +161,16 @@ class GradingSends:
             max_images_per_student=8, model="opus", vision_model="sonnet",
             claude_timeout_s=60, humanize_auto=False, humanize=False)
         patch = mock.patch.object(videoread, "installed", return_value=True)
-        patch.start()
+        self.reader = patch.start()
         self.addCleanup(patch.stop)
-        self.listen()
 
     def shots(self, count):
-        return [str(picture(self.files / f"7_shot{i}.png", next(self.shades)))
+        return [str(picture(self.files / f"{self.lead}shot{i}.png", next(self.shades)))
                 for i in range(count)]
 
     def video(self, name, frames=36, said=True, lines=1):
         """A downloaded video and the reading videoread would have made of it."""
-        path = self.files / f"7_{name}"
+        path = self.files / f"{self.lead}{name}"
         path.write_bytes(name.encode())
         folder = videoread.cache_dir_for(path, self.adir / "video")
         folder.mkdir(parents=True)
@@ -181,6 +188,17 @@ class GradingSends:
             "transcript": spoken if said else []}), encoding="utf-8")
         return {"label": name, "kind": "video", "path": str(path), "words": 0,
                 "text": "", "data": {"playable": True}}
+
+
+# ------------------------------------------------------------------- grading
+class GradingSends(StudentWork):
+    """One student, graded for real as far as the wire. Run on each backend."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work_in(Path(tmp.name), Path(tmp.name) / "files")
+        self.listen()
 
     def grade(self, shots=(), videos=(), text="", **extra):
         entry = {"user_id": "7", "name": "Pat Doe", "pseudonym": "S-007",

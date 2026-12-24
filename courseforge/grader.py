@@ -241,9 +241,16 @@ Reply with a single JSON object and nothing else. No preamble, no code fence."""
 ASK_SYSTEM = f"""You are helping a community college instructor examine one student's
 submission. You are talking to the instructor, not the student.
 
-Answer only from the submission text you are given. If the answer is not in there,
-say so plainly instead of guessing. Quote the student's own words when it helps.
-Keep it short unless the question needs length.
+Answer only from what you are given of the submission: its text, the transcripts
+of its videos, and the pictures attached. If the answer is not in there, say so
+plainly instead of guessing. Quote the student's own words when it helps. When an
+answer comes from a picture or a video, name the file, and give the time in a
+video. The instructor does not see the picture numbers, so leave those out. Keep
+it short unless the question needs length.
+
+Some of the work may not be attached to the question. The prompt lists what was
+left out. The student did turn it in, so never say it is missing, or that they
+turned in nothing. Say you were not given it, and what that leaves open.
 
 {HUMANIZE_RULES}
 
@@ -1116,20 +1123,8 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
         lines.append("")
     elif entry.get("sheets"):
         lines.append("## About the attached contact sheet")
-        lines.append(
-            ("Picture 1 is" if entry.get("video_sheets") else "One image is attached:")
-            + " a contact sheet of the student's 3D model, three "
-            "across and two down, read left to right then top to bottom. The tiles are "
-            "a 3/4 perspective view, front, right, top, and a wireframe pass.\n"
-            "\n"
-            "THESE RENDERS WERE PRODUCED BY THIS GRADING TOOL, NOT BY THE STUDENT. We "
-            "positioned the camera and used a neutral solid-shading pass with no lights "
-            "and no materials. The student did not choose the lighting, the background, "
-            "the camera angles, the shading mode or the framing. Never comment on "
-            "lighting, render quality, materials, composition or presentation based on "
-            "these images, and never deduct points for them. Use the images only to "
-            "judge form, proportion, silhouette, symmetry, completeness, and whether "
-            "the model is what the assignment asked for.")
+        lines.append(_sheet_note("Picture 1 is" if entry.get("video_sheets")
+                                 else "One image is attached:"))
         if entry.get("images"):
             lines.append(
                 "Any additional images"
@@ -1178,6 +1173,23 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     return "\n".join(lines)
 
 
+def _sheet_note(which: str) -> str:
+    """What a model is told about a contact sheet of a 3D model, attached."""
+    return (
+        f"{which} a contact sheet of the student's 3D model, three "
+        "across and two down, read left to right then top to bottom. The tiles are "
+        "a 3/4 perspective view, front, right, top, and a wireframe pass.\n"
+        "\n"
+        "THESE RENDERS WERE PRODUCED BY THIS GRADING TOOL, NOT BY THE STUDENT. We "
+        "positioned the camera and used a neutral solid-shading pass with no lights "
+        "and no materials. The student did not choose the lighting, the background, "
+        "the camera angles, the shading mode or the framing. Never comment on "
+        "lighting, render quality, materials, composition or presentation based on "
+        "these images, and never deduct points for them. Use the images only to "
+        "judge form, proportion, silhouette, symmetry, completeness, and whether "
+        "the model is what the assignment asked for.")
+
+
 VIDEOS_READ_MAX = 3             # past this, the rest wait for the instructor
 VIDEO_SHEETS_MAX = 12           # contact sheets per student: four for each of those
 VIDEO_FLAG = "graded from a transcript and still frames"
@@ -1185,6 +1197,7 @@ VIDEO_FLAG_NO_FRAMES = "graded from a video transcript, no still frames"
 VIDEO_FLAG_NO_SPEECH = "graded from a video's still frames, no speech heard"
 VIDEO_OFF = "video grading is switched off in config.json"
 VIDEO_NO_READER = "the video reader is not installed on this computer"
+VIDEO_NOT_READ = "grading has not read it on this computer"
 
 
 def own_pictures(cfg: Config, entry: dict) -> tuple[list[Path], dict]:
@@ -1252,9 +1265,11 @@ def _frames_attached(video: dict) -> str:
                              else f" on picture {first}")
 
 
-def _video_note(videos: list[dict], pseud, own_name: str) -> str:
+def _video_note(videos: list[dict], pseud, own_name: str,
+                graded_on: dict[str, str] | None = None) -> str:
     """What the model is told about the videos that were read for it, and
-    which of the attached pictures belong to each."""
+    which of the attached pictures belong to each. `graded_on` is for a
+    question, not a grade: what Claude's grade was given of each, by its id."""
     framed = any(v["frames"] for v in videos)
     said = ("NOTE - this submission includes video, read for you "
             + ("two ways: a transcript of its audio, made automatically and able to "
@@ -1269,16 +1284,21 @@ def _video_note(videos: list[dict], pseud, own_name: str) -> str:
             + ("its transcript is in the work below"
                + (f", as far as {v['cut']}" if v["cut"] else "") if v["lines"]
                else "no speech was heard in it")
-            + f"; {_frames_attached(v)}" for v in videos]
-    then = (("No other attached picture comes from a video. You see snapshots, not "
-             "motion, and you cannot hear tone or pacing. Grade what the transcript "
-             "and frames show" if framed else
-             "You cannot hear tone or pacing either. Grade what the transcript shows")
-            + ", and cite times when you do. Where a criterion turns on something only "
-              "watching would show, score what the evidence supports and say in that "
-              "rationale what you could not see. Do not mention the transcript"
-            + (" or frames" if framed else "")
-            + " in the comment to the student: write it as about their video.")
+            + f"; {_frames_attached(v)}"
+            + (f". {graded_on[v['id']]}" if (graded_on or {}).get(v["id"]) else "")
+            for v in videos]
+    then = ("No other attached picture comes from a video. You see snapshots, not "
+            "motion, and you cannot hear tone or pacing." if framed else
+            "You cannot hear tone or pacing either.")
+    if graded_on is not None:
+        return "\n".join([said, *rows, then + " Where the answer turns on something only "
+                                              "watching would show, say that."])
+    then += (" Grade what the transcript " + ("and frames show" if framed else "shows")
+             + ", and cite times when you do. Where a criterion turns on something only "
+               "watching would show, score what the evidence supports and say in that "
+               "rationale what you could not see. Do not mention the transcript"
+             + (" or frames" if framed else "")
+             + " in the comment to the student: write it as about their video.")
     return "\n".join([said, *rows, then])
 
 
@@ -1294,16 +1314,9 @@ def read_videos(cfg: Config, entry: dict, own: int = 0, pseud=None,
     video that is not read stays listed as one to watch. The entry passed in is
     not modified.
     """
-    plan = video_plan(cfg, entry)
-    if not plan:
-        return entry
-    files_dir = Path(entry.get("_files_dir") or Path(plan[0][0]["path"]).parent)
-    root = files_dir.parent / "video"
     rows, read = [], []
-    for part, why in plan:
-        path = Path(part["path"])
-        row = {"id": videoread.key(path), "label": part.get("label") or path.name,
-               "frames": 0, "why": why}
+    for part, why in video_plan(cfg, entry):
+        path, row = Path(part["path"]), _video_row(part, why)
         rows.append(row)
         if why:
             if why != VIDEO_OFF:
@@ -1311,11 +1324,46 @@ def read_videos(cfg: Config, entry: dict, own: int = 0, pseud=None,
             continue
         try:
             read.append((row, videoread.read(
-                path, root, progress=lambda msg: _item(progress, label, msg, ""))))
+                path, _readings(entry, path),
+                progress=lambda msg: _item(progress, label, msg, ""))))
         except Exception as exc:  # noqa: BLE001  the video stays one to watch
             row["why"] = _why_unread(exc)
             _item(progress, label, "could not read the video", str(exc)[:80])
+    return _with_videos(entry, rows, read, own, pseud)
 
+
+def videos_already_read(cfg: Config, entry: dict, own: int = 0, pseud=None) -> dict:
+    """read_videos for a question. A video that grading has read goes the same
+    way. Any other is left out with the reason, because reading one can take
+    minutes: nothing here can start that."""
+    rows, read = [], []
+    for part, why in video_plan(cfg, entry):
+        path, row = Path(part["path"]), _video_row(part, why)
+        rows.append(row)
+        if why in ("", VIDEO_NO_READER):          # a reading on disk needs no reader
+            reading = videoread.cached(path, _readings(entry, path))
+            row["why"] = "" if reading else why or VIDEO_NOT_READ
+            if reading:
+                read.append((row, reading))
+    return _with_videos(entry, rows, read, own, pseud)
+
+
+def _video_row(part: dict, why: str) -> dict:
+    return {"id": videoread.key(part["path"]), "why": why, "frames": 0,
+            "label": part.get("label") or Path(part["path"]).name}
+
+
+def _readings(entry: dict, video: Path) -> Path:
+    """Where this assignment's readings are kept: video/, beside its files/."""
+    return Path(entry.get("_files_dir") or video.parent).parent / "video"
+
+
+def _with_videos(entry: dict, rows: list[dict], read: list[tuple[dict, dict]],
+                 own: int, pseud) -> dict:
+    """The entry with these readings in it, each `rows` record filled in with
+    what of its video goes."""
+    if not rows:
+        return entry
     # The frames come on top of the student's own pictures, not out of their
     # allowance: a screenshot is never dropped to make room for a frame. With
     # the usual eight there is room for every sheet of three videos.
@@ -1383,15 +1431,26 @@ def video_note(video: dict, now: str = "") -> str:
         why = now if video["why"] in (VIDEO_OFF, VIDEO_NO_READER) else video["why"]
         return (f"Not read for this grade: {why}." if why else
                 "Not read for this grade, but grading can read it now. Re-grade to send it.")
+    return f"Graded from {_given(video)} Watch it to check the score."
+
+
+def _given(video: dict) -> str:
+    """What a grade was given of a video that was read for it, as the end of a
+    sentence."""
     heard = ("its transcript" + (f" as far as {video['cut']}" if video["cut"] else "")
              if video["lines"] else "")
     if not video["frames"]:
-        given = f"{heard} alone. None of its still frames were sent"
-    elif not heard:
-        given = f"{_frames(video)}. No speech was heard in it"
-    else:
-        given = f"{heard} and {_frames(video)}"
-    return f"Graded from {given}. Watch it to check the score."
+        return f"{heard} alone. None of its still frames were sent."
+    if not heard:
+        return f"{_frames(video)}. No speech was heard in it."
+    return f"{heard} and {_frames(video)}."
+
+
+def _claudes(graded: dict) -> dict:
+    """Claude's own grade of a student: kept under the instructor's, as "ai",
+    when theirs came first."""
+    ai = graded.get("ai") or {}
+    return ai if ai.get("videos_sent") and not graded.get("videos_sent") else graded
 
 
 def _note_from_before(entry: dict, videos: int, now: str) -> str:
@@ -1416,9 +1475,7 @@ def attach_video_notes(cfg: Config, extracted: dict, draft: dict) -> dict:
         plan = video_plan(cfg, info) if isinstance(info, dict) else []
         if not plan:
             continue
-        entry = graded.get(str(uid)) or {}
-        if not entry.get("videos_sent") and (entry.get("ai") or {}).get("videos_sent"):
-            entry = entry["ai"]        # Claude's grade, kept under the instructor's own
+        entry = _claudes(graded.get(str(uid)) or {})
         sent = {v["id"]: v for v in entry.get("videos_sent") or []}
         notes = {}
         for part, why in plan:
@@ -1498,35 +1555,31 @@ def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12) -> list[
     """Size, format and, for texture-sized images, the exact number of colours,
     measured from each submitted image file. Asked for after a 64 x 64 pixel-art
     texture lost points for "about 20 shades" counted off a UV screenshot."""
+    out: list[str] = []
+    for path in map(Path, list(paths)[:limit]):
+        measured = _measured(path)
+        if measured:
+            out.append(f"- {_name_for_model(path.name, pseud, own_name)}: {measured}")
+    return out
+
+
+def _measured(path: Path) -> str:
+    """One image's size, format and colours. "" for a file that isn't there or
+    won't open, or with no Pillow, and then the model looks for itself."""
     try:
         from PIL import Image
-    except Exception:  # noqa: BLE001  no Pillow: the model looks for itself
-        return []
-    out: list[str] = []
-    for raw in list(paths)[:limit]:
-        path = Path(raw)
-        if not path.is_file():
-            continue
-        name = path.name
-        if pseud is not None:
-            name = safe_filename(name, pseud, own_name)
-        try:
-            with Image.open(path) as im:
-                w, h = im.size
-                kind = im.format or path.suffix.lstrip(".").upper()
-                if max(w, h) > COUNT_COLOURS_UP_TO:
-                    out.append(f"- {name}: {w} x {h} px {kind}, screenshot or render "
-                               "size, colours not counted")
-                    continue
-                colours = im.convert("RGBA").getcolors(maxcolors=w * h) or []
-        except Exception:  # noqa: BLE001  a file Pillow cannot open is skipped
-            continue
-        shown = {c[:3] for _n, c in colours if c[3] > 0}
-        clear = any(c[3] == 0 for _n, c in colours)
-        out.append(f"- {name}: {w} x {h} px {kind}, exactly {len(shown)} distinct "
-                   f"colour{'s' if len(shown) != 1 else ''}"
-                   + (" (plus fully transparent pixels)" if clear else ""))
-    return out
+        with Image.open(path) as im:
+            w, h = im.size
+            size = f"{w} x {h} px {im.format or path.suffix.lstrip('.').upper()}"
+            if max(w, h) > COUNT_COLOURS_UP_TO:
+                return f"{size}, screenshot or render size, colours not counted"
+            colours = im.convert("RGBA").getcolors(maxcolors=w * h) or []
+    except Exception:  # noqa: BLE001
+        return ""
+    shown = {c[:3] for _n, c in colours if c[3] > 0}
+    clear = any(c[3] == 0 for _n, c in colours)
+    return (f"{size}, exactly {len(shown)} distinct colour{'s' if len(shown) != 1 else ''}"
+            + (" (plus fully transparent pixels)" if clear else ""))
 
 
 def blend_report_present(entry: dict) -> bool:
@@ -1909,65 +1962,185 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     return out
 
 
+PICTURES_NAMED_MAX = 12         # a long scan is not listed page by page
+
+
+def _handed_in(cfg: Config, entry: dict, going: dict, graded: dict, pseud) -> str:
+    """For a question: the work that isn't writing. What is attached and which
+    picture it is, then what is not attached and why. Empty when they turned in
+    nothing but writing.
+
+    `entry` is the student as synced. `going` is the same one from own_pictures
+    and videos_already_read, which settle what goes."""
+    own = entry.get("name") or ""
+    parts = [p for p in entry.get("parts") or [] if isinstance(p, dict)]
+    sheets, videos = entry.get("sheets") or [], going.get("videos_sent") or []
+    record = {v["id"]: v for v in _claudes(graded).get("videos_sent") or []}
+    called = {Path(p["path"]): p.get("label") for p in parts
+              if p.get("kind") == "image" and p.get("path")}
+    sent = [Path(p) for p in going.get("images") or []]
+
+    def named(name) -> str:
+        return _name_for_model(str(name or ""), pseud, own)
+
+    here = []
+    if going.get("sheets"):
+        here.append(_sheet_note("Picture 1 is"))
+        if len(sheets) > 1:
+            here.append(f"This tool rendered {len(sheets)} of them. The rest are NOT attached.")
+    elif sheets:
+        why = ("the scene report in the work below was read from the same file"
+               if blend_report_present(entry)
+               else "it could not be sent" if getattr(cfg, "blend_vision", True)
+               else '"blend_vision" is false in config.json')
+        here.append("This tool rendered a contact sheet of their 3D model. It is NOT "
+                    f"attached: {why}.")
+    if sent:
+        rows = ["The pictures they turned in, attached. Sizes and colour counts are measured "
+                "from the files, so go by them and not by eye:"]
+        for n, path in enumerate(sent, start=2 if going.get("sheets") else 1):
+            size = _measured(path)
+            rows.append(f"- Picture {n}: {named(called.get(path) or path.name)}"
+                        + (f" ({size})" if size else ""))
+        here.append("\n".join(rows))
+    if any(not v["why"] for v in videos):
+        here.append(_video_note([v for v in videos if not v["why"]], pseud, own,
+                                {key: _graded_on(v) for key, v in record.items()}))
+
+    left = []
+    unsent = [named(called.get(p) or p.name)
+              for p in map(Path, entry.get("images") or []) if p not in sent]
+    if unsent:
+        more = len(unsent) - PICTURES_NAMED_MAX
+        left.append(f"- {_plural(len(unsent), 'picture')}: "
+                    + ", ".join(unsent[:PICTURES_NAMED_MAX])
+                    + (f" and {more} more" if more > 0 else ""))
+    linked = [p for p in parts if p.get("kind") == LINKED_KIND]
+    reasons = {v["label"]: v["why"] for v in videos if v["why"]}
+    files = {p.get("label"): p.get("path") for p in parts if p.get("kind") == "video"}
+    for label in going.get("videos") or []:
+        if any(p.get("label") == label for p in linked):
+            continue
+        why = reasons.get(label) or "its file is not on this computer"
+        was = record.get(videoread.key(files.get(label) or label))
+        left.append(f"- {named(label)}, a video: {why}."
+                    + (f" {_graded_on(was, why)}" if was else ""))
+    for part in linked:
+        # The rest of the note tells the instructor what to do about it.
+        what = re.sub(r":?\s*https?://\S+", "", str(part.get("label") or ""))
+        left.append(f"- {named(what)}: {str(part.get('note') or '').split('. ')[0]}.")
+    # Only a "binary" part's note is this app's own words. An error's can hold a
+    # path, and the label of a failed download already says why.
+    notes = {p.get("label"): str(p.get("note") or "").rstrip(".") for p in parts
+             if p.get("kind") == "binary"}
+    for label in entry.get("unreadable") or []:
+        left.append(f"- {named(label)}"
+                    + ("" if str(label).startswith("download failed") else
+                       ": not converted to text"
+                       + (f" ({named(notes[label])})" if notes.get(label) else "") + "."))
+    if left:
+        here.append("\n".join(["Turned in, but NOT attached to this question. The student did "
+                               "hand these in; you have not been given them:", *left]))
+    return "\n\n".join(here)
+
+
+def _graded_on(video: dict, now: str = "") -> str:
+    """What Claude's grade was given of a video, for a question about it. `now`
+    is why the question is not given it, or ""."""
+    if not video["why"]:
+        return f"Claude's grade was given {_given(video)}"
+    if video["why"] == now:
+        return "Claude's grade was given nothing of it either."
+    return ("Claude's grade was given nothing of it. The reason kept with that grade: "
+            f"{video['why']}.")
+
+
 def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
               question: str, history: list[dict] | None = None,
               progress: Progress = _noop) -> dict:
-    """Answer a free-form instructor question about one student's submission."""
+    """Answer a free-form instructor question about one student's submission.
+
+    The question goes with what a grade would be given: the student's pictures
+    and the frames and transcript of a video, by the same rules. The one
+    difference is that a video nobody has read yet stays unread. Whatever does
+    not go is named in the prompt, so an answer never takes it for missing.
+    """
+    adir = store.assignment_dir(course_id, assignment_id)
     assignment = store.assignment(course_id, assignment_id)
-    extracted = store.extracted(course_id, assignment_id)
-    entry = extracted.get(str(user_id))
+    entry = store.extracted(course_id, assignment_id).get(str(user_id))
     if not entry:
         raise RuntimeError("That student is not in the synced data. Run Sync first.")
+    entry = reread_nameless(with_linked_media(
+        {str(user_id): entry}, store.read(adir / "submissions.json", [])))[str(user_id)]
 
     draft = store.draft(course_id, assignment_id)
     graded = (draft.get("students") or {}).get(str(user_id)) or {}
     rubric = draft.get("rubric") or _rubric_of(assignment)
     label = entry.get("pseudonym") if cfg.pseudonymize else (entry.get("name") or user_id)
     screen = label if cfg.pseudonymize else (nicknames.shown(entry.get("name") or "", user_id) or label)
+    pseud = Pseudonymizer(store.students(course_id) or [], enabled=cfg.pseudonymize)
+
+    # What goes is settled first, because the prompt describes it.
+    images, going = own_pictures(cfg, entry)
+    going = videos_already_read(cfg, going, len(images), pseud)
+    images += [Path(p) for p in going.get("video_sheets") or []]
+    videos = [v for v in going.get("videos_sent") or [] if not v["why"]]
+    handed_in = _handed_in(cfg, entry, going, graded, pseud)
+
+    def typed(text: str) -> str:
+        """The instructor's words, or an earlier answer: a file named after the
+        student gets typed here too."""
+        return _words_for_model(text, entry, pseud) if cfg.pseudonymize else text
 
     lines = [f"# Assignment: {assignment.get('name','(untitled)')}",
              f"Points possible: {assignment.get('points_possible')}", ""]
     lines.append("## Rubric criteria")
     for crit in rubric:
         lines.append(f"- [{crit['id']}] {crit['label']} (max {crit['points']})")
-    roster = store.students(course_id)
-    pseud = Pseudonymizer(roster or [], enabled=cfg.pseudonymize)
     instructions = store.instructions(course_id, assignment_id)
     if instructions.strip():
-        noted = instructions.strip()
-        if cfg.pseudonymize:
-            noted = nicknames.redact(pseud.scrub_roster(noted), pseud)
-        lines += ["", "## Instructor's custom grading instructions", noted]
+        lines += ["", "## Instructor's custom grading instructions", typed(instructions.strip())]
 
+    # The words are counted from what they wrote, before any transcript is added.
     lines += ["", f"## Student {label}",
-              f"status: {entry.get('status')} | words: {entry.get('words', 0)}"
-              + (" | LATE" if entry.get("late") else "")]
+              f"status: {entry.get('status')} | words of text: {entry.get('words', 0)}"
+              + (" (not counting transcripts)" if any(v["lines"] for v in videos) else "")
+              + (" | LATE" if entry.get("late") else "")
+              + (" | files: " + ", ".join(_name_for_model(f, pseud, entry.get("name") or "")
+                                          for f in entry["filenames"])
+                 if entry.get("filenames") else "")]
     if graded.get("total") is not None:
         got = ", ".join(f"{c['label']}: {(graded.get('scores') or {}).get(c['id'], 0)}/{c['points']}"
                         for c in rubric)
         lines.append(f"current draft score: {graded['total']} ({got})")
-    if entry.get("unreadable"):
-        lines.append("NOTE - not converted to text: "
-                     + "; ".join(_name_for_model(u, pseud, entry.get("name") or "")
-                                 for u in entry["unreadable"]))
+    if handed_in:
+        lines += ["", "## What this student turned in", handed_in]
+    if entry.get("comment_work"):
+        lines += ["", "## Work the student put in a submission comment",
+                  *_comment_lines(entry, pseud)]
 
-    work = _cut(_work_for_model(entry, pseud) or "(nothing submitted)")
+    # With videos in it, each kind was cut to its own length already.
+    work = _cut(_work_for_model(going, pseud), MAX_WORK_CHARS * (2 if videos else 1))
+    if not work.strip():
+        something = entry.get("status") not in (None, "", "unsubmitted") or any(
+            entry.get(k) for k in ("parts", "images", "videos", "sheets", "unreadable",
+                                   "filenames", "comment_work"))
+        work = ("(They did turn work in. There is no text of it to show here.)"
+                if something else "(nothing submitted)")
     lines += ["", "## The student's work", work, ""]
 
     for turn in (history or [])[-6:]:
+        if turn.get("role") == "error":         # the page's own notice, not an answer
+            continue
         role = "Instructor asked" if turn.get("role") == "user" else "You answered"
-        text = turn.get("text") or ""
-        if cfg.pseudonymize:
-            text = pseud.scrub_roster(text)
-        lines.append(f"## {role}\n{text}")
-    asked = question.strip()
-    if cfg.pseudonymize:
-        asked = nicknames.redact(pseud.scrub_roster(asked), pseud)
-    lines += ["", "## The instructor's question", asked]
+        lines.append(f"## {role}\n{typed(turn.get('text') or '')}")
+    lines += ["", "## The instructor's question", typed(question.strip())]
 
-    result = llm.run("\n".join(lines), model=cfg.model,
-                            timeout_s=cfg.claude_timeout_s, system=ASK_SYSTEM,
-                            expect_json=False)
+    # As for a grade: pictures go to the model that is cheap at reading them.
+    model = vision_model_for(cfg) if images else cfg.model
+    result = llm.run("\n".join(lines), model=model, timeout_s=cfg.claude_timeout_s,
+                     system=ASK_SYSTEM, expect_json=False, images=images,
+                     numbered=bool(images))
     answer, edited = result.text.strip(), {}
     if humanize.enabled(cfg):
         _item(progress, screen, f"{humanize.model_for(cfg)} is editing the answer", "")
@@ -1976,7 +2149,7 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     return {"answer": answer,
             "cost_usd": round(float(result.cost_usd or 0.0)
                               + float(edited.get("cost_usd") or 0.0), 4),
-            "model": cfg.model, "humanized": edited,
+            "model": model, "images_sent": len(images), "humanized": edited,
             "asked_at": datetime.now().isoformat(timespec="seconds")}
 
 

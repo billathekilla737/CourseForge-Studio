@@ -515,6 +515,27 @@ Animation made in Blender is better turned in as the `.blend` than as a video.
 Its motion is measured from the file, frame by frame; see **Animated files**
 under [Blender (.blend) submissions](#blender-blend-submissions).
 
+### Asking about one student's work
+
+**Ask about this work…** in the review pane sends your question with what a grade
+is given: the student's writing, the pictures they turned in, the transcript and
+still frames of a video, and a `.blend`'s scene report or contact sheet. The limits
+are the ones above, and `"video_grading": false` holds here too.
+
+A question never starts reading a video, since that can take minutes. It uses the
+reading grading left on this computer. If there isn't one, grade the student first,
+or watch the video yourself.
+
+Whatever they turned in that isn't attached is named in the prompt: a video nobody
+has read, pictures past the eighth, a file that wouldn't open, a recording that
+stays in Canvas. For each video Claude is also told what the grade was given. So the
+answer should be that Claude wasn't given something, and not that the student left
+it out.
+
+Pictures make a question cost more, and every follow-up sends them again. A question
+with pictures goes to `vision_model` (`sonnet`) when that's cheaper than `model`, as
+the grade does.
+
 ### House style
 
 `style.py` holds one block of writing rules, and every prompt that produces prose

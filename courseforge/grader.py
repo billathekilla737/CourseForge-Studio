@@ -868,11 +868,10 @@ def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None) -> str:
     return "\n\n".join(chunks)
 
 
-def _hide_nicks(cfg: Config, store: Store, course_id, text: str) -> str:
+def _hide_nicks(text: str, pseud: Pseudonymizer) -> str:
     """Legal names and nicknames out of instructor text before it is sent."""
-    if not text or not cfg.pseudonymize:
+    if not text or not pseud.enabled:
         return text or ""
-    pseud = Pseudonymizer(store.students(course_id) or [], enabled=True)
     return nicknames.redact(pseud.scrub_roster(text), pseud)
 
 
@@ -889,6 +888,62 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
             # The report calls the file by its name on disk: see image_facts.
             work = work.replace(Path(part["path"]).name, str(part.get("label") or ""))
     return pseud.scrub(pseud.scrub_roster(work, own), own_name=own)
+
+
+def _class_pseud(cfg: Config, store: Store, course_id, extracted: dict) -> Pseudonymizer:
+    """Every name this assignment knows, under the tag its extract uses.
+
+    The roster is not enough. It is saved the first time it is needed, so
+    somebody who enrolled later, or whose surname changed, has that name only
+    in the extract. Attendance can read it again between syncs, which renumbers
+    it, and a note tagged by the new numbers would read as somebody else's.
+    """
+    pseud = Pseudonymizer(store.students(course_id) or [], enabled=cfg.pseudonymize)
+    listed = {r["user_id"]: r["name"] for r in pseud.identities.values()}
+    tags = {uid: e["pseudonym"] for uid, e in extracted.items()
+            if e.get("pseudonym") and e.get("name")}
+    # A number the extract gave to somebody else is not used a second time.
+    taken = set(tags.values())
+    pseud.by_user = {uid: f"U-{uid}" if tag in taken else tag
+                     for uid, tag in pseud.by_user.items()}
+    pseud.by_user.update(tags)
+    for uid in tags:
+        name = extracted[uid]["name"]
+        # Canvas's Student View account is a "Test Student". As a name to look
+        # for, it would make a tag of "the student" in every note.
+        if name not in (listed.get(uid), "Test Student"):
+            pseud.identities[f"U-{uid}"] = {"user_id": uid, "name": name}
+    return pseud
+
+
+def _note_for_model(note, uid: str, pseud: Pseudonymizer) -> str:
+    """The copy of what is saved about one student that may leave the machine:
+    a rationale, a flag, a sentence of theirs.
+
+    A rationale written before names came out of filenames can quote one. Cut
+    to length after this, not before: half a surname cannot be found.
+
+    Empty for a student who is in the draft and nowhere else, which is where
+    one who dropped can end up. Nothing here knows which name to look for.
+    """
+    text = str(note or "")
+    if not pseud.enabled:
+        return text
+    if uid not in pseud.by_user:
+        return ""
+    names = [r["name"] for r in pseud.identities.values() if r["user_id"] == uid]
+    return pseud.scrub_roster(text, own_name=names[-1] if names else "")
+
+
+def _names_by_tag(extracted: dict, pseud: Pseudonymizer) -> dict[str, str]:
+    """Tag -> name as the instructor reads it, to turn a model's answer back.
+
+    Everyone's, because a note can name a classmate who is not graded, or one
+    who has dropped. The extract goes last: its spelling is the newer one.
+    """
+    rows = [(r["user_id"], r["name"]) for r in pseud.identities.values()]
+    rows += [(uid, e.get("name")) for uid, e in extracted.items()]
+    return {pseud.tag(uid): nicknames.shown(name, uid) for uid, name in rows if name}
 
 
 # ------------------------------------------------------------------ prompts
@@ -1789,11 +1844,12 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
 
     # Give it evidence for the two weakest criteria: the notes written while grading.
     stats.sort(key=lambda s: s[0])
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     for _pct, crit, _m, _lo, _hi in stats[:2]:
         lines.append(f"## Grading notes for the weakest criterion: {crit['label']}")
         shown = 0
         for uid, info, entry in sorted(pool, key=lambda p: (p[2].get("scores") or {}).get(crit["id"], 0)):
-            note = (entry.get("rationales") or {}).get(crit["id"])
+            note = _note_for_model((entry.get("rationales") or {}).get(crit["id"]), uid, pseud)
             if not note:
                 continue
             label = info.get("pseudonym") if cfg.pseudonymize else info.get("name", uid)
@@ -1807,7 +1863,7 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
     instructions = store.instructions(course_id, assignment_id)
     if instructions.strip():
         lines += ["## Custom grading instructions that were in force",
-                  _hide_nicks(cfg, store, course_id, instructions.strip()), ""]
+                  _hide_nicks(instructions.strip(), pseud), ""]
 
     if picked:
         lines.append(
@@ -1836,14 +1892,11 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
     # Claude only ever saw pseudonyms. The instructor reading this wants names,
     # and the map is local, so swap them back here on the way out.
     if cfg.pseudonymize:
-        for uid, info in extracted.items():
-            tag, name = info.get("pseudonym"), info.get("name")
-            if tag and name:
-                # The name is text, not a replacement template: a backslash in
-                # it would otherwise be read as an escape and raise at unmask.
-                # The instructor reads the nickname spelling. The model saw the tag.
-                name = nicknames.shown(name, uid)
-                text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=name: n, text)
+        for tag, name in _names_by_tag(extracted, pseud).items():
+            # The name is text, not a replacement template: a backslash in
+            # it would otherwise be read as an escape and raise at unmask.
+            # The instructor reads the nickname spelling. The model saw the tag.
+            text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=name: n, text)
 
     summary = {
         "text": text,
@@ -2532,6 +2585,7 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
     # The rows worth talking about, and what the grader said about them for the
     # students who lost the most there.
     weak = [h for h in health if h["mean_pct"] < 100 * teaching.WEAK_MEAN][:3]
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     evidence: list[dict] = []
     for row in weak:
         losers = sorted(
@@ -2539,21 +2593,25 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
             key=lambda kv: float((kv[1].get("scores") or {}).get(row["id"]) or 0))
         notes = []
         for uid, entry in losers[:6]:
-            note = (entry.get("rationales") or {}).get(row["id"])
+            note = _note_for_model((entry.get("rationales") or {}).get(row["id"]), uid, pseud)
             if note:
                 notes.append({
                     "label": (extracted.get(uid, {}).get("pseudonym")
                               if cfg.pseudonymize
                               else extracted.get(uid, {}).get("name")) or uid,
                     "scored": float((entry.get("scores") or {}).get(row["id"]) or 0),
-                    "why": str(note)[:500],
+                    "why": note[:500],
                 })
         evidence.append({"row": row, "notes": notes})
 
-    flags = {}
-    for entry in graded.values():
+    # Counted twice: as saved, for the instructor, and as the model may see them.
+    flags, sent_flags = {}, {}
+    for uid, entry in graded.items():
         for flag in (entry.get("flags") or []):
             flags[str(flag)] = flags.get(str(flag), 0) + 1
+            sent = _note_for_model(flag, uid, pseud)
+            if sent:
+                sent_flags[sent] = sent_flags.get(sent, 0) + 1
     common_flags = sorted(flags.items(), key=lambda kv: -kv[1])[:8]
 
     lines = [f"# Assignment: {assignment.get('name','(untitled)')}",
@@ -2565,7 +2623,7 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
     instructions = store.instructions(course_id, assignment_id)
     if instructions.strip():
         lines += ["## Extra grading instructions in force",
-                  _hide_nicks(cfg, store, course_id, instructions.strip())[:1200], ""]
+                  _hide_nicks(instructions.strip(), pseud)[:1200], ""]
 
     lines.append("## Rubric rows, worst first")
     for row in health:
@@ -2599,13 +2657,9 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
                      "in a Canvas comment:")
         for band in voice["by_category"]:
             lines.append(f"- {band['count']} × {band['label']}")
-        voice_pseud = Pseudonymizer(store.students(course_id) or [],
-                                    enabled=cfg.pseudonymize)
         for person in voice["students"][:14]:
             for item in person["items"]:
-                quoted = item["text"]
-                if cfg.pseudonymize:
-                    quoted = voice_pseud.scrub_roster(quoted)
+                quoted = _note_for_model(item["text"], person["user_id"], pseud)
                 lines.append(f'  - ({item["category"]}) "{quoted}"')
         lines.append("")
     else:
@@ -2614,9 +2668,9 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
                      "experience of the assignment. Do not invent any.")
         lines.append("")
 
-    if common_flags:
+    if sent_flags:
         lines.append("## Flags the grader raised, and how often")
-        for flag, count in common_flags:
+        for flag, count in sorted(sent_flags.items(), key=lambda kv: -kv[1])[:8]:
             lines.append(f"- {count} × {flag}")
         lines.append("")
 
@@ -2706,11 +2760,7 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
 
     if cfg.pseudonymize:
         # The model saw pseudonyms in the grading notes; put names back.
-        names = {}
-        for uid in graded:
-            info = extracted.get(uid) or {}
-            if info.get("pseudonym") and info.get("name"):
-                names[info["pseudonym"]] = nicknames.shown(info["name"], uid)
+        names = _names_by_tag(extracted, pseud)
         def unmask(text: str) -> str:
             for tag, name in names.items():
                 text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=name: n, text)
@@ -2719,10 +2769,11 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
         out["worked"] = unmask(out["worked"])
         out["watch_next_time"] = unmask(out["watch_next_time"])
         for item in out["reteach"]:
-            item["evidence"] = unmask(item["evidence"])
-            item["action"] = unmask(item["action"])
+            for k in ("what", "evidence", "action"):
+                item[k] = unmask(item[k])
         for item in out["assignment_fixes"]:
-            item["why"] = unmask(item["why"])
+            for k in ("what", "why"):
+                item[k] = unmask(item[k])
 
     draft = store.draft(course_id, assignment_id)
     draft["teaching"] = out

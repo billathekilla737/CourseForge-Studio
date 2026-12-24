@@ -99,6 +99,65 @@ class AVideoIsRead(Fixture):
         self.assertNotIn("transcript", stored["7"]["parts"][0])
 
 
+@unittest.skipUnless(videoread.installed(), "the video reader is not installed")
+class TheSoundIsHeard(unittest.TestCase):
+    """The tests above stand in for the transcript, so none of them saw
+    faster-whisper fail on every file with the PyAV that pip installs beside
+    it. Here only the speech model is a stand-in."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "7_talk.mp4"
+        from faster_whisper import WhisperModel
+        self.model = mock.create_autospec(WhisperModel, instance=True)
+        self.model.transcribe.return_value = (
+            iter([SimpleNamespace(start=0.04, end=1.0, text=" Hello there. "),
+                  SimpleNamespace(start=1.0, end=2.0, text="  ")]),
+            SimpleNamespace(language="en"))
+        patcher = mock.patch.object(videoread, "_whisper", self.model)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def record(self, seconds: float, level: float = 0.9, rate: int = 44100) -> Path:
+        """A stereo recording of one 440 Hz note, the same in both ears."""
+        import av
+        import numpy as np
+        at = np.arange(int(seconds * rate)) / rate
+        note = (np.sin(2 * np.pi * 440 * at) * level).astype(np.float32)
+        with av.open(str(self.path), "w") as out:
+            stream = out.add_stream("aac", rate=rate, layout="stereo")
+            for i in range(0, len(note), 1024):
+                piece = note[i:i + 1024]
+                frame = av.AudioFrame.from_ndarray(np.stack([piece, piece]), format="fltp",
+                                                   layout="stereo")
+                frame.sample_rate, frame.pts = rate, i
+                for packet in stream.encode(frame):
+                    out.mux(packet)
+            for packet in stream.encode():
+                out.mux(packet)
+        return self.path
+
+    def test_the_speech_model_is_given_the_sound_itself(self):
+        import numpy as np
+        lines, language = videoread._transcribe(self.record(3))
+        self.assertEqual((lines, language),
+                         ([{"start": 0.0, "end": 1.0, "text": "Hello there."}], "en"))
+        sound = self.model.transcribe.call_args.args[0]
+        self.assertEqual((sound.dtype, sound.ndim), (np.float32, 1))
+        self.assertAlmostEqual(len(sound) / videoread.HEARD_AT, 3, delta=0.1)
+        note = np.abs(np.fft.rfft(sound)).argmax() * videoread.HEARD_AT / len(sound)
+        self.assertAlmostEqual(note, 440, delta=2)
+        self.assertAlmostEqual(float(abs(sound).max()), 0.9, delta=0.08,
+                               msg="two channels are averaged, not added up")
+
+    def test_a_track_with_nothing_in_it_is_no_speech(self):
+        import numpy as np
+        with mock.patch.object(videoread, "_sound", return_value=np.zeros(0, np.float32)):
+            self.assertEqual(videoread._transcribe(self.record(1)), ([], ""))
+        self.model.transcribe.assert_not_called()
+
+
 class GradingReadsIt(Fixture):
     cfg = SimpleNamespace(pseudonymize=True, video_grading=True, blend_vision=True,
                           max_images_per_student=8, model="opus", vision_model="sonnet",

@@ -246,7 +246,7 @@ class Doctor(Base):
 
     def test_each_state_has_its_own_words(self):
         self.assertIn("speech model: downloaded", self.lines())
-        self.assertIn("huggingface.co", self.lines(model=False))
+        self.assertIn("huggingface.co and hf.co", self.lines(model=False))
         missing = self.lines(here=False)
         self.assertIn("not installed", missing)
         self.assertIn("python -m pip install faster-whisper", missing)

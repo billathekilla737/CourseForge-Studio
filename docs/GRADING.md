@@ -503,9 +503,10 @@ python -m pip install faster-whisper
 
 Until it's installed, every video is left for you to watch, and the cards and
 `python -m courseforge doctor` both say so. The first video with sound also
-downloads a speech model from Hugging Face, so the computer has to be able to
-reach `huggingface.co`. If it can't, videos with sound are left to you and the
-card says why.
+downloads a speech model from Hugging Face, 145 MB, once. A network that allows
+sites by name has to allow `huggingface.co` and `*.hf.co`, where the file itself
+is kept. If the computer can't reach them, videos with sound are left to you and
+the card says why.
 
 Video reading is on by default. Set `"video_grading": false` in `config.json` to
 send nothing from a video and watch them all yourself.

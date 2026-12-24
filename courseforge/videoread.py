@@ -31,6 +31,10 @@ GRID = 3                       # 3 x 3 frames on each contact sheet
 TILE_W = 512                   # wide enough to read on-screen text in a game UI
 MAX_SECONDS = 3 * 60 * 60      # past this it is not a class video; leave it to a person
 WHISPER_MODEL = "base"         # small and quick on a CPU; downloaded on first use
+# huggingface.co lists the model and hands the file itself to a server at hf.co,
+# so a network that allows sites by name has to allow both.
+MODEL_SITES = "huggingface.co and hf.co"
+HEARD_AT = 16000               # samples a second, what the speech model takes
 PACKAGE = "faster-whisper"     # what pip installs; PyAV (av) comes with it
 LIBRARIES = ("faster_whisper", "av")
 
@@ -199,7 +203,7 @@ def _model():
         except Exception as exc:                  # noqa: BLE001  offline, or blocked
             raise Unreadable(
                 "the speech model could not be loaded; the first video downloads it, so "
-                f"this computer has to be able to reach huggingface.co ({type(exc).__name__})"
+                f"this computer has to be able to reach {MODEL_SITES} ({type(exc).__name__})"
             ) from exc
     return _whisper
 
@@ -213,6 +217,40 @@ def _has_audio(video: Path) -> bool:
         return False
 
 
+def _sound(video: Path):
+    """The sound track as the speech model takes it: one channel of floats.
+
+    Decoded here, not by faster-whisper: 1.2.1 opens a file with an option that
+    PyAV 19 no longer has, and pip installs the two together on Python 3.12 and
+    later, so every video with sound failed.
+    """
+    import av
+    import numpy as np
+    # 16-bit until the end: mixed to one channel as floats, a loud stereo
+    # recording goes past full scale.
+    resampler = av.AudioResampler(format="s16", layout="mono", rate=HEARD_AT)
+    pieces = []
+
+    def keep(frame) -> None:
+        pieces.extend(f.to_ndarray().reshape(-1) for f in resampler.resample(frame)
+                      if f is not None)
+
+    with av.open(str(video)) as container:
+        for packet in container.demux(audio=0):
+            try:
+                frames = packet.decode()
+            except av.error.InvalidDataError:     # a damaged moment is a short gap
+                continue
+            for frame in frames:
+                frame.pts = None                  # out-of-order times would stop it
+                keep(frame)
+    if pieces:
+        keep(None)                                # the last of what it was holding
+    if not pieces:
+        return np.zeros(0, np.float32)
+    return np.concatenate(pieces).astype(np.float32) / 32768
+
+
 def _transcribe(video: Path) -> tuple[list[dict], str]:
     """Timed lines of what is said. Empty for a recording with no sound."""
     if not _has_audio(video):
@@ -220,7 +258,10 @@ def _transcribe(video: Path) -> tuple[list[dict], str]:
     # One at a time: the grader runs students in parallel, and two of these at
     # once on the same CPU is slower than one after the other.
     with _whisper_lock:
-        segments, info = _model().transcribe(str(video), vad_filter=True)
+        model, sound = _model(), _sound(video)
+        if not len(sound):
+            return [], ""
+        segments, info = model.transcribe(sound, vad_filter=True)
         lines = [{"start": round(s.start, 1), "end": round(s.end, 1),
                   "text": s.text.strip()} for s in segments if s.text.strip()]
         return lines, getattr(info, "language", "") or ""

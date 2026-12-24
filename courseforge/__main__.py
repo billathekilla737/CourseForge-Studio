@@ -176,7 +176,8 @@ def _video_lines(cfg: Config, reader: dict) -> list[str]:
             f"{reader.get('version')})",
             "speech model: downloaded" if state["model"] else
             "speech model: not here yet. The first video with sound downloads it",
-            *([] if state["model"] else ["from huggingface.co, which this computer has to be able to reach."])]
+            *([] if state["model"] else [f"from {videoread.MODEL_SITES}, which this computer "
+                                         "has to be able to reach."])]
 
 
 def cmd_courses(cfg: Config) -> int:

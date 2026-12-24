@@ -89,6 +89,9 @@ through short-lived presigned URLs rather than through the app.
 The engine calls them as subprocesses on local paths; a sidecar would need an
 RPC layer for a 0.5 s per file operation. One worker image with everything, jobs
 routed by queue name so PDF jobs can be pinned to bigger hosts later.
+`faster-whisper` and its speech model belong in that image too if student videos
+are to be graded. Without the model there, the worker downloads it from
+`huggingface.co` and `*.hf.co`, which the egress list below doesn't include.
 
 **Egress.** Docker networks cannot filter by hostname, so app and worker get
 `HTTPS_PROXY` pointing at a squid container with an allowlist: the Canvas host,

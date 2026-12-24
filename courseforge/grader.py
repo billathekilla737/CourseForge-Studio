@@ -975,7 +975,8 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
     lines.append(" | ".join(meta))
     if entry.get("unreadable"):
         lines.append("NOTE - these parts could not be converted to text: "
-                     + "; ".join(entry["unreadable"])
+                     + "; ".join(_name_for_model(u, pseud, entry.get("name") or "")
+                                 for u in entry["unreadable"])
                      + ". They were submitted; you cannot read them. Do not take "
                        "points off for anything only they would show.")
     blend = blend_report_present(entry)
@@ -1606,9 +1607,10 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
     broken = unreadable_documents(entry)
     unseen = not images and not (entry.get("text") or "").strip()
     if unseen or (broken and len((entry.get("text") or "").split()) < 40):
-        reason = (("could not read " + "; ".join(broken) if broken else
-                   f"{_plural(entry['pictures_left_out'], 'picture')} could not be sent to Claude")
-                  + " - re-sync the assignment, then re-grade this student")
+        reason = (("could not read " + "; ".join(broken)
+                   + " - re-sync the assignment, then re-grade this student") if broken else
+                  (f"{_plural(entry['pictures_left_out'], 'picture')} could not be sent to "
+                   "Claude - re-sync and re-grade, or grade this student yourself"))
         _item(progress, label, "skipped", reason[:80], finished=True)
         # Left to the instructor because the work is only a link in a comment:
         # the reminder is ready, so a hand grade sends it too.
@@ -1914,7 +1916,9 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
                         for c in rubric)
         lines.append(f"current draft score: {graded['total']} ({got})")
     if entry.get("unreadable"):
-        lines.append("NOTE - not converted to text: " + "; ".join(entry["unreadable"]))
+        lines.append("NOTE - not converted to text: "
+                     + "; ".join(_name_for_model(u, pseud, entry.get("name") or "")
+                                 for u in entry["unreadable"]))
 
     work = _cut(_work_for_model(entry, pseud) or "(nothing submitted)")
     lines += ["", "## The student's work", work, ""]

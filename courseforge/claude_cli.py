@@ -179,15 +179,39 @@ def doctor() -> dict:
     return info
 
 
-IMAGE_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-               ".jpe": "image/jpeg", ".jfif": "image/jpeg",
-               ".webp": "image/webp", ".gif": "image/gif"}
 MAX_IMAGE_BYTES = 3_500_000        # base64 inflates 4/3 against the 5 MB API limit
 # Pictures in one message, on either backend (claude_api uses this one too).
 # Past twenty the API holds every picture in the request to a smaller size, and
 # twenty is room for eight of a student's own pictures plus the four contact
 # sheets of each of three videos.
 MAX_IMAGES = 20
+
+
+def _media_type(start: bytes) -> str:
+    """What a picture is, from its first bytes: one of the four kinds the API
+    takes, or "". The name can't say. Students save a WebP as .jpg, and the API
+    refuses a whole message over one wrong label."""
+    if start.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if start.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if start.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if start[:4] == b"RIFF" and start[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _goes_as_it_is(path: Path) -> str:
+    """The media type of a picture that can be sent unchanged, or "" when it
+    has to be converted or shrunk first."""
+    try:
+        if 0 < path.stat().st_size <= MAX_IMAGE_BYTES:
+            with path.open("rb") as f:
+                return _media_type(f.read(12))
+    except OSError:
+        pass
+    return ""
 
 
 def _shrink_image(path: Path) -> tuple[bytes, str] | None:
@@ -210,11 +234,10 @@ def _shrink_image(path: Path) -> tuple[bytes, str] | None:
 
 def _image_block(path: Path) -> dict | None:
     """Base64 image content block, or None if unusable."""
-    if not path.is_file():
-        return None
-    media = IMAGE_MEDIA.get(path.suffix.lower())
-    raw = path.read_bytes() if media else b""
-    if not media or not raw or len(raw) > MAX_IMAGE_BYTES:
+    media = _goes_as_it_is(path)
+    if media:
+        raw = path.read_bytes()
+    else:
         shrunk = _shrink_image(path)
         if not shrunk:
             return None
@@ -225,15 +248,9 @@ def _image_block(path: Path) -> dict | None:
 
 
 def _usable_image(path: Path) -> bool:
-    """True when _image_block would return a block. Reads the file only when it
-    has to be converted or shrunk first."""
-    try:
-        size = path.stat().st_size if path.is_file() else 0
-    except OSError:
-        return False
-    if path.suffix.lower() in IMAGE_MEDIA and 0 < size <= MAX_IMAGE_BYTES:
-        return True
-    return size > 0 and _shrink_image(path) is not None
+    """True when _image_block would return a block. Reads the whole file only
+    when it has to be converted or shrunk first."""
+    return bool(_goes_as_it_is(path)) or _shrink_image(path) is not None
 
 
 def sendable(images, limit: int = MAX_IMAGES) -> list[Path]:

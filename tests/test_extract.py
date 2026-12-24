@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from courseforge import canvas_policy
+from courseforge import canvas_policy, extract
 import tempfile
 from pathlib import Path
 
@@ -95,6 +95,26 @@ class ExtensionlessText(unittest.TestCase):
         got = extract_file(path)
         self.assertEqual(got.kind, "binary")
         self.assertIn("no text extractor", got.note)
+
+
+class APictureClaudeCannotTake(unittest.TestCase):
+    def test_it_really_becomes_a_png(self):
+        """The copy was the original's bytes under a .png name."""
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("shot.bmp", "scan.tif"):
+                path = Path(tmp) / name
+                Image.new("RGB", (6, 4), (200, 30, 90)).save(path)
+                ready = extract._prepare_image(path)
+                self.assertEqual(ready.name, path.stem + "-vision.png")
+                with Image.open(ready) as im:
+                    self.assertEqual((im.format, im.size), ("PNG", (6, 4)))
+                made = ready.stat().st_mtime_ns
+                self.assertEqual(extract._prepare_image(path).stat().st_mtime_ns, made,
+                                 "made once")
+            broken = Path(tmp) / "photo.heic"
+            broken.write_bytes(b"not a picture Pillow can open")
+            self.assertEqual(extract._prepare_image(broken), broken)
 
 
 class FileUrlAllowList(unittest.TestCase):

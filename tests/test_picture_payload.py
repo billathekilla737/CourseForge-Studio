@@ -367,7 +367,7 @@ class GradingSends:
         self.assertEqual(content, [], "no call is made")
         self.assertIsNone(out["total"])
         self.assertEqual(out["unscored_reason"], "1 picture could not be sent to Claude - "
-                         "re-sync the assignment, then re-grade this student")
+                         "re-sync and re-grade, or grade this student yourself")
         _out, content = self.grade([gone], text="See the screenshot.")
         prompt = content[-1]["text"]
         self.assertNotIn("the student's work is in the attached images", prompt)
@@ -395,6 +395,14 @@ class GradingSends:
             self.assertEqual("attached contact sheet" in content[-1]["text"], vision)
 
     # -- names
+    def test_a_name_in_a_file_that_will_not_open_goes_nowhere(self):
+        _out, content = self.grade(self.shots(1), text="My write-up. " * 30,
+                                   filenames=["Pat_Doe_essay.docx"],
+                                   unreadable=["Pat_Doe_essay.docx"])
+        prompt = content[-1]["text"]
+        self.assertIn("could not be converted to text: S-", prompt)
+        self.assertNotIn("Doe", prompt)
+
     def test_a_name_in_a_video_file_goes_nowhere(self):
         """Not to the model, and not into the grade, which travels to Canvas
         when an assignment is handed off."""
@@ -447,6 +455,25 @@ class NothingIsDroppedOnTheWay:
             llm.run("look", images=[*self.pictures(2), self.dir / "7_pat_doe.png"])
         self.assertEqual(self.contents(), [])
         self.assertNotIn("doe", str(caught.exception), "it is saved with the grade")
+
+    def test_each_goes_out_as_what_it_is(self):
+        """The label came from the file's name. A BMP in a .png, or a WebP
+        saved as .jpg, was sent as something it isn't."""
+        shot = Image.effect_noise((40, 30), 60).convert("RGB")
+        names = []
+        for name, kind in (("a.png", "PNG"), ("b.jpg", "JPEG"), ("c.jpg", "WEBP"),
+                           ("d.jpg", "PNG"), ("e.png", "BMP"), ("f.png", "TIFF"),
+                           ("g.png", "GIF"), ("h", "PNG")):
+            shot.save(self.dir / name, kind)
+            names.append(self.dir / name)
+        self.assertEqual(llm.sendable(names), names)
+        llm.run("look", images=names)
+        sent = [b["source"] for b in self.contents()[0] if b["type"] == "image"]
+        really = ["image/" + Image.open(io.BytesIO(base64.b64decode(s["data"]))).format.lower()
+                  for s in sent]
+        self.assertEqual([s["media_type"] for s in sent], really)
+        self.assertEqual(really, ["image/png", "image/jpeg", "image/webp", "image/png",
+                                  "image/jpeg", "image/jpeg", "image/gif", "image/png"])
 
     def test_sendable_is_what_gets_through(self):
         (self.dir / "bad.heic").write_bytes(b"nothing")

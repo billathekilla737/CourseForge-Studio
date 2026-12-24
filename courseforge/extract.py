@@ -458,7 +458,9 @@ def _prepare_image(path: Path) -> Path:
         # convert the same phone photo every time.
         if target.is_file() and target.stat().st_mtime_ns >= path.stat().st_mtime_ns:
             return target
-        prepared = _vision_copy(target, path.read_bytes())
+        # By its own kind: handed the .png name, _vision_copy takes the bytes
+        # for a PNG and writes them out unconverted.
+        prepared = _vision_copy(target.with_suffix(path.suffix), path.read_bytes())
         return prepared or path
     except OSError:
         return path

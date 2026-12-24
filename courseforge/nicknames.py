@@ -100,6 +100,7 @@ def redact(text: str, pseud) -> str:
         if not isinstance(row, dict):
             continue
         uid = row.get("user_id")
+        tag = (getattr(pseud, "by_user", None) or {}).get(str(uid), tag)
         legal = " ".join(str(row.get("name") or "").split())
         nick = lookup(uid)
         if not nick:

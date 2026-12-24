@@ -80,10 +80,11 @@ class AskingSends(StudentWork):
         return {**entry, **changes}
 
     # -- asking
-    def ask(self, entry, question="What did they turn in?", history=None, graded=None):
+    def ask(self, entry, question="What did they turn in?", history=None, graded=None,
+            classmates=()):
         """The result, and the content of the message that went out."""
         uid = entry["user_id"]
-        self.store.save_extracted("1", "2", {uid: entry})
+        self.store.save_extracted("1", "2", {e["user_id"]: e for e in (entry, *classmates)})
         self.store.save_draft("1", "2", {"rubric": RUBRIC, "students": {
             uid: {"total": 8, "scores": {"c1": 8}, "source": "claude", **(graded or {})}}})
         out = grader.ask_about(self.cfg, self.store, "1", "2", uid, question, history)
@@ -470,13 +471,25 @@ class AskingSends(StudentWork):
         said = "\n".join([self.systems()[-1], *(b["text"] for b in content if b["type"] == "text")])
         names = r"(?:patdoe|pdoe|(?<![a-z])(?:pat|doe|patty|sam|roe)(?![a-z]))"
         self.assertEqual(re.findall(f".*{names}.*", said, re.I), [])
-        for kept in ("- Picture 1: S-001 0.png (", "- Picture 2: S-001 1.png (",
+        for kept in ("- Picture 1: S-001-0.png (", "- Picture 2: S-001 1.png (",
                      "- 2 pictures: S-001 2.png, S-001 level3.png",
                      "--- S001_Door.cs ---\nclass S001_Door { }",
                      "--- S-001 essay.docx ---", "scene report for S-001 chair.blend",
                      "all in S-001 essay.docx", "S-001 level.mp4: its transcript",
                      "S-001 menu.mp4, a video", "S-001 old.doc:", "S-002's idea?"):
             self.assertIn(kept, said)
+
+    def test_a_classmate_who_enrolled_after_the_class_list_was_saved(self):
+        """Only the synced work has Kim's name. When the list is read again, Kim
+        comes first on it, and Pat's own number would have been Kim's."""
+        kim = self.turned_in(user_id="5", name="Kim Loe", pseudonym="U-5")
+        sam = self.turned_in(user_id="8", name="Sam Roe", pseudonym="S-002")
+        entry = self.turned_in(Extracted("Canvas text entry", text="Kim Loe and Sam Roe helped."))
+        for listed in (self.students, [{"id": 5, "name": "Kim Loe"}, *self.students]):
+            self.store.save_students("1", listed)
+            prompt = self.agree(*self.ask(entry, "Did Kim help Pat?", classmates=[kim, sam]))
+            for kept in ("## Student S-001\n", "U-5 and S-002 helped.", "Did U-5 help S-001?"):
+                self.assertIn(kept, prompt)
 
     def test_names_stay_when_tags_are_off(self):
         self.cfg.pseudonymize = False

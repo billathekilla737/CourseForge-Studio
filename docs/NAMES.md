@@ -11,7 +11,7 @@ knowing which is which matters if anyone asks you to defend it.
 | Scope | One assignment | One course |
 | Stable | For that assignment | For the life of the course |
 | Map kept at | `data/<course>/<assignment>/map.json` | `data/<course>/names.json` |
-| Also scrubs | Emails, phone numbers, SIS and user ids, names inside students' writing and in file names | — |
+| Also scrubs | Emails, phone numbers, SIS and user ids, names inside students' writing, in file names and in saved rationales | — |
 
 Different tag shapes on purpose. A conversation that says `S-014` and a
 gradebook that says `S-014` would look like they meant the same person, and

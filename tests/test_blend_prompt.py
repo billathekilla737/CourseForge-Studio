@@ -176,6 +176,15 @@ class BothPromptsCarryTheReport(Fixture):
             self.assertIn("--- Canvas text entry ---\nI beveled the lid.", work)
             self.assertIn("--- notes.docx ---\nword0 word1", work)
 
+    def test_the_reports_words_are_not_the_students(self):
+        """Four words and a heading went out as "word count: 580", to be held
+        against a rubric that asks for a paragraph."""
+        self.turn_in({"crate.blend": BLEND}, body="<p>I beveled the lid.</p>")
+        self.sync_and_run_blender()
+        graded, asked = self.prompts()
+        self.assertIn("word count: 9 (not counting the scene report)", graded)
+        self.assertIn("words of text: 9 (not counting the scene report)", asked)
+
     def test_a_blend_inside_a_zip(self):
         self.turn_in({"project.zip": zipped({"readme.txt": "Look at the lid.", "scenes/crate.blend": BLEND})})
         self.sync_and_run_blender()

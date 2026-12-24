@@ -6,18 +6,17 @@ import json
 import re
 import shutil
 import threading
-import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
-from urllib.parse import unquote, unquote_plus
+from urllib.parse import unquote_plus
 
 from . import (audit, blender, browse, curve, folders, gradesync, humanize, latepolicy, motion,
                llm, nicknames, overlap, quizgrade, teaching, videoread, watchnotes)
 from .canvas import MAX_DOWNLOAD_BYTES, CanvasClient
 from .config import Config
-from .extract import (ARCHIVE_EXT, CODE_EXT, IMAGE_EXT, LINKED_KIND, VIDEO_EXT, Extracted,
-                      Submission, expand_archive, extract_submission, html_to_text,
+from .extract import (ARCHIVE_EXT, CODE_EXT, LINKED_KIND, Extracted, Submission,
+                      expand_archive, extract_submission, html_to_text,
                       rce_file_refs, reread_nameless, with_linked_media)
 from .pseudonym import Pseudonymizer
 from .store import Store
@@ -39,14 +38,6 @@ _SYNC_LOCKS_GUARD = threading.Lock()
 # is a reason to stop, not a detail to grade around.
 DOCUMENT_EXT = (".docx", ".doc", ".pptx", ".ppt", ".xlsx", ".xlsm", ".xls", ".pdf",
                 ".odt", ".pages", ".rtf")
-# Finds the files a text mentions, and whose computer a path is on. Not code: in
-# a script, player.c can be a variable.
-FILE_NAMED = re.compile(
-    r"(?<![\w.\-])[\w.\-]{1,120}\.(?:"
-    + "|".join(sorted(e[1:] for e in {*IMAGE_EXT, *VIDEO_EXT, *ARCHIVE_EXT, *DOCUMENT_EXT,
-                                      ".blend", ".fbx", ".obj", ".psd"}))
-    + r")\b", re.IGNORECASE)
-HOME_FOLDER = re.compile(r"\b(?:Users|home)[\\/]+([\w.\-]+)", re.IGNORECASE)
 
 
 def sync_lock(course_id, assignment_id) -> threading.Lock:
@@ -857,12 +848,12 @@ def _discussion_by_user(view: dict, names: dict[str, str]) -> dict[str, dict]:
     return out
 
 
-def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None) -> str:
-    """Discussion as one block. With `pseud`, names become tags for a model."""
-    def _out(text: str, own_name: str = "") -> str:
-        if pseud is None or not text:
-            return text or ""
-        return pseud.scrub(pseud.scrub_roster(text), own_name=own_name)
+def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None,
+                     own_name: str = "") -> str:
+    """Discussion as one block. With `pseud`, names become tags for a model, and
+    `own_name` is whose posts these are."""
+    def _out(text: str, whose: str = own_name) -> str:
+        return (text or "") if pseud is None else pseud.scrub_roster(text or "", whose)
 
     chunks = []
     post = entry.get("post")
@@ -876,8 +867,8 @@ def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None) -> str:
             to = pseud.tag(reply["to_id"])
         else:
             to = reply.get("to") or "a classmate"
-        excerpt = _out(reply.get("to_excerpt") or "", own_name=reply.get("to") or "")
-        body = _out(reply.get("text") or "")
+        excerpt = _out(reply.get("to_excerpt"), reply.get("to") or "")
+        body = _out(reply.get("text"))
         chunks.append(
             f"--- REPLY to {to} ({reply['words']} words) ---\n"
             f"[they were replying to: {excerpt}]\n{body}"
@@ -887,25 +878,37 @@ def _discussion_text(entry: dict, pseud: Pseudonymizer | None = None) -> str:
     return "\n\n".join(chunks)
 
 
-def _hide_nicks(cfg: Config, store: Store, course_id, text: str) -> str:
+def _hide_nicks(text: str, pseud: Pseudonymizer) -> str:
     """Legal names and nicknames out of instructor text before it is sent."""
-    if not text or not cfg.pseudonymize:
+    if not text or not pseud.enabled:
         return text or ""
-    pseud = Pseudonymizer(store.students(course_id) or [], enabled=True)
     return nicknames.redact(pseud.scrub_roster(text), pseud)
 
 
-def _scene_reports(entry: dict) -> list[str]:
-    """The report on each .blend, under its filename like any other file.
+def _read_blends(entry: dict) -> list[dict]:
+    """The parts that are a .blend with its scene report.
 
-    Read from the parts, the one place a report always is: body_text holds what
-    the sync read, and Blender runs after the sync. So an entry saved by any
-    version has its report sent without syncing again.
+    The parts are the one place a report always is: body_text holds what the
+    sync read, and Blender runs after the sync. So an entry saved by any version
+    has its report sent without syncing again.
     """
-    return [f"--- {part.get('label')} ---\n{_by_its_label(part['text'].strip(), part)}"
-            for part in entry.get("parts") or []
+    return [part for part in entry.get("parts") or []
             if isinstance(part, dict) and part.get("kind") == "blend"
             and str(part.get("text") or "").strip()]
+
+
+def _scene_reports(entry: dict) -> list[str]:
+    """The report on each .blend, under its filename like any other file."""
+    return [f"--- {part.get('label')} ---\n{_by_its_label(part['text'].strip(), part)}"
+            for part in _read_blends(entry)]
+
+
+def _their_words(entry: dict) -> int:
+    """How many of the words are the student's. After the Blender pass the count
+    is of the page's text, and a scene report is this tool's."""
+    ours = sum(len(f"--- {part.get('label')} --- {part['text']}".split())
+               for part in _read_blends(entry))
+    return max(0, int(entry.get("words") or 0) - ours)
 
 
 def _by_its_label(report: str, part: dict) -> str:
@@ -929,47 +932,25 @@ def _work_for_model(entry: dict, pseud: Pseudonymizer) -> str:
         # cut at MAX_WORK_CHARS. The prompt says the report is there.
         work = "\n\n".join([*_scene_reports(entry), work]).strip()
         if entry.get("discussion"):
-            work = (work + "\n\n" + _discussion_text(entry["discussion"], pseud)).strip()
+            work = (work + "\n\n" + _discussion_text(
+                entry["discussion"], pseud, entry.get("name") or "")).strip()
     return _words_for_model(work, entry, pseud)
 
 
 def _words_for_model(text: str, entry: dict, pseud: Pseudonymizer) -> str:
-    """Something this student wrote, with no student's name in it.
+    """Something this student wrote, or somebody wrote about them, with no
+    student's name in it.
 
-    A file's name is done first, and as safe_filename does it, so that it reads
-    the same wherever it comes up: over the file's text, in a sentence, or as the
-    name of the class in a script.
+    Their files are looked for by name too, so that one reads the same wherever
+    it comes up: over its text, in a sentence, or as the name of a class.
     """
-    own = entry.get("name") or ""
-    if pseud.enabled and text:
-        names = {*FILE_NAMED.findall(text), *HOME_FOLDER.findall(text),
-                 *map(str, entry.get("filenames") or [])}
-        for part in entry.get("parts") or []:
-            if isinstance(part, dict):
-                names |= {str(part.get("label") or ""), Path(part.get("path") or "").name}
-                if part.get("kind") == "blend":     # people name objects as they name files
-                    names |= set(re.findall(r"[^\W\d_]+[\d_.\-A-Z][\w.\-]*",
-                                            str(part.get("text") or "")))
-        there, swaps = text.lower(), {}
-        for name in sorted({n for f in names
-                            for n in (f, unquote_plus(f), f.rpartition("/")[2])}):
-            stem, dot, ext = name.rpartition(".")
-            if (stem or name).lower() not in there:
-                continue
-            safe = safe_filename(name, pseud, own)
-            if safe == name:
-                continue
-            swaps[name.lower()] = safe
-            if stem and dot + ext.lower() in CODE_EXT:
-                swaps.setdefault(stem.lower(), safe[:-len(dot + ext)])
-        if swaps:
-            found = "|".join(re.escape(n) for n in sorted(swaps, key=len, reverse=True))
-            # An i finds a Turkish one too, and the name with that isn't in swaps.
-            text = re.sub(rf"(?<!\w)(?:{found})(?!\w)",
-                          lambda m: (swaps.get(m.group().lower())
-                                     or safe_filename(m.group(), pseud, own)),
-                          text, flags=re.IGNORECASE)
-    return nicknames.redact(pseud.scrub(pseud.scrub_roster(text, own), own_name=own), pseud)
+    files = [str(name) for name in entry.get("filenames") or []]
+    for part in entry.get("parts") or []:
+        if isinstance(part, dict):
+            files += [str(part.get("label") or ""), Path(part.get("path") or "").name]
+            if part.get("kind") == "blend":     # people name objects as they name files
+                files += re.findall(r"[^\W\d_]+[\d_.\-A-Z][\w.\-]*", str(part.get("text") or ""))
+    return nicknames.redact(pseud.scrub_roster(text, entry.get("name") or "", files), pseud)
 
 
 def _comment_lines(entry: dict, pseud: Pseudonymizer | None) -> list[str]:
@@ -987,11 +968,80 @@ def _cut(work: str, limit: int = MAX_WORK_CHARS) -> str:
     return work if len(work) <= limit else work[:limit] + "\n\n[...truncated for length...]"
 
 
+def _class_pseud(cfg: Config, store: Store, course_id, extracted: dict) -> Pseudonymizer:
+    """Every name this assignment knows, under the tag its extract uses.
+
+    The roster is not enough. It is saved the first time it is needed, so
+    somebody who enrolled later, or whose surname changed, has that name only
+    in the extract. Attendance can read it again between syncs, which renumbers
+    it, and a note tagged by the new numbers would read as somebody else's.
+    """
+    pseud = Pseudonymizer(store.students(course_id) or [], enabled=cfg.pseudonymize)
+    listed = {r["user_id"]: r["name"] for r in pseud.identities.values()}
+    tags = {uid: e["pseudonym"] for uid, e in extracted.items()
+            if e.get("pseudonym") and e.get("name")}
+    # A number the extract gave to somebody else is not used a second time.
+    taken = set(tags.values())
+    pseud.by_user = {uid: f"U-{uid}" if tag in taken else tag
+                     for uid, tag in pseud.by_user.items()}
+    pseud.by_user.update(tags)
+    for uid in tags:
+        name = extracted[uid]["name"]
+        # Canvas's Student View account is a "Test Student". As a name to look
+        # for, it would make a tag of "the student" in every note.
+        if name not in (listed.get(uid), "Test Student"):
+            pseud.identities[f"U-{uid}"] = {"user_id": uid, "name": name}
+    return pseud
+
+
+def _note_for_model(note, uid: str, extracted: dict, pseud: Pseudonymizer) -> str:
+    """The copy of what is saved about one student that may leave the machine:
+    a rationale, a flag, a sentence of theirs.
+
+    A rationale written before names came out of filenames can quote one. Cut
+    to length after this, not before: half a surname cannot be found.
+
+    Empty for a student who is in the draft and nowhere else, which is where
+    one who dropped can end up. Nothing here knows which name to look for.
+    """
+    text = str(note or "")
+    if not pseud.enabled:
+        return text
+    if uid not in pseud.by_user:
+        return ""
+    names = [r["name"] for r in pseud.identities.values() if r["user_id"] == uid]
+    return _words_for_model(text, {**(extracted.get(uid) or {}),
+                                   "name": names[-1] if names else ""}, pseud)
+
+
+def _names_by_tag(extracted: dict, pseud: Pseudonymizer) -> dict[str, str]:
+    """Tag -> name as the instructor reads it, to turn a model's answer back.
+
+    Everyone's, because a note can name a classmate who is not graded, or one
+    who has dropped. The extract goes last: its spelling is the newer one.
+    """
+    rows = [(r["user_id"], r["name"]) for r in pseud.identities.values()]
+    rows += [(uid, e.get("name")) for uid, e in extracted.items()]
+    return {pseud.tag(uid): nicknames.shown(name, uid) for uid, name in rows if name}
+
+
+def _with_names(text: str, names: dict[str, str]) -> str:
+    """A model's answer with _names_by_tag put back into it. In the name of a
+    script the tag is S001, because a dash can't be in one."""
+    for tag, name in names.items():
+        said = re.escape(tag).replace(r"\-", "-?")
+        # The name is text, not a replacement template: a backslash in it would
+        # otherwise be read as an escape and raise here.
+        text = re.sub(rf"(?<![^\W_]){said}(?![^\W_])", lambda _m, n=name: n, text)
+    return text
+
+
 # ------------------------------------------------------------------ prompts
 def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
                  instructions: str, label: str,
                  pseud: Pseudonymizer | None = None,
                  addressed: bool = False, settled: dict | None = None) -> str:
+    own = entry.get("name") or ""
     lines: list[str] = []
     lines.append(f"# Assignment: {assignment.get('name','(untitled)')}")
     lines.append(f"Points possible: {assignment.get('points_possible')}")
@@ -1056,17 +1106,15 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             meta.append(
                 "Grade the work as if it were on time. Do not dock points for "
                 "lateness; the Studio applies the syllabus late policy after you score.")
-    meta.append(f"word count: {entry.get('words', 0)}")
+    meta.append(f"word count: {_their_words(entry)}"
+                + (" (not counting the scene report)" if _read_blends(entry) else ""))
     if entry.get("filenames"):
-        files = list(entry["filenames"])
-        if pseud is not None:
-            files = [safe_filename(f, pseud, entry.get("name") or "") for f in files]
-        meta.append("files: " + ", ".join(files))
+        meta.append("files: " + ", ".join(
+            _name_for_model(f, pseud, own) for f in entry["filenames"]))
     lines.append(" | ".join(meta))
     if entry.get("unreadable"):
         lines.append("NOTE - these parts could not be converted to text: "
-                     + "; ".join(_name_for_model(u, pseud, entry.get("name") or "")
-                                 for u in entry["unreadable"])
+                     + "; ".join(_name_for_model(u, pseud, own) for u in entry["unreadable"])
                      + ". They were submitted; you cannot read them. Do not take "
                        "points off for anything only they would show.")
     blend = blend_report_present(entry)
@@ -1084,15 +1132,14 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             "rationale when a criterion depends on one.")
     videos_read = [v for v in entry.get("videos_sent") or [] if not v["why"]]
     if videos_read:
-        lines.append(_video_note(videos_read, pseud, entry.get("name") or ""))
+        lines.append(_video_note(videos_read, pseud, own))
     if entry.get("videos"):
         # A submission that is part write-up, part screen recording still gets
         # graded on the write-up. Without this the model scores the video it
         # never saw, from the filename.
         lines.append(
             "NOTE - this submission includes video you cannot watch: "
-            + "; ".join(_name_for_model(v, pseud, entry.get("name") or "")
-                        for v in entry["videos"])
+            + "; ".join(_name_for_model(v, pseud, own) for v in entry["videos"])
             + ". The instructor watches it separately. Judge only the text and "
             "images below, never the video's contents, and if the rubric turns "
             "on what the video shows, set needs_human true and say which "
@@ -1122,7 +1169,9 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
         lines += _comment_lines(entry, pseud)
         lines.append("")
 
-    facts = image_facts(entry.get("images") or [], pseud, entry.get("name") or "")
+    facts = image_facts(entry.get("images") or [], pseud, own,
+                        labels={p.get("path"): p.get("label") for p in entry.get("parts") or []
+                                if isinstance(p, dict)})
     if facts:
         lines.append("## Measured from the image files the student submitted")
         lines.append(
@@ -1568,33 +1617,10 @@ def video_handling(cfg: Config) -> str:
 
 
 def safe_filename(name: str, pseud, own_name: str = "") -> str:
-    """A filename as a model may see it: no student's name in it.
-
-    A name in there is seldom a word by itself: Pat_Doe_level.png, PatDoe2.png.
-    It is looked for with underscores, dashes and dots read as spaces, and run
-    into other words. If anything is found, that spaced-out, scrubbed form is
-    what is sent.
-    """
+    """A filename, or a part's label, as a model may see it: no student's name
+    in it. The page and the files on disk keep the name the student gave."""
     text = str(name or "")
-    if not getattr(pseud, "enabled", False):
-        return pseud.scrub(text, own_name=own_name) if pseud is not None else text
-
-    def hidden(part: str) -> str:
-        spaced = re.sub(r"[_\-.+]+", " ", unicodedata.normalize("NFC", unquote(part))).strip()
-        clean = nicknames.redact(
-            pseud.scrub_file_name(spaced, own_name, nicknames.lookup), pseud)
-        return part if clean == spaced else clean
-
-    stem, dot, ext = text.rpartition(".")
-    if not dot:
-        stem, ext = text, ""
-    clean = hidden(stem)
-    if clean != stem and dot + ext.lower() in CODE_EXT:
-        # The class in it is called the same, and has to stay a name code can use.
-        clean = re.sub(r"\bS-(?=\d)", "S", clean).replace(" ", "_")
-    # Not every last dot starts an extension: "Level_1.Pat_Doe".
-    clean += dot + (ext if ext.isalnum() and len(ext) < 6 else hidden(ext))
-    return pseud.scrub(clean, own_name=own_name)
+    return text if pseud is None else pseud.scrub_filename(text, own_name)
 
 
 COMMENT_SUBMISSION_NOTE = (
@@ -1609,15 +1635,21 @@ COMMENT_WORK_FLAG = "work was turned in through a submission comment"
 COUNT_COLOURS_UP_TO = 1024
 
 
-def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12) -> list[str]:
+def image_facts(paths, pseud=None, own_name: str = "", limit: int = 12,
+                labels: dict | None = None) -> list[str]:
     """Size, format and, for texture-sized images, the exact number of colours,
     measured from each submitted image file. Asked for after a 64 x 64 pixel-art
-    texture lost points for "about 20 shades" counted off a UV screenshot."""
+    texture lost points for "about 20 shades" counted off a UV screenshot.
+
+    `labels` is path -> the student's own filename. An image out of a zip is
+    saved under the first 20 letters of the zip's name, which can stop halfway
+    through a surname, and half a surname is not one that can be found."""
     out: list[str] = []
-    for path in map(Path, list(paths)[:limit]):
-        measured = _measured(path)
+    for raw in list(paths)[:limit]:
+        measured = _measured(Path(raw))
         if measured:
-            out.append(f"- {_name_for_model(path.name, pseud, own_name)}: {measured}")
+            name = (labels or {}).get(str(raw)) or Path(raw).name
+            out.append(f"- {_name_for_model(name, pseud, own_name)}: {measured}")
     return out
 
 
@@ -2125,7 +2157,8 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     """
     adir = store.assignment_dir(course_id, assignment_id)
     assignment = store.assignment(course_id, assignment_id)
-    entry = store.extracted(course_id, assignment_id).get(str(user_id))
+    extracted = store.extracted(course_id, assignment_id)
+    entry = extracted.get(str(user_id))
     if not entry:
         raise RuntimeError("That student is not in the synced data. Run Sync first.")
     entry = reread_nameless(with_linked_media(
@@ -2136,7 +2169,7 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     rubric = draft.get("rubric") or _rubric_of(assignment)
     label = entry.get("pseudonym") if cfg.pseudonymize else (entry.get("name") or user_id)
     screen = label if cfg.pseudonymize else (nicknames.shown(entry.get("name") or "", user_id) or label)
-    pseud = Pseudonymizer(store.students(course_id) or [], enabled=cfg.pseudonymize)
+    pseud = _class_pseud(cfg, store, course_id, extracted)
 
     # What goes is settled first, because the prompt describes it.
     images, going = own_pictures(cfg, entry)
@@ -2159,14 +2192,12 @@ def ask_about(cfg: Config, store: Store, course_id, assignment_id, user_id: str,
     if instructions.strip():
         lines += ["", "## Instructor's custom grading instructions", typed(instructions.strip())]
 
-    # Counted from what they wrote. A transcript isn't in the count yet, and a
-    # scene report is, since the Blender pass counts the page's text again.
-    reports = _scene_reports(entry)
-    words = max(0, int(entry.get("words") or 0) - sum(len(r.split()) for r in reports))
-    ours = ["the scene report"] * bool(reports) + ["transcripts"] * any(v["lines"] for v in videos)
+    # Counted from what they wrote, before any transcript is added.
+    uncounted = (["the scene report"] * bool(_read_blends(entry))
+                 + ["transcripts"] * any(v["lines"] for v in videos))
     lines += ["", f"## Student {label}",
-              f"status: {entry.get('status')} | words of text: {words}"
-              + (f" (not counting {' or '.join(ours)})" if ours else "")
+              f"status: {entry.get('status')} | words of text: {_their_words(entry)}"
+              + (f" (not counting {' or '.join(uncounted)})" if uncounted else "")
               + (" | LATE" if entry.get("late") else "")
               + (" | files: " + ", ".join(_name_for_model(f, pseud, entry.get("name") or "")
                                           for f in entry["filenames"])
@@ -2318,11 +2349,13 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
 
     # Give it evidence for the two weakest criteria: the notes written while grading.
     stats.sort(key=lambda s: s[0])
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     for _pct, crit, _m, _lo, _hi in stats[:2]:
         lines.append(f"## Grading notes for the weakest criterion: {crit['label']}")
         shown = 0
         for uid, info, entry in sorted(pool, key=lambda p: (p[2].get("scores") or {}).get(crit["id"], 0)):
-            note = (entry.get("rationales") or {}).get(crit["id"])
+            note = _note_for_model((entry.get("rationales") or {}).get(crit["id"]),
+                                   uid, extracted, pseud)
             if not note:
                 continue
             label = info.get("pseudonym") if cfg.pseudonymize else info.get("name", uid)
@@ -2336,7 +2369,7 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
     instructions = store.instructions(course_id, assignment_id)
     if instructions.strip():
         lines += ["## Custom grading instructions that were in force",
-                  _hide_nicks(cfg, store, course_id, instructions.strip()), ""]
+                  _hide_nicks(instructions.strip(), pseud), ""]
 
     if picked:
         lines.append(
@@ -2365,14 +2398,7 @@ def class_summary(cfg: Config, store: Store, course_id, assignment_id,
     # Claude only ever saw pseudonyms. The instructor reading this wants names,
     # and the map is local, so swap them back here on the way out.
     if cfg.pseudonymize:
-        for uid, info in extracted.items():
-            tag, name = info.get("pseudonym"), info.get("name")
-            if tag and name:
-                # The name is text, not a replacement template: a backslash in
-                # it would otherwise be read as an escape and raise at unmask.
-                # The instructor reads the nickname spelling. The model saw the tag.
-                name = nicknames.shown(name, uid)
-                text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=name: n, text)
+        text = _with_names(text, _names_by_tag(extracted, pseud))
 
     summary = {
         "text": text,
@@ -3061,6 +3087,7 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
     # The rows worth talking about, and what the grader said about them for the
     # students who lost the most there.
     weak = [h for h in health if h["mean_pct"] < 100 * teaching.WEAK_MEAN][:3]
+    pseud = _class_pseud(cfg, store, course_id, extracted)
     evidence: list[dict] = []
     for row in weak:
         losers = sorted(
@@ -3068,21 +3095,26 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
             key=lambda kv: float((kv[1].get("scores") or {}).get(row["id"]) or 0))
         notes = []
         for uid, entry in losers[:6]:
-            note = (entry.get("rationales") or {}).get(row["id"])
+            note = _note_for_model((entry.get("rationales") or {}).get(row["id"]),
+                                   uid, extracted, pseud)
             if note:
                 notes.append({
                     "label": (extracted.get(uid, {}).get("pseudonym")
                               if cfg.pseudonymize
                               else extracted.get(uid, {}).get("name")) or uid,
                     "scored": float((entry.get("scores") or {}).get(row["id"]) or 0),
-                    "why": str(note)[:500],
+                    "why": note[:500],
                 })
         evidence.append({"row": row, "notes": notes})
 
-    flags = {}
-    for entry in graded.values():
+    # Counted twice: as saved, for the instructor, and as the model may see them.
+    flags, sent_flags = {}, {}
+    for uid, entry in graded.items():
         for flag in (entry.get("flags") or []):
             flags[str(flag)] = flags.get(str(flag), 0) + 1
+            sent = _note_for_model(flag, uid, extracted, pseud)
+            if sent:
+                sent_flags[sent] = sent_flags.get(sent, 0) + 1
     common_flags = sorted(flags.items(), key=lambda kv: -kv[1])[:8]
 
     lines = [f"# Assignment: {assignment.get('name','(untitled)')}",
@@ -3094,7 +3126,7 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
     instructions = store.instructions(course_id, assignment_id)
     if instructions.strip():
         lines += ["## Extra grading instructions in force",
-                  _hide_nicks(cfg, store, course_id, instructions.strip())[:1200], ""]
+                  _hide_nicks(instructions.strip(), pseud)[:1200], ""]
 
     lines.append("## Rubric rows, worst first")
     for row in health:
@@ -3128,13 +3160,9 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
                      "in a Canvas comment:")
         for band in voice["by_category"]:
             lines.append(f"- {band['count']} × {band['label']}")
-        voice_pseud = Pseudonymizer(store.students(course_id) or [],
-                                    enabled=cfg.pseudonymize)
         for person in voice["students"][:14]:
             for item in person["items"]:
-                quoted = item["text"]
-                if cfg.pseudonymize:
-                    quoted = voice_pseud.scrub_roster(quoted)
+                quoted = _note_for_model(item["text"], person["user_id"], extracted, pseud)
                 lines.append(f'  - ({item["category"]}) "{quoted}"')
         lines.append("")
     else:
@@ -3143,9 +3171,9 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
                      "experience of the assignment. Do not invent any.")
         lines.append("")
 
-    if common_flags:
+    if sent_flags:
         lines.append("## Flags the grader raised, and how often")
-        for flag, count in common_flags:
+        for flag, count in sorted(sent_flags.items(), key=lambda kv: -kv[1])[:8]:
             lines.append(f"- {count} × {flag}")
         lines.append("")
 
@@ -3235,23 +3263,18 @@ def teaching_read(cfg: Config, store: Store, course_id, assignment_id,
 
     if cfg.pseudonymize:
         # The model saw pseudonyms in the grading notes; put names back.
-        names = {}
-        for uid in graded:
-            info = extracted.get(uid) or {}
-            if info.get("pseudonym") and info.get("name"):
-                names[info["pseudonym"]] = nicknames.shown(info["name"], uid)
+        names = _names_by_tag(extracted, pseud)
         def unmask(text: str) -> str:
-            for tag, name in names.items():
-                text = re.sub(rf"\b{re.escape(tag)}\b", lambda _m, n=name: n, text)
-            return text
+            return _with_names(text, names)
         out["headline"] = unmask(out["headline"])
         out["worked"] = unmask(out["worked"])
         out["watch_next_time"] = unmask(out["watch_next_time"])
         for item in out["reteach"]:
-            item["evidence"] = unmask(item["evidence"])
-            item["action"] = unmask(item["action"])
+            for k in ("what", "evidence", "action"):
+                item[k] = unmask(item[k])
         for item in out["assignment_fixes"]:
-            item["why"] = unmask(item["why"])
+            for k in ("what", "why"):
+                item[k] = unmask(item[k])
 
     draft = store.draft(course_id, assignment_id)
     draft["teaching"] = out

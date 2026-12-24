@@ -338,7 +338,8 @@ For each student the prompt contains:
 2. Every rubric criterion: label, long description, max points, and the exact
    Canvas rating tiers, so scores land on real tier values
 3. Your custom instructions, marked as overriding the rubric
-4. Submission metadata — status, timestamp, late flag, word count, filenames,
+4. Submission metadata — status, timestamp, late flag, word count (a `.blend`'s
+   scene report isn't counted, since the student didn't write it), filenames,
    and an explicit note listing any parts that could not be converted to text
 5. The student's work. On a quiz, Canvas has already scored the multiple
    choice; the written answers are read from the quiz and scored on their own,
@@ -615,6 +616,9 @@ By default `pseudonymize` is **on**:
   (`PatDoe2.png`, `pdoe.png`), and so does one with its accents or apostrophe lost
 - Inside a script a tag has no hyphen, `S001_Controller`, so the code still reads as
   code and its class still has the file's name
+- The class summary and the teaching read quote what was saved while grading. Names
+  come out of the copy that is sent, your draft keeps its own words, and the tags in
+  the answer are turned back into names before you read it
 - Emails, phone numbers, SIS ids and login ids are scrubbed
 - The identity map is written to `data/<course>/<assignment>/map.json` and
   **never leaves this machine**

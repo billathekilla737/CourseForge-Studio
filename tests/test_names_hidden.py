@@ -31,12 +31,12 @@ OWN_FILES = {
         "doev2.blend": "S-001 v2.blend",
         "DOElevel.png": "S-001 level.png",
         "PatLevel.png": "S-001 Level.png",
-        "Pat+Doe+essay.docx": "S-001 essay.docx",
+        "Pat+Doe+essay.docx": "S-001+essay.docx",
         "Level_1.PatDoe": "Level_1.S-001"},
     "De'Andre O'Neal": {
         "De_Andre_O_Neal.png": "S-003.png",
         "DeAndreONeal2.png": "S-003 2.png",
-        "O%27Neal+map.png": "S-003 map.png"},
+        "O%27Neal+map.png": "S-003+map.png"},
     "José García": {
         "Jos__Garc_a.png": "S-004.png",
         "JoseGarcia.png": "S-004.png",
@@ -87,7 +87,8 @@ class NamesHidden(unittest.TestCase):
         for name, sent in {"Group_SamRoe_JordanAlvarez.zip": "Group S-002 S-007.zip",
                            "samroe_map.png": "S-002 map.png", "Roe2.png": "S-002 2.png",
                            "jalvarez1.png": "S-007 1.png", "JordanLevel.png": "S-007 Level.png",
-                           "garcia_part2.docx": "S-004 part2.docx"}.items():
+                           "garcia_part2.docx": "S-004 part2.docx",
+                           "Jones_map.png": "S-005 map.png"}.items():
             with self.subTest(name=name):
                 self.assertEqual(self.file(name), sent)
 
@@ -100,18 +101,23 @@ class NamesHidden(unittest.TestCase):
                                    "2": {"nickname": "Sky", "updated": ""}})
         self.assertEqual(self.file("PattyDoe_map.png"), "S-001 map.png")
         self.assertEqual(self.file("patty2.png"), "S-001 2.png")
+        self.assertEqual(self.file("pattylevel.png"), "S-001 level.png")
         self.assertEqual(self.file("SkyRoe.png", "Sam Roe"), "S-002.png")
+        self.assertEqual(self.file("SkyRoe.png"), "S-002.png")
         self.assertEqual(self.file("sky.png", "Sam Roe"), "sky.png", "a word, like any other")
+        self.assertEqual(self.file("Patty_map.png", "Sam Roe"), "S-001 map.png")
 
     def test_other_file_names_stay(self):
         """With a Hunter, a Max, a C. Hair and an An Do in the class."""
         for name in ("shot1.png", "Screenshot2026.png", "Screenshot 2026-10-02 at 3.45.12 PM.png",
                      "MarketScene.png", "SampleScene.unity", "Level1Final.mp4", "pattern.png",
                      "chair.blend", "chair.max", "HunterAI.cs", "do_an.png", "like.png",
-                     "Plane.001", "100%_done.png", "C%2B%2B+notes.txt", "café.png",
+                     "MaxSpeed.cs", "Plane.001", "100%_done.png", "C%2B%2B+notes.txt", "café.png",
                      "scan.pdf page 3", "Canvas text entry"):
             with self.subTest(name=name):
                 self.assertEqual(self.file(name), name)
+        self.assertEqual(self.file("MaxMoon.cs"), "S011.cs")
+        self.assertEqual(self.file("Level.Max.fbx"), "Level.S-011.fbx", "only a file's ending stays")
 
     # -- what they wrote
     def test_a_name_in_a_sentence(self):
@@ -124,7 +130,8 @@ class NamesHidden(unittest.TestCase):
                 ("Ana Smith-Jones", "Ana Smith helped.", "S-005 S-005 helped."),
                 ("Pat Doe", "Doe, Pat. With Sam Roe.", "S-001. With S-002."),
                 ("Pat Doe", "The door is in PatLevel.png.", "The door is in S-001 Level.png."),
-                ("Pat Doe", r"Saved in C:\Users\pdoe\game", r"Saved in C:\Users\S-001\game")):
+                ("Pat Doe", r"Saved in C:\Users\pdoe\game", r"Saved in C:\Users\S-001\game"),
+                ("Pat Doe", r"Saved in C:\Users\Pat Doe\game", r"Saved in C:\Users\S-001\game")):
             with self.subTest(said=said):
                 self.assertEqual(self.work(said, own), sent)
 
@@ -151,6 +158,36 @@ class NamesHidden(unittest.TestCase):
         self.assertEqual(self.work("By Pat Smith. Smith 2. Thanks, Pat Smith-Jones!", "Pat Smith"),
                          "By S-001. S-001 2. Thanks, S-003!")
 
+    def test_a_name_that_is_part_of_another(self):
+        self.pseud = self.of(["Maria Fernanda Garcia", "Ana Garcia-Lopez"])
+        for own, garcia in (("Maria Fernanda Garcia", "S-001"), ("Ana Garcia-Lopez", "S-002")):
+            self.assertEqual(self.work("Garcia-Lopez, then Garcia.", own), f"S-002, then {garcia}.")
+            self.assertEqual(self.file("Garcia-Lopez_map.png", own), "S-002 map.png")
+
+    def test_initials_for_a_first_name(self):
+        """Quick to miss: the check for who is in a text looks at whole words."""
+        self.pseud = self.of(["T.J. Quist", "Pat Doe", "J.C. Lark"])
+        for text, sent in (("With T.J. on doors.", "With S-001. on doors."),
+                           ("Not a .c file: J.C. made it.", "Not a .c file: S-003. made it."),
+                           ("T.J. Quist, TJ_Quist_map.png", "S-001, S-001 map.png")):
+            self.assertEqual(self.work(text), sent)
+        self.assertEqual(self.file("map by T.J.png"), "map by S-001.png")
+        self.assertEqual(self.file("TJ_map.png", "T.J. Quist"), "S-001 map.png")
+
+    def test_a_discussion_two_students_named_pat_are_in(self):
+        """Each one's own words are theirs. As somebody else's, a post reads as
+        a student saying they are a classmate."""
+        self.pseud = self.of(["Pat Roe", "Pat Doe", "Sam Poe"])
+        work = grader._work_for_model({"name": "Pat Doe", "body_text": "", "discussion": {
+            "post": {"words": 6, "text": "Pat here. My map is Pat_map.png."},
+            "replies": [{"to": "Pat Roe", "to_id": "1", "words": 4,
+                         "to_excerpt": "I'm Pat and I like caves.", "text": "Pat too. Sam agrees."}]}},
+            self.pseud)
+        self.assertIn("S-002 here. My map is S-002 map.png.", work)
+        self.assertIn("--- REPLY to S-001 (4 words) ---\n"
+                      "[they were replying to: I'm S-001 and I like caves.]\n"
+                      "S-002 too. S-003 agrees.", work)
+
     def test_code_is_still_code(self):
         """And a script and its class are still called the same."""
         self.assertEqual(
@@ -159,6 +196,14 @@ class NamesHidden(unittest.TestCase):
             "--- S001_Door.cs ---\nclass S001_Door { float moveSpeed; S001_Key k; }")
         self.assertEqual(self.work("--- pdoe_lab3.py ---\nimport pdoe_lab3", files=["pdoe_lab3.py"]),
                          "--- S001_lab3.py ---\nimport S001_lab3")
+        self.assertEqual(self.work("import pdoe_lab3",
+                                   files=["pdoe_lab3.py (attached to a comment)"]),
+                         "import S001_lab3")
+
+    def test_the_line_above_a_file_from_an_older_sync(self):
+        """There, the text is all that has the name. This one has spaces in it."""
+        self.assertEqual(self.work("--- pdoe final draft.docx ---\nMy level."),
+                         "--- S-001 final draft.docx ---\nMy level.")
 
     def test_file_names_that_differ_by_a_letter(self):
         """By its case, where one shows a name and the other could be a word, or

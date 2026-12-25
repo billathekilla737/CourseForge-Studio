@@ -14,13 +14,17 @@ Intro courses should be the easiest, and the work gets harder at each level afte
 
 Course content gets reused, and a fall class might be a spring class later. In lessons, projects, quizzes and tests, write "Week 3" or "before class this week" instead of a calendar date. Call an earlier course by its name, like "Intro to 3D Modeling," instead of "your fall class."
 
-Real dates belong in the due date settings in Canvas and on the course calendar (rule 11). Dates that are part of the subject are fine, like the year Pong came out.
+Don't write "due this week" in a lesson or a session plan either. Due nights move, and the work might land in the next week. Name the project or the quiz and leave the deadline to Canvas.
+
+Real dates belong in the due date settings in Canvas, on the course calendar (rule 11) and in the scheduled test reminders (rule 18). Dates that are part of the subject are fine, like the year Pong came out.
 
 ### 3. Open every course with a syllabus quiz
 
 The syllabus quiz is required, and students need a 100% before any course content unlocks. Let them retake it as many times as they need.
 
 In Canvas, set the module's minimum score to the full point total and make that module a prerequisite for the others. If you add or remove a question later, update the minimum score too.
+
+Don't give it a due date. Canvas takes points off late work by itself (rule 15), so a student who took the quiz late could never reach 100%, and the rest of the course would stay locked.
 
 ## Grading
 
@@ -35,6 +39,8 @@ That other 20% should be work that software like CourseForge can grade. Before y
 The rubric should have enough detail to grade from without guessing. Score the skills the project teaches and whether the required parts are there, and give partial credit for work that's partly done.
 
 Don't let it punish creativity. A student shouldn't lose points for picking a different style, theme or idea than the example, as long as the work shows the skill.
+
+On a team project, have the file they turn in say who did what, with a line for each teammate.
 
 ## Writing and visuals
 
@@ -60,11 +66,15 @@ This matters most in modeling and animation classes. In other classes, ask the i
 
 If a project is meant to teach something, take students through it from start to finish. Give them each step in order, with the menu, the hotkey or the value to type, and say what they should see when it works. A picture or a description with "now make this" isn't a walkthrough.
 
+Leave time estimates out of graded work.
+
 ### 10. Test it with the exact steps students get
 
 Before a walkthrough goes in a course, open the software and do the project yourself using only the instructions on the page. Use the same clicks, hotkeys, menus and values. Don't build it with a script or an MCP server, even though that's faster, because that won't show you where the instructions are wrong.
 
 If a step doesn't work as written, fix it and run through the project again. If you can't open the software where you're working, tell the instructor which steps haven't been tested. Don't call the project done until they have been.
+
+Unity's terms only let an AI use the editor through typed commands. That's enough to check that a project builds and plays, but a person still has to go through the Unity steps by hand on a Windows computer before students get them.
 
 ## Finishing the course
 
@@ -82,11 +92,80 @@ Don't move a course to a different engine or modeling program unless the instruc
 
 Write the steps for the versions the lab has. Right now that's Blender 5.2 LTS and Unity 6.3 LTS.
 
-## What this changes in the playbook
+## Deadlines and attendance
 
-- Sections 4 and 9 grade hands-on work as complete or incomplete from a checklist. Use a rubric now (rule 5).
-- Section 11 plans a GDevelop prototype for IMT 1213. Unity is the preferred engine now (rule 12).
-- Section 12 sets the syllabus quiz minimum at 15. It should be the full point total, whatever that is for the course (rule 3).
-- Section 14 says software steps were written from memory. They have to be tested now (rule 10).
-- Section 16 lays out the calendar early. You can still check the term dates while you plan, but the calendar students see gets made at the end (rule 11).
-- The HTML helpers in the appendix build the Clean style. Use the Rich pieces from the style guide (rule 7).
+### 13. Give each course its own due night
+
+Many of the same students are in more than one of these courses, so spread the deadlines out. Pick one night for each course and put nearly all of its weekly work there. Right now Audio has Monday, Game Theory has Tuesday, Animation has Wednesday, 3D Modeling has Thursday and Immersive Design has Friday.
+
+Tests and finals can close on other nights, but never have more than two courses due on the same one. Nothing should be due on a day the college is closed.
+
+The due night is also in the syllabus, the first question of the syllabus quiz and the course calendar. If it changes, change all of them.
+
+### 14. Count attendance in every class that meets
+
+Hybrid classes meet in person once a week. Choice classes also meet once a week, and students can come in person or join online. Either one counts, but they have to do one of them. The third absence drops the student from the course.
+
+Online classes don't meet, so attendance goes by the work students turn in. A third missed item drops the student, and that part is the same in every format.
+
+This is how it works right now. Check with the instructor before you build for a new term.
+
+### 15. Let Canvas handle late and missing work
+
+Weekly quizzes and projects can be up to two days late. Tests and the final can't be late at all. Turn on Canvas's late settings so missing work gets a zero and late work loses 10% a day without anybody doing it by hand.
+
+Only turn this on in courses built with these rules. Leave the instructor's older courses alone unless they ask.
+
+When a student is exempt from the final, the instructor has to mark it Excused in the gradebook before it closes. Otherwise Canvas gives them a zero.
+
+## Quizzes and tests
+
+### 16. Give one try on weekly quizzes
+
+Students get one try, and Canvas never shows them the right answers. The syllabus quiz is the only graded quiz they can retake.
+
+### 17. Proctor Test 2 with SmarterProctoring
+
+Test 2 is proctored in every course, including the online ones. Put an access code on it in Canvas, with a different code for each course. The instructor copies the code into SmarterProctoring. Never write a code on a page, in a chat or in this repo.
+
+Students have to schedule their seat at least two weeks before the test opens. Remind the instructor to set the test up on SmarterProctoring's site about a month before it opens, so there's something for them to schedule.
+
+### 18. Schedule the test reminders
+
+Write the reminders as Canvas announcements with a post date, and they'll go out without anybody having to remember. Tests 1 and 3 and the final each get one when they open and one the day before they close. Test 2 gets one that tells students to schedule a seat, one on the last day to do it, and one when it opens.
+
+If a test moves, move its reminders. Students only get them if the course is published by the day they post.
+
+## The syllabus and Canvas
+
+### 19. Keep the syllabus to what students need
+
+State outcomes go in word for word. Office hours are by appointment. Credit, lecture and lab hours come from the college's online catalog, which lists them after the course title in that order, so (3,2,2) means 3 credit hours, 2 lecture hours and 2 lab hours.
+
+Leave out anything the college handles itself, like disability services, complaints and withdrawal grades. Leave out headset and motion sickness warnings too, because the instructor covers those in class.
+
+Show the instructor any change to policy wording before it goes in.
+
+### 20. Set up every course the same way
+
+The course menu has Home, Announcements, Syllabus, Modules, Cisco Webex, Discussions, Grades and SmarterProctoring. Hide everything else, then make sure no page tells students to click something you hid.
+
+The syllabus goes in two places, on its page in Start Here and on the Syllabus tab. Keep them the same.
+
+Choice courses also get a Virtual Meeting Link page in Start Here, right after the syllabus.
+
+If students have to turn in a file, make sure Canvas will take it. Set the assignment to file uploads and allow every file type the instructions ask for.
+
+Files that are only for class, like an activity students shouldn't see early, go in a locked folder called Instructor files.
+
+### 21. Keep extra activities optional
+
+A lesson can end with an activity called "Go further." Say at the top that it's extra, it isn't graded, and they don't need it for the quiz. It should use what the lesson taught and give students a way to check themselves. Show the instructor a few examples before you write the rest.
+
+## Working with the instructor
+
+### 22. Ask questions on a page you can read back
+
+When you need more than a couple of answers, put the questions on a web page that saves the answers and the check marks where you can read them. Say on the page that it saves by itself. The instructor shouldn't have to copy anything into the chat.
+
+Put your recommendation on each question, so they can say yes and move on.

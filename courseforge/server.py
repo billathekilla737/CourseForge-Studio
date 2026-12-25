@@ -1125,7 +1125,8 @@ class App:
         """
         if not policy or policy.get("canvas_applies"):
             return draft
-        if policy.get("kind") != "percent_per_day":
+        kind = policy.get("kind")
+        if kind not in latepolicy.APPLY_KINDS:
             return draft
         extracted = self.store.extracted(course_id, assignment_id)
         instructions = self.store.instructions(course_id, assignment_id)
@@ -1144,10 +1145,13 @@ class App:
                 # A score with no late cut stays as it is. This replaces a
                 # cut Studio applied, or one Canvas was meant to take: Canvas
                 # never deducts now, so without this those rows lose nothing.
+                was_canvas = current.get("kind") == "canvas"
                 if not current or current.get("waived"):
                     continue
+                if not was_canvas and kind != "percent_per_day":
+                    continue
                 reason = latepolicy.waiver(instructions, info)
-                if reason and current.get("kind") == "canvas":
+                if reason and was_canvas:
                     entry["late_penalty"] = {**current, "applied": False, "waived": True,
                                              "points": 0, "summary": reason}
                     entry["final_total"] = curve.final_total(entry, rubric, possible)

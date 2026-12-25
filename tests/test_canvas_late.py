@@ -13,8 +13,10 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from courseforge import confirm, gradesync
+from courseforge import confirm, grader, gradesync
+from courseforge.config import Config
 from courseforge.store import Store
 from tests.test_grade_review import bare_app
 
@@ -260,6 +262,92 @@ class OldCanvasRowsMoveToStudio(unittest.TestCase):
         self.app._late_cache = {"1": dict(self.POLICY)}
         rule = self.app._late_policy_for("1", self.app.store.draft("1", "2"))
         self.assertEqual(rule["kind"], "percent_per_day")
+
+    def test_a_flat_or_hourly_rule_counts_too(self):
+        # These two take a percent of the points earned, 80, and not of the 100
+        # the assignment is worth. A day of hourly cuts stops at the 50% floor.
+        for kind, want in (("flat_percent", 72), ("percent_per_hour", 40)):
+            with self.subTest(kind=kind):
+                self.setUp()
+                rule = {**self.POLICY, "kind": kind, "summary": "10%",
+                        "interval": "hour" if kind == "percent_per_hour" else "day"}
+                draft = self.app._reprice_late("1", "2", self.app.store.draft("1", "2"), rule)
+                self.assertEqual(draft["students"]["7"]["final_total"], want)
+
+    def test_a_flat_cut_studio_already_took_is_left_alone(self):
+        draft = self.app.store.draft("1", "2")
+        taken = {"kind": "flat_percent", "applied": True, "points": 5, "summary": "as graded"}
+        draft["students"]["7"]["late_penalty"] = dict(taken)
+        self.app.store.save_draft("1", "2", draft)
+        after = self.app._reprice_late("1", "2", draft, {**self.POLICY, "kind": "flat_percent"})
+        self.assertEqual(after["students"]["7"]["late_penalty"], taken)
+
+    def test_the_page_reads_the_course_rule_before_the_saved_one(self):
+        # The saved rule still says "canvas" here, which hid the late slider.
+        js = (Path(__file__).resolve().parent.parent / "courseforge" / "web" / "js"
+              / "grade.js").read_text(encoding="utf-8")
+        for name in ("lateBox", "paintLate"):
+            body = js[js.index(f"function {name}("):]
+            body = body[:body.index("\n}\n")]
+            self.assertIn("(S.ws.late_policy || S.ws.draft.late_policy)", body, name)
+
+
+class LateWorkStaysLateAfterAPush(unittest.TestCase):
+    """A push sets the status to None, and Canvas then says the work isn't
+    late. A re-grade after the next sync used to take no penalty at all."""
+
+    DUE = "2026-10-01T04:59:00Z"
+
+    class Canvas:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def assignment(self, cid, aid):
+            return {"id": aid, "name": "Paper", "points_possible": 100,
+                    "due_at": LateWorkStaysLateAfterAPush.DUE,
+                    "submission_types": ["online_text_entry"]}
+
+        def submissions(self, cid, aid, history=False):
+            return self.rows
+
+    def row(self, uid, submitted, **more):
+        # What Canvas sends once the status is None: late is false either way.
+        return {**canvas_row(80, 80, 0, status="none", late=False), "user_id": int(uid),
+                "submitted_at": submitted, "cached_due_date": self.DUE, "attempt": 1,
+                "body": "My paper.", "attachments": [], "submission_comments": [], **more}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.app = bare_app(self.tmp)
+        self.app._late_cache = {"1": dict(OldCanvasRowsMoveToStudio.POLICY)}
+        store = self.app.store
+        store.save_students(1, [{"id": 7, "name": "Ada Example"}, {"id": 8, "name": "Ben Example"},
+                                {"id": 9, "name": "Cy Example"}])
+        client = self.Canvas([
+            self.row(7, "2026-10-03T04:59:00Z"),
+            self.row(8, "2026-09-30T04:59:00Z"),
+            self.row(9, "2026-10-03T04:59:00Z", cached_due_date="2026-10-04T04:59:00Z")])
+        cfg = Config()
+        cfg.base_url = "https://canvas.example"
+        with mock.patch.object(grader.browse, "refresh_quietly"):
+            grader.sync_assignment(cfg, client, store, 1, 2)
+        self.info = store.extracted(1, 2)
+
+    def test_the_sync_goes_by_the_clock(self):
+        late = {uid: (i["late"], i["seconds_late"]) for uid, i in self.info.items()}
+        self.assertEqual(late, {"7": (True, 2 * 86400), "8": (False, 0), "9": (False, 0)},
+                         "two days late; on time; inside an extension")
+
+    def test_a_regrade_still_takes_the_penalty(self):
+        entry = {"user_id": "7", "total": 80, "scores": {}}
+        fresh = self.app._fresh_late("1", "2", "7", entry, {}, [], 100)
+        self.assertEqual(fresh["late_penalty"]["points"], 20, "two days at 10% of 100")
+        self.assertIsNone(self.app._fresh_late("1", "2", "8", {**entry, "user_id": "8"}, {}, [], 100))
+
+    def test_it_is_not_cleared_or_sent_a_second_time(self):
+        self.assertFalse(self.app._canvas_cut(self.info["7"]))
+        self.assertEqual(self.info["7"]["canvas_late_status"], "none")
 
 
 if __name__ == "__main__":

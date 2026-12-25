@@ -270,6 +270,71 @@ class LoadFromAFakeCourse(unittest.TestCase):
         self.assertEqual(policy["kind"], "percent_per_day")
         self.assertNotEqual(policy.get("source"), "canvas", "the syllabus rule, not Canvas's")
 
+    def _no_syllabus_rule(self, interval):
+        class Client:
+            def course_detail(self, cid, include=None):
+                return {"syllabus_body": "Welcome to class."}
+
+            def pages(self, cid):
+                return []
+
+            def course_late_policy(self, cid):
+                return {"late_submission_deduction_enabled": True,
+                        "late_submission_deduction": 10,
+                        "late_submission_interval": interval,
+                        "late_submission_minimum_percent_enabled": True,
+                        "late_submission_minimum_percent": 50}
+
+        return latepolicy.load(Client(), "1", lambda html: html)
+
+    def test_with_no_syllabus_rule_canvas_rule_is_the_one_studio_applies(self):
+        policy = self._no_syllabus_rule("day")
+        self.assertEqual(policy["kind"], "percent_per_day")
+        self.assertEqual(policy["percent"], 10.0)
+        self.assertEqual(policy["floor_percent"], 50.0)
+        self.assertEqual(policy["source"], "canvas")
+
+    def test_an_hourly_canvas_rule_is_priced_by_the_hour(self):
+        policy = self._no_syllabus_rule("hour")
+        self.assertEqual(policy["kind"], "percent_per_hour")
+        graded = latepolicy.attach({"total": 100, "scores": {}, "flags": []},
+                                   {"late": True, "seconds_late": 3 * 3600}, policy, 100)
+        self.assertEqual(graded["late_penalty"]["points"], 30, "three hours at 10% an hour")
+
+
+class LatenessSurvivesCanvasStatusNone(unittest.TestCase):
+    def test_a_late_submission_is_late(self):
+        self.assertEqual(latepolicy.true_lateness({"late": True, "seconds_late": 90}), (True, 90))
+
+    def test_status_none_still_late_by_the_clock(self):
+        sub = {"late": False, "late_policy_status": "none",
+               "submitted_at": "2026-09-10T05:59:00Z", "cached_due_date": "2026-09-09T04:59:00Z"}
+        self.assertEqual(latepolicy.true_lateness(sub), (True, 25 * 3600))
+
+    def test_status_none_on_time_is_on_time(self):
+        sub = {"late": False, "late_policy_status": "none",
+               "submitted_at": "2026-09-08T05:59:00Z", "cached_due_date": "2026-09-09T04:59:00Z"}
+        self.assertEqual(latepolicy.true_lateness(sub), (False, 0))
+
+    def test_an_extension_is_respected(self):
+        sub = {"late": False, "late_policy_status": "extended",
+               "submitted_at": "2026-09-10T05:59:00Z", "cached_due_date": "2026-09-09T04:59:00Z"}
+        self.assertEqual(latepolicy.true_lateness(sub), (False, 0))
+
+    def test_a_quiz_that_hands_itself_in_at_the_deadline_is_on_time(self):
+        sub = {"late": False, "late_policy_status": "none", "submission_type": "online_quiz",
+               "submitted_at": "2026-09-09T04:59:20Z", "cached_due_date": "2026-09-09T04:59:00Z"}
+        self.assertEqual(latepolicy.true_lateness(sub), (False, 0))
+        sub["submitted_at"] = "2026-09-09T05:59:00Z"
+        self.assertEqual(latepolicy.true_lateness(sub), (True, 3540))
+
+    def test_a_missing_or_odd_date_is_not_late(self):
+        for due in (None, "", "soon", "2026-09-09T04:59:00"):
+            with self.subTest(due=due):
+                self.assertEqual(latepolicy.true_lateness(
+                    {"late": False, "late_policy_status": "none", "cached_due_date": due,
+                     "submitted_at": "2026-09-10T05:59:00Z"}), (False, 0))
+
 
 class OneStudentUsesTheInstructions(unittest.TestCase):
     def test_the_prompt_for_that_student_carries_the_waiver(self):

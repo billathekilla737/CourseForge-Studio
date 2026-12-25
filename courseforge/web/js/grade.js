@@ -5048,12 +5048,12 @@ function lateShareOf(e) {
   return Math.max(0, Math.min(100, Math.round(+raw / 10) * 10));
 }
 const LATE_KINDS = ['percent_per_day', 'percent_per_hour', 'flat_percent', 'none_accepted'];
-/* The late-penalty slider under the score. Only for late work, and only when
-   Studio applies the syllabus rule itself; Canvas's own late policy is
-   Canvas's to apply. */
+/* The late-penalty slider under the score. Only for late work. The rule comes
+   from the server first: a draft graded while Canvas took the penalty still
+   has "canvas" saved in it, and Studio takes that penalty itself now. */
 function lateBox(s, e) {
   if (!s || !(s.late || (e && e.late_penalty && e.late_penalty.applied))) return '';
-  const policy = (S.ws && (S.ws.draft.late_policy || S.ws.late_policy)) || {};
+  const policy = (S.ws && (S.ws.late_policy || S.ws.draft.late_policy)) || {};
   if (policy.canvas_applies || policy.kind === 'canvas') return '';
   if (!LATE_KINDS.includes(policy.kind)) {
     return `<div class="lateBox muted"><b>Late penalty</b> · ${esc(policy.summary
@@ -6317,7 +6317,7 @@ function paintLate(e) {
   const lp = e.late_penalty || {};
   const noteEl = $('#lateNote');
   if (noteEl && lp.applied && isScored(e)) {
-    const policy = (S.ws && (S.ws.draft.late_policy || S.ws.late_policy)) || {};
+    const policy = (S.ws && (S.ws.late_policy || S.ws.draft.late_policy)) || {};
     noteEl.textContent = `Syllabus: ${policy.summary || lp.summary || ''}`;
   }
   const tag = $('#lateTag');

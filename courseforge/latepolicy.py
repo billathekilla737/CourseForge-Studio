@@ -6,11 +6,14 @@ percent, and docks the draft total. The earned rubric scores stay as they are.
 A per-day percent is taken off the assignment's points for the fraction of a
 day the roster shows. Half a day is half the daily cut, not a whole day.
 
-If Canvas itself is already deducting, Studio does not dock a second time.
+Studio takes the late penalty and Canvas never does. Where Canvas's own
+deduction is on, a push sets each late submission's status in Canvas to None
+first, so nothing comes off twice.
 """
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Callable
 
 from . import runblock
@@ -733,7 +736,7 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
         floor = 0.0
         if canvas.get("late_submission_minimum_percent_enabled"):
             floor = float(canvas.get("late_submission_minimum_percent") or 0)
-        parsed["kind"] = "percent_per_day"
+        parsed["kind"] = "percent_per_hour" if interval == "hour" else "percent_per_day"
         parsed["percent"] = percent
         parsed["interval"] = interval
         parsed["floor_percent"] = floor
@@ -743,3 +746,32 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
             + (f", not below {_fmt(floor)}%" if floor else "")
             + ". Studio takes it; Canvas's own deduction is cleared on push.")
     return parsed
+
+
+def true_lateness(sub: dict) -> tuple[bool, int]:
+    """Whether the work came in after its due date, and by how many seconds.
+
+    Canvas stops calling a submission late once its status is set to None,
+    which Studio does at the push so Canvas cannot take its own deduction.
+    The work was still late, and Studio's penalty depends on knowing that,
+    so a None status is checked against the submit time and the due date. The
+    due date is the student's own, so an extension counts.
+    """
+    if sub.get("late"):
+        return True, int(sub.get("seconds_late") or 0)
+    if str(sub.get("late_policy_status") or "") != "none":
+        return False, 0
+    submitted, due = sub.get("submitted_at"), sub.get("cached_due_date")
+    if not submitted or not due:
+        return False, 0
+    try:
+        when = datetime.fromisoformat(str(submitted).replace("Z", "+00:00"))
+        deadline = datetime.fromisoformat(str(due).replace("Z", "+00:00"))
+        seconds = int((when - deadline).total_seconds())
+    except (TypeError, ValueError):
+        return False, 0
+    if sub.get("submission_type") == "online_quiz":
+        # Canvas allows a quiz a minute, for one that hands itself in at the
+        # deadline. A forced push sets None on work that was on time too.
+        seconds -= 60
+    return (True, seconds) if seconds > 0 else (False, 0)

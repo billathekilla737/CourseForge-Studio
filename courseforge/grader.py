@@ -663,6 +663,8 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             # extension, is not a submission.
             really_submitted = False
         by_comment = bool(in_comments) and not really_submitted
+        # Late by the clock, even after a push set Canvas's status to None.
+        late, seconds_late = latepolicy.true_lateness(sub)
         entry = {
             "user_id": uid,
             "name": name,
@@ -673,8 +675,8 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             # can tell what the other machine has already done.
             **gradesync.canvas_grade_fields(sub, me_id),
             "submitted_at": sub.get("submitted_at"),
-            "late": bool(sub.get("late")),
-            "seconds_late": sub.get("seconds_late") or 0,
+            "late": late,
+            "seconds_late": seconds_late,
             "attempt": sub.get("attempt"),
             "student_comments": [
                 {"text": str(c.get("comment") or ""),

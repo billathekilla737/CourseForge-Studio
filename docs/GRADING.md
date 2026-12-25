@@ -395,16 +395,34 @@ A late submission is still graded as if it were on time. After the scores come
 back, the Studio reads this course's syllabus (the late-work section, not the
 opening) and applies that rule: 10% per day, a flat percent, or no late work
 at all. The rubric cells stay as the work earned them. The number that posts
-is the earned score minus that dock. If Canvas already has a late policy
-turned on, Studio does not dock a second time and says so on the roster.
+is the earned score minus that dock.
+
+Studio always takes the late penalty itself, and Canvas never does. If the
+course has Canvas's automatic late deduction on (Grades → Late Policies),
+Studio uses Canvas's numbers when the syllabus has no rule of its own, and a
+push sets each late submission's status in Canvas to **None** just before it
+writes the grade. The course's Late Policies setting is never changed. The push
+dialog says how many submissions this affects.
+
+Setting the status to None doesn't make the work on time. Canvas stops calling
+it late, so the next sync goes by the submit time and the student's due date,
+and a re-grade still takes the penalty. An extension counts. If you set a
+student's status to None yourself in SpeedGrader to forgive the lateness,
+Studio can't tell that from its own, so move the slider below to 0 or say so in
+the instructions.
+
+A sync compares the grade that was *entered* in Canvas, not the score left after
+Canvas's deduction, so a deduction Canvas took is never copied back over your
+grade. Where Canvas took one, the student's page shows it until the next push
+undoes it.
 
 A late student's page has a **Late penalty applied** slider under the score,
 from 0 to 100 percent of that syllabus dock in steps of 10. 100 is the whole
 penalty and 0 is none. It does not need the auto-grader: on a student you
 graded by hand, moving it applies the syllabus rule at the share you pick, and
 on one waived by your instructions it puts part of the penalty back. A re-grade
-keeps the share you set. The slider is hidden when Canvas does the docking,
-and it says so when the syllabus has no rule to scale.
+keeps the share you set. It says so when neither the syllabus nor Canvas has a
+rule to scale.
 
 A grading run can be stopped: **Stop** in its progress dialog, or right-click
 the progress chip in the header and pick **Stop grading**. The Claude calls in

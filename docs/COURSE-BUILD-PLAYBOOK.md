@@ -169,7 +169,7 @@ Spring 2027 grades are due Fri Apr 30 at noon for Game Theory and Fri May 7 at n
 
 In Spring 2027, courses scheduled Tuesday and Thursday met on Tuesday only. Thursday at the same time was student work time with no class and no attendance. Hybrid and Choice classes both met once a week. Ask whether that still holds.
 
-The first five are built and unpublished. They all have the late settings, the standard menu, an access code on Test 2 and scheduled test reminders.
+The first five are built and unpublished. They all have the late settings, the standard menu, an access code on Test 2, and first-day messages and test reminders that are already scheduled.
 
 - **Game Theory**: 8 quizzes, 3 tests, Unity prototype, final, 8 optional "Go further" activities. Games used: 2048, Nim, Cookie Clicker, rock-paper-scissors, Pig, A Dark Room, Hextris, tic-tac-toe.
 - **Immersive Design**: 7 quizzes, 4 team milestones (Proposal, Planning Packet, First Playable, Final Build), 15 session plans.
@@ -210,7 +210,7 @@ Open items: setting up each Test 2 on SmarterProctoring's site; course names, wh
 3. Write lessons, then quizzes, then tests, then projects, then plans.
 4. Run `check_style`, `check_quiz`, the tells scan, and the length and position audit.
 5. Push unpublished. Read everything back and compare.
-6. Set up the menu, Syllabus tab, late settings, Test 2 code and test reminders (rules 15 to 20).
+6. Set up the menu, Syllabus tab, late settings, Test 2 code, first-day messages and test reminders (rules 15 to 20).
 7. Report what was built, what was assumed, and what couldn't be verified.
 
 ## Appendix: HTML helpers

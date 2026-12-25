@@ -16,7 +16,7 @@ Course content gets reused, and a fall class might be a spring class later. In l
 
 Don't write "due this week" in a lesson or a session plan either. Due nights move, and the work might land in the next week. Name the project or the quiz and leave the deadline to Canvas.
 
-Real dates belong in the due date settings in Canvas, on the course calendar (rule 11) and in the scheduled test reminders (rule 18). Dates that are part of the subject are fine, like the year Pong came out.
+Real dates belong in the due date settings in Canvas, on the course calendar (rule 11) and in the scheduled messages (rule 18). Dates that are part of the subject are fine, like the year Pong came out.
 
 ### 3. Open every course with a syllabus quiz
 
@@ -130,11 +130,15 @@ Test 2 is proctored in every course, including the online ones. Put an access co
 
 Students have to schedule their seat at least two weeks before the test opens. Remind the instructor to set the test up on SmarterProctoring's site about a month before it opens, so there's something for them to schedule.
 
-### 18. Schedule the test reminders
+### 18. Schedule the messages ahead of time
 
-Write the reminders as Canvas announcements with a post date, and they'll go out without anybody having to remember. Tests 1 and 3 and the final each get one when they open and one the day before they close. Test 2 gets one that tells students to schedule a seat, one on the last day to do it, and one when it opens.
+Write every message as a Canvas announcement with a post date, and it'll go out at 8:00 AM without anybody having to remember.
 
-If a test moves, move its reminders. Students only get them if the course is published by the day they post.
+Each course gets a welcome message on the day it starts. It says when the first class is, what to do before it, and when the first quiz is due. Send a second one when students need it, like a few days before a first class that comes late, or before a holiday that cancels class. Show the instructor these before you schedule them, because they go out under the instructor's name.
+
+Tests 1 and 3 and the final each get a reminder when they open and one the day before they close. Test 2 gets one that tells students to schedule a seat, one on the last day to do it, and one when it opens.
+
+If a class, a due date or a test moves, fix the messages that mention it. Students only get a message if the course is published by the time it goes out.
 
 ## The syllabus and Canvas
 
@@ -142,7 +146,7 @@ If a test moves, move its reminders. Students only get them if the course is pub
 
 State outcomes go in word for word. Office hours are by appointment. Credit, lecture and lab hours come from the college's online catalog, which lists them after the course title in that order, so (3,2,2) means 3 credit hours, 2 lecture hours and 2 lab hours.
 
-Leave out anything the college handles itself, like disability services, complaints and withdrawal grades. Leave out headset and motion sickness warnings too, because the instructor covers those in class.
+Keep the accommodation line and the college's Section 504 paragraph the way they are. Don't add anything else about college policy, like how disability services works, complaints or withdrawal grades. The college handles those itself. Leave out headset and motion sickness warnings too, because the instructor covers those in class.
 
 Show the instructor any change to policy wording before it goes in.
 

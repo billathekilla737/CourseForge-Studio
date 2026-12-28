@@ -340,6 +340,16 @@
 
     const area = $('#bdHtml');
     const save = $('#bdSave');
+    /* What the server has. Anything else in the box is typing that exists
+       nowhere but here, so placing saves it first and leaving asks. */
+    let stored = area.value;
+    const unsaved = () => area.isConnected && area.value !== stored;
+    const store = () => {
+      const html = area.value;
+      return api(buildBase(courseId) + '/drafts', { body: { id: draftId, html } })
+        .then(res => { stored = html; return res; });
+    };
+    guardUnsaved(unsaved);
     area.oninput = () => {
       area.classList.add('edited');
       save.disabled = false;
@@ -348,12 +358,28 @@
     };
     save.onclick = () => {
       save.disabled = true;
-      api(buildBase(courseId) + '/drafts', { body: { id: draftId, html: area.value } })
+      store()
         .then(() => { setStatus('saved here and re-checked', 'ok'); buildReview(courseId, draftId, body); })
         .catch(err => { save.disabled = false; setStatus('could not save: ' + firstLine(err.message), 'err'); });
     };
 
-    $('#bdPlace').onclick = () => {
+    $('#bdPlace').onclick = async () => {
+      if (unsaved()) {
+        const place = $('#bdPlace');
+        place.disabled = true;
+        area.readOnly = true;
+        save.disabled = true;
+        try {
+          record = (await store()).draft;
+        } catch (err) {
+          setStatus('could not save your edits, so nothing was placed: ' + firstLine(err.message), 'err');
+          return;
+        } finally {
+          if (area.isConnected) { place.disabled = false; area.readOnly = false; save.disabled = !unsaved(); }
+        }
+        if (!area.isConnected) return;
+      }
+      const { style = {}, quiz } = record.findings || {};
       const failed = (style.failed || []).concat((quiz && quiz.failed) || []);
       if (failed.length) {
         banner('warn', '<b>This draft does not pass the checks yet.</b> ' + esc(failed[0])
@@ -384,7 +410,7 @@
       askConfirm({ summary: 'Delete the draft “' + (record.title || '') + '” from this '
         + 'computer and from your Canvas files replica. The live course is not touched.' },
       () => api(buildBase(courseId) + '/drafts/' + encodeURIComponent(draftId) + '/delete', { body: {} })
-        .then(() => { S.buildArea.state = null; setStatus('draft deleted', 'ok'); location.hash = '#/c/' + courseId + '/build'; })
+        .then(() => { stored = area.value; S.buildArea.state = null; setStatus('draft deleted', 'ok'); location.hash = '#/c/' + courseId + '/build'; })
         .catch(err => setStatus('could not delete: ' + firstLine(err.message), 'err')),
       { title: 'Delete this draft?', verb: 'Yes, delete it',
         note: 'Removes the draft here and the copy in your Canvas files. Nothing in the course changes.' });

@@ -366,12 +366,14 @@ class Thread:
         mine = {self.names.tag_for(p.get("id")) for p in self.people} - {""}
         for hit in masked.ambiguous:
             tags = mine & set(self.names.shared_tags(hit["wrote"]))
-            out = re.sub(identity._bound(hit["wrote"]),
-                         tags.pop() if len(tags) == 1 else CLASSMATE, out)
+            out = identity.replace(out, hit["wrote"],
+                                   tags.pop() if len(tags) == 1 else CLASSMATE)
         near = masked.near or (self.names.near_misses(out) if masked.ambiguous else [])
         for hit in near:
-            out = re.sub(identity._bound(hit["wrote"]),
-                         hit["tag"] if hit["tag"] in mine else CLASSMATE, out)
+            if hit.get("word"):         # "a brown background", and nobody to ask
+                continue
+            out = identity.replace(out, hit["wrote"],
+                                   hit["tag"] if hit["tag"] in mine else CLASSMATE)
         return pseudonym.Pseudonymizer([], enabled=False).scrub(out)
 
     def _own_name(self, text: str) -> str:

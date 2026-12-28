@@ -7,6 +7,8 @@ right reason.
 """
 import json
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -207,6 +209,69 @@ class ToCanvas(unittest.TestCase):
             cfg = type("C", (), {"data": "x", "audit_to_canvas": False})()
         out = audit.Syncer(App()).once()
         self.assertIn("skipped", out)
+
+
+class OrdinaryTrouble(unittest.TestCase):
+    """Nothing here is tampering, and none of it may look like it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        audit.set_actor_source(lambda: {}, {"id": "aaaa1111", "name": "A"})
+        self.addCleanup(audit.set_actor_source, lambda: {}, {})
+
+    def ok(self, n):
+        out = audit.verify(self.tmp)
+        self.assertEqual((out["ok"], out["entries"]), (True, n), out)
+
+    def test_a_bookmark_that_did_not_save(self):
+        audit.record(self.tmp, "grade", "posted", "One.")
+        with mock.patch.object(audit, "_save_chain"):
+            audit.record(self.tmp, "grade", "posted", "Two.")
+        audit.record(self.tmp, "grade", "posted", "Three.")
+        self.ok(3)
+
+    def test_a_detail_with_numbers_for_keys_or_a_path(self):
+        audit.record(self.tmp, "grade", "posted", "One.", detail={7: "a", "at": Path("x")})
+        audit.record(self.tmp, "grade", "posted", "Two.")
+        self.ok(2)
+
+    def test_a_line_cut_short_by_a_crash(self):
+        audit.record(self.tmp, "grade", "posted", "One.")
+        with open(audit.months(self.tmp)[0], "ab") as fh:
+            fh.write(b'{"schema": 1, "seq')
+        audit.record(self.tmp, "grade", "posted", "Two.")
+        self.ok(2)
+
+    def test_two_programs_writing_at_once(self):
+        code = ("import sys; from pathlib import Path; from courseforge import audit\n"
+                "for i in range(40): audit.record(Path(sys.argv[1]), 'grade', 'posted', str(i))")
+        runs = [subprocess.Popen([sys.executable, "-c", code, str(self.tmp)],
+                                 cwd=Path(__file__).resolve().parents[1]) for _ in range(3)]
+        for run in runs:
+            self.assertEqual(run.wait(60), 0)
+        self.ok(120)
+
+    def test_two_computers_keep_a_file_each_in_canvas(self):
+        class Client:
+            files = {}
+
+            def upload_user_file(self, name, payload, **_kw):
+                self.files[name] = payload
+                return {"id": 1}
+
+            def user_folder_files(self, _folder):
+                return [{"display_name": n, "size": len(p)} for n, p in self.files.items()]
+
+        client = Client()
+        for pc in ("aaaa1111", "bbbb2222"):
+            root = self.tmp / pc
+            audit.set_actor_source(lambda: {}, {"id": pc, "name": pc})
+            audit.record(root, "grade", "posted", "From " + pc)
+            audit.sync(client, root, "9")
+        found = audit.in_canvas(client, "9")
+        self.assertEqual([f["here"] for f in found], [True, False])
+        self.assertEqual(audit.in_canvas(client, "99"), [])
 
 
 if __name__ == "__main__":

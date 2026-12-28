@@ -42,7 +42,8 @@ _DENY = re.compile(
     r"rubric_assessments|peer_reviews|user_participants|gradebook_history|"
     r"gradeable_students|reports|statistics|extensions|overrides|collaborations|"
     r"module_item_sequence|groups|group_categories|memberships|"
-    r"outcome_results|outcome_rollups|late_policy|search_users|search)(/|\?|$)")
+    r"outcome_results|outcome_rollups|late_policy|search_users|search)"
+    r"(\.json|\.xml)?(/|\?|$)", re.I)      # Canvas takes /users.json for /users
 
 # The instructor's own account: only what the Studio keeps there.
 _SELF_ALLOW = re.compile(
@@ -58,7 +59,7 @@ _ALLOW_LEAF = re.compile(
     r"rubric_associations|announcements|outcome_groups|outcomes|terms|settings|"
     r"features|blueprint_templates|content_licenses|usage_rights|todo|"
     r"course_nicknames|media_objects|by_path|duplicate|reorder|relock|download|"
-    r"bulk_update|select_content|syllabus|flags|enabled|public_url|"
+    r"create_success|bulk_update|select_content|syllabus|flags|enabled|public_url|"
     r"\d+|[^/]*[.\-][^/]*)$")
 # And the path has to be about one of these things at all.
 _ALLOW_ROOT = re.compile(

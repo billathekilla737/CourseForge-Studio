@@ -30,6 +30,8 @@ from typing import Any
 
 from . import canvas_policy
 
+MAX_DOWNLOAD = 4 << 30           # a course export, videos and all
+
 DOC_EXT = {".pdf", ".pptx", ".docx", ".xlsx", ".ppt", ".doc", ".xls"}
 DOC_TYPES = {
     "application/pdf": ".pdf",
@@ -112,55 +114,26 @@ class FilesOps:
     def download_file(self, url: str, dest: Path, expect_size: int | None = None) -> Path:
         """Fetch a Canvas file URL to `dest`, atomically, verifying the byte count.
 
-        Pre-signed URLs (S3/CloudFront) reject a bearer token, so the first try
-        is unauthenticated; the token is only attached when the URL is on the
-        Canvas host itself.
+        The token goes to the Canvas host only (see `_fetch_bytes`). A pre-signed
+        URL on S3 or CloudFront refuses it anyway.
         """
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         part = dest.with_name(dest.name + ".part")
-        if canvas_policy.same_host(self.base, url):
-            canvas_policy.check_scope(self.scope, "GET", url)
-        attempts = [False] + ([True] if canvas_policy.same_host(self.base, url) else [])
-        errors: list[str] = []
-        for use_token in attempts:
-            try:
-                try:
-                    resp = self._open_url(url, use_token, max(self.timeout, 300))
-                except urllib.error.HTTPError as exc:
-                    loc = exc.headers.get("Location") if exc.code in (301, 302, 303, 307, 308) else ""
-                    if use_token and loc:
-                        resp = self._open_url(loc, False, max(self.timeout, 300))
-                    else:
-                        raise
-                with resp:
-                    declared = resp.headers.get("Content-Length")
-                    total = 0
-                    with open(part, "wb") as fh:
-                        while True:
-                            chunk = resp.read(1 << 18)
-                            if not chunk:
-                                break
-                            fh.write(chunk)
-                            total += len(chunk)
-                want = expect_size if expect_size else (int(declared) if declared else None)
-                if total == 0 or (want is not None and total != want):
-                    errors.append(f"short download: got {total} bytes, expected {want}")
-                    part.unlink(missing_ok=True)
-                    continue
-                os.replace(part, dest)
-                return dest
-            except urllib.error.HTTPError as exc:
-                errors.append(f"HTTP {exc.code}{' with token' if use_token else ''}")
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{type(exc).__name__}: {exc}")
-            finally:
-                if part.exists():
-                    try:
-                        part.unlink()
-                    except OSError:
-                        pass
-        raise RuntimeError(f"could not download {dest.name} ({'; '.join(errors)})")
+        try:
+            # The same walk `download` makes: Canvas, InstFS, S3 and sometimes
+            # another bucket. This one stopped after the first redirect.
+            total = self._fetch_bytes(url, timeout=max(self.timeout, 300),
+                                      limit=max(int(expect_size or 0), MAX_DOWNLOAD),
+                                      sink=part)
+            if expect_size and total != expect_size:
+                raise RuntimeError(f"short download: got {total} bytes, expected {expect_size}")
+            os.replace(part, dest)
+        except RuntimeError as exc:
+            raise RuntimeError(f"could not download {dest.name} ({exc})") from exc
+        finally:
+            part.unlink(missing_ok=True)
+        return dest
 
     # -------------------------------------------------------------- upload
     # Canvas takes three steps, and they want different treatment when you are

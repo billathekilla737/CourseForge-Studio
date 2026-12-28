@@ -119,6 +119,7 @@
              ${saved.length ? esc(saved.length + ' file(s) saved so far.') : 'Nothing saved there yet.'}`
           : 'The Canvas copy is turned off, so this record exists on this PC only. '
             + 'If the PC is replaced, it goes with it.'}</p>
+        <p id="recElsewhere" class="muted" hidden></p>
         <div class="row">
           <button class="btn" type="button" id="recSync"${d.to_canvas ? '' : ' disabled'}
             title="Uploads any month that has changed">Save to Canvas now</button>
@@ -129,6 +130,7 @@
         </div>
       </div>`;
     $('#recCheck').onclick = () => verify(cid, true);
+    if (d.to_canvas) elsewhere(cid);
     const sync = $('#recSync');
     if (sync) {
       sync.onclick = () => runJob('Saving the record to Canvas',
@@ -149,6 +151,22 @@
       }, change, { title: 'Stop the Canvas copy?', verb: 'Yes, keep it on this PC only',
         note: 'Nothing already saved in Canvas is removed.' });
     };
+  }
+
+  /* This screen reads this PC's record. What another computer did is in its own
+     file in Canvas, and saying nothing about it would make this look like all
+     there is. */
+  function elsewhere(cid) {
+    api(base(cid) + '/canvas').then(out => {
+      const host = $('#recElsewhere');
+      if (!host || String(S.record.cid) !== String(cid)) return;
+      const files = ((out && out.files) || []).filter(f => !f.here);
+      if (!files.length) return;
+      host.hidden = false;
+      host.innerHTML = 'Not shown here, but in the same Canvas folder, saved by another '
+        + 'computer or an older version: ' + files.map(f => /^https:/.test(f.url || '')
+          ? `<a href="${esc(f.url)}" rel="noopener">${esc(f.name)}</a>` : esc(f.name)).join(', ') + '.';
+    }).catch(() => {});
   }
 
   /* ------------------------------------------------------------ filters */

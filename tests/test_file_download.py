@@ -80,6 +80,7 @@ class RedirectChain(unittest.TestCase):
             return _raise(_redirect(url, CANVAS + "/login/canvas"))
 
         client._open_url = open_url
+        client.get = lambda *a, **k: {}         # no fresh link either
         with self.assertRaises(RuntimeError) as caught:
             client._fetch_bytes(CANVAS + "/files/55/download", timeout=5)
         self.assertIn("login", str(caught.exception))

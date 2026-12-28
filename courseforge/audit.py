@@ -37,6 +37,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -53,6 +55,7 @@ FOLDER = "courseforge-studio/record"
 GENESIS = "0" * 64
 
 _LOCK = threading.RLock()
+LOCK_WAIT_S = 10.0
 _ACTOR: dict | None = None
 _ACTOR_SOURCE: Callable[[], dict] | None = None
 _MACHINE: dict = {}
@@ -111,23 +114,114 @@ def _digest(entry: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def _chain_state(root: Path) -> dict:
-    path = folder(root) / CHAIN
+class _Held:
+    """This record, for one writer at a time.
+
+    The Assistant's verbs run as programs of their own and write to the same
+    file as the server, so a lock inside one of them is not enough. The system
+    lets go of a file lock when its owner dies, so nothing can be left locked.
+    """
+
+    def __init__(self, root: Path):
+        self.path = folder(root) / ".lock"
+
+    def __enter__(self):
+        _LOCK.acquire()
+        self.fh = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.fh = open(self.path, "a+b")
+            until = time.monotonic() + LOCK_WAIT_S
+            while not _lock_file(self.fh):
+                if time.monotonic() > until:     # write it down all the same
+                    break
+                time.sleep(0.02)
+        except OSError:
+            pass
+        return self
+
+    def __exit__(self, *_exc):
+        try:
+            if self.fh:
+                _unlock_file(self.fh)
+                self.fh.close()
+        except OSError:
+            pass
+        finally:
+            _LOCK.release()
+
+
+try:
+    import msvcrt
+
+    def _lock_file(fh) -> bool:
+        try:
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+            return True
+        except OSError:
+            return False
+
+    def _unlock_file(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+except ImportError:
+    import fcntl
+
+    def _lock_file(fh) -> bool:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+    def _unlock_file(fh) -> None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _last_row(path: Path) -> dict | None:
+    """The last entry in a month file, read from its end."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        if isinstance(raw, dict) and raw.get("hash"):
-            return raw
-    except (OSError, ValueError):
-        pass
-    # No state file, or a broken one. Rebuild from the files themselves rather
-    # than starting a second chain beside the first, which would look exactly
-    # like the tampering this is here to reveal.
-    last, seq = GENESIS, 0
-    for path_ in months(root):
-        for row in _rows(path_):
-            last = row.get("hash") or last
-            seq = max(seq, int(row.get("seq") or 0))
-    return {"hash": last, "seq": seq}
+        with open(path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size, take = fh.tell(), 1 << 14
+            while True:
+                fh.seek(max(0, size - take))
+                tail = fh.read().splitlines()
+                # The first line of a piece may be half of one.
+                for line in reversed(tail if take >= size else tail[1:]):
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("hash"):
+                        return row
+                if take >= size:
+                    return None
+                take *= 8
+    except OSError:
+        return None
+
+
+def _chain_state(root: Path) -> dict:
+    """The hash and number the next entry follows.
+
+    From the files, not the bookmark beside them. The bookmark can miss a
+    write, and an entry chained to the one before last looked, for good, as if
+    somebody had taken a line out.
+    """
+    for path in reversed(months(root)):
+        row = _last_row(path)
+        if row:
+            state = {"hash": row["hash"], "seq": int(row.get("seq") or 0)}
+            # A bookmark that remembers more was written when there was more.
+            # The next entry carries its number on, so the gap stays visible.
+            mark = _bookmark(root) or {}
+            if int(mark.get("seq") or 0) > state["seq"]:
+                return {"hash": mark["hash"], "seq": int(mark["seq"])}
+            return state
+    mark = _bookmark(root) or {}
+    return {"hash": mark.get("hash") or GENESIS, "seq": int(mark.get("seq") or 0)}
 
 
 def _save_chain(root: Path, state: dict) -> None:
@@ -170,7 +264,7 @@ def record(root: Path, area: str, action: str, sentence: str, *,
 def _record(root, area, action, sentence, *, students, url, count, result,
             detail, course_id) -> dict:
     root = Path(root)
-    with _LOCK:
+    with _Held(root):
         state = _chain_state(root)
         entry = {
             "schema": SCHEMA,
@@ -189,15 +283,27 @@ def _record(root, area, action, sentence, *, students, url, count, result,
             "detail": detail or {},
             "prev": state["hash"],
         }
+        # As it will be read back: a number used as a key comes back as text,
+        # and the fingerprint has to be of that.
+        entry = json.loads(json.dumps(entry, ensure_ascii=False, default=str))
         entry["hash"] = _digest(entry)
         path = month_file(root)
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with open(path, "ab") as fh:
+            # A line cut short by a crash must not swallow this one.
+            broken = fh.tell() and _last_byte(path) != b"\n"
+            fh.write((("\n" if broken else "") + json.dumps(entry, ensure_ascii=False)
+                      + "\n").encode("utf-8"))
         _save_chain(root, {"hash": entry["hash"], "seq": entry["seq"],
                            "at": entry["at"]})
     CHANGED.set()      # tell the syncer there is something new
     return entry
+
+
+def _last_byte(path: Path) -> bytes:
+    with open(path, "rb") as fh:
+        fh.seek(-1, os.SEEK_END)
+        return fh.read(1)
 
 
 # ----------------------------------------------------------------- reading
@@ -340,7 +446,7 @@ def verify(root: Path) -> dict:
                         f"{'entry was' if gone == 1 else 'entries were'} removed.")}
     # Same count, different fingerprint: the tail was rebuilt. A bookmark that
     # is BEHIND the file is not that; _save_chain is best effort and may have
-    # missed a write, and the next entry brings it back into step.
+    # missed a write. The next entry follows the file, and brings it into step.
     if mark and last_seq and int(mark.get("seq") or 0) == last_seq \
             and mark.get("hash") != last_hash:
         return {"ok": False, "entries": entries,
@@ -376,7 +482,8 @@ def summary(root: Path) -> dict:
 README = """CourseForge Studio: record of actions
 
 Each file in this folder is one month of what CourseForge Studio did in a
-Canvas course, written as it happened. One line per action, in JSON.
+Canvas course from one computer, written as it happened. The letters after
+"pc-" say which computer. Each file is a chain of its own. One line per action, in JSON.
 
 Every line carries a `hash` of itself and the `prev` hash of the line before
 it, so the file is a chain: changing, removing or inserting a line breaks
@@ -413,8 +520,26 @@ def _save_uploads(root: Path, state: dict) -> None:
 
 
 def upload_name(course_id, stem: str) -> str:
-    return (f"course-{course_id}-{stem}.jsonl" if course_id
-            else f"account-{stem}.jsonl")
+    """One file per computer. Under one name, the second to save replaced what
+    the first had recorded."""
+    pc = re.sub(r"[^A-Za-z0-9]", "", str(_MACHINE.get("id") or ""))[:12]
+    pc = f"-pc-{pc}" if pc else ""
+    return (f"course-{course_id}-{stem}{pc}.jsonl" if course_id
+            else f"account-{stem}{pc}.jsonl")
+
+
+def in_canvas(client, course_id=None) -> list[dict]:
+    """Every copy of this record in Canvas, whichever computer saved it."""
+    start = f"course-{course_id}-" if course_id else "account-"
+    out = []
+    for f in client.user_folder_files(FOLDER):
+        name = str(f.get("display_name") or f.get("filename") or "")
+        month = re.match(re.escape(start) + r"(\d{4}-\d{2})[.-]", name)
+        if month:
+            out.append({"name": name, "month": month.group(1), "bytes": f.get("size"),
+                        "at": f.get("updated_at") or "", "url": f.get("url") or "",
+                        "here": name == upload_name(course_id, month.group(1))})
+    return sorted(out, key=lambda f: (f["month"], f["name"]), reverse=True)
 
 
 def sync(client, root: Path, course_id=None, force: bool = False,

@@ -32,6 +32,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,6 +87,14 @@ def _content(payload: Any) -> Any:
             key=lambda s: json.dumps(s, sort_keys=True, default=str))
     if isinstance(out.get("files"), dict):
         out["files"] = {k: v for k, v in out["files"].items() if k != "session.json"}
+        # Each computer numbers the students its own way. The same chat under
+        # two sets of numbers is one chat, so it is compared by Canvas user id.
+        tags = out.pop("tags", None)
+        if isinstance(tags, dict) and tags:
+            out["files"] = {
+                k: re.sub(r"\bStudent-\d+\b",
+                          lambda m: f"Student<{tags[m[0]]}>" if m[0] in tags else m[0], v)
+                if isinstance(v, str) else v for k, v in out["files"].items()}
     return out
 
 

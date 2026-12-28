@@ -61,6 +61,12 @@ cleanup all leave your user files alone, and nobody enrolled in the course can
 see them. Canvas stamps its copy with a modified date that nothing here
 controls, which is the point.
 
+Each computer keeps a record of its own and saves it under its own name,
+`course-734975-2026-10-pc-<letters>.jsonl`, so two of them never write over
+each other. The Record screen shows the one on the computer in front of you and
+lists the other files in the Canvas folder. A file with no `-pc-` in its name is
+from a version before this.
+
 The upload happens in the background every few minutes, and only for months
 that have changed. `audit_to_canvas: false` in `config.json` turns it off, and
 so does one switch on the Record screen; the local chain is written either
@@ -80,6 +86,10 @@ failures apart, because they mean different things:
 - the entry does not match its own fingerprint — its text was edited;
 - its `prev` does not match the entry before it — a row was removed or added;
 - the numbering skips — the file is not the one that was written.
+
+Cutting entries off the end shows too, because `chain.json` beside the files
+remembers how many there were. Someone who deletes that file as well leaves a
+shorter chain that checks out: only the copy in Canvas still has the rest.
 
 **This is tamper-evident, not tamper-proof.** Anyone who can write the file
 can rebuild the chain from the point they changed. What they cannot do is make

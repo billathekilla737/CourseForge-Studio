@@ -256,7 +256,9 @@ def cmd_record(cfg: Config, course: str, verify: bool, sync: bool,
 
     if sync:
         from .canvas import CanvasClient
+        from . import config, handoff
         client = CanvasClient(cfg.base_url, cfg.token())
+        audit.set_actor_source(client.whoami, handoff.machine(config.user_dir()))
         out = audit.sync(client, root, None if course in ("", "account") else course,
                          force=True, say=lambda t: print(_indent(t)))
         print(f"\nSaved to Canvas: {out['detail']}")

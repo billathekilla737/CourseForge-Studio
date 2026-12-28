@@ -29,6 +29,8 @@ from __future__ import annotations
 import json
 import re
 import threading
+import time
+import unicodedata
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -47,6 +49,34 @@ ALSO_WORDS = {
     "rich", "rose", "royal", "rusty", "sky", "small", "stone", "summer",
     "will", "wood", "young",
 }
+# Names that are ordinary words when nobody capitalises them: a class with a
+# Brown in it still writes "a brown background". Capitalised they are swapped.
+# In lower case the message stops and asks, since either could be meant.
+MAYBE_WORDS = {
+    "ash", "bacon", "baker", "ball", "banks", "barber", "bass", "battle", "beach", "bell",
+    "berry", "bird", "bishop", "black", "bond", "booker", "bowling", "brooks", "brown",
+    "bush", "butler", "camp", "carpenter", "carter", "case", "cash", "chandler", "chef",
+    "church", "clay", "cole", "cook", "cooper", "couch", "crane", "cross", "dawn", "day",
+    "daisy", "dale", "destiny", "diamond", "duke", "early", "eden", "ever", "farmer",
+    "fields", "fisher", "fleming", "flowers", "ford", "forge", "foster", "fox", "freeman",
+    "gates", "gay", "gene", "ginger", "glass", "gold", "golden", "good", "gray", "guy",
+    "hale", "hall", "harmony", "hardy", "hart", "haven", "hazel", "heath", "heather",
+    "heaven", "hill", "holly", "holt", "honor", "hood", "iris", "ivy", "jack", "jade",
+    "jasmine", "jewel", "joker", "journey", "justice", "key", "knight", "lake", "lamb",
+    "land", "law", "liberty", "light", "lily", "little", "major", "marsh", "marshal",
+    "mason", "max", "melody", "mercy", "merry", "miller", "mills", "moon", "morning",
+    "moss", "nail", "north", "oliver", "olive", "park", "parks", "patience", "pearl",
+    "penny", "pepper", "phoenix", "piper", "pool", "poole", "poor", "pope", "porter",
+    "power", "powers", "prince", "queen", "raven", "ray", "reader", "reed", "reef",
+    "river", "rivers", "robin", "rock", "root", "ruby", "sage", "savage", "sharp",
+    "shell", "shepherd", "short", "silver", "smart", "sparks", "spring", "star", "steel",
+    "storm", "strong", "swan", "swift", "sun", "sunny", "teal", "temple", "tiger",
+    "trinity", "true", "tucker", "turner", "unique", "van", "von", "wade", "walker", "wall", "waters",
+    "weaver", "webb", "web", "weeks", "west", "white", "wise", "wolf", "woods", "worth",
+}
+# Two letters are a name only with a capital, and not when they are one of these.
+_TWO_LETTERS = set("an am as at be by do go he hi if in is it me my no of oh ok on or pa "
+                   "so to tv uh um up us we ai pc id ip os ui ux it vr ar gb mb kb".split())
 # Too short to be safely matched on their own.
 MIN_TOKEN = 3
 
@@ -141,8 +171,13 @@ class NameMap:
         self.enabled = bool(enabled)
         self.by_tag: dict[str, dict] = {}
         self.by_user: dict[str, str] = {}
+        # Set when Canvas could not be asked who is in the class, so an empty
+        # map is not taken for a class with nobody in it.
+        self.unread = False
+        self.unread_at = 0.0
         self._needles: list[tuple[re.Pattern, str]] = []
-        self._shared: dict[str, list[str]] = {}
+        self._doubtful: list[tuple[str, tuple]] = []
+        self._shared: dict[str, tuple] = {}     # folded token -> (spelling, tags)
         self._spellings: list[tuple[str, str]] = []
         if students is not None:
             self.absorb(students)
@@ -152,15 +187,18 @@ class NameMap:
         """Add anyone not already tagged. Existing tags never move: a tag that
         changed meaning between two sessions would make the saved conversation
         say something that is not true. Returns whether anything was added."""
-        known = {row.get("user_id") for row in self.by_tag.values()}
+        known = {row.get("user_id") for row in self.by_tag.values()
+                 if row.get("name")}
         highest = max((int(t.split("-")[1]) for t in self.by_tag), default=0)
         added = False
         for user in sorted(students or [], key=lambda u: _num(u.get("id"))):
             uid = str(user.get("id") or "").strip()
             if not uid or uid in known:
                 continue
-            highest += 1
-            tag = f"{PREFIX}-{highest}"
+            tag = self.by_user.get(uid, "")      # numbered by `tag_or_new`, no name yet
+            if not tag:
+                highest += 1
+                tag = f"{PREFIX}-{highest}"
             self.by_tag[tag] = {
                 "user_id": uid,
                 "name": (user.get("name") or "").strip(),
@@ -218,6 +256,16 @@ class NameMap:
             self.by_user[uid] = f"{PREFIX}-{highest}"
         self._build()
 
+    def tag_or_new(self, user_id) -> str:
+        """This person's tag here, given one now if they have none. For a chat
+        from another computer about somebody not on this one's list."""
+        uid = str(user_id or "").strip()
+        if uid and uid not in self.by_user:
+            highest = max((int(t.split("-")[1]) for t in self.by_tag), default=0)
+            self.by_tag[f"{PREFIX}-{highest + 1}"] = {"user_id": uid, "name": ""}
+            self.by_user[uid] = f"{PREFIX}-{highest + 1}"
+        return self.by_user.get(uid, "")
+
     def tag_for(self, user_id) -> str:
         return self.by_user.get(str(user_id), "")
 
@@ -243,8 +291,21 @@ class NameMap:
         Longest first matters: "Jordan Alvarez" has to be taken before
         "Jordan", or the surname is left behind in the text.
         """
-        whole: list[tuple[str, str]] = []      # (needle, tag), case-insensitive
-        single: dict[str, set[str]] = {}       # token -> tags that claim it
+        whole: list[tuple[str, str]] = []      # (needle, tag)
+        single: dict[str, tuple[str, set]] = {}     # folded token -> (spelling, tags)
+
+        def token(word: str, tag: str) -> None:
+            single.setdefault(_fold(word).lower(), (word, set()))[1].add(tag)
+
+        def spelling(value: str, tag: str) -> None:
+            # One word on its own is a token whatever field it came from: a
+            # nickname or a display name can be shared, or be an ordinary word.
+            if len(value.split()) > 1:
+                whole.append((value, tag))
+            else:
+                for word in _tokens(value):
+                    token(word, tag)
+
         try:
             from . import nicknames
         except Exception:  # noqa: BLE001
@@ -253,86 +314,122 @@ class NameMap:
             # sortable_name ("Alvarez, Jordan") is a needle in its own right and
             # not only as the flipped form, or the two halves match separately
             # and the message goes out reading "Student-1, Student-1".
-            for field in ("name", "sortable_name", "short_name", "login_id",
-                          "sis_user_id", "email"):
+            for field in ("name", "sortable_name", "short_name"):
+                spelling((row.get(field) or "").strip(), tag)
+            for field in ("login_id", "sis_user_id", "email"):
                 value = (row.get(field) or "").strip()
-                if len(value) >= MIN_TOKEN:
+                if len(value) >= MIN_TOKEN and value.lower() not in ALSO_WORDS:
                     whole.append((value, tag))
             flipped = _flip(row.get("sortable_name", ""))
             if flipped:
                 whole.append((flipped, tag))
-            tokens = _tokens(row.get("name", "")) | _tokens(_flip(row.get("sortable_name", "")))
+            for word in _tokens(row.get("name", "")) | _tokens(flipped):
+                token(word, tag)
             nick = ""
             if nicknames is not None:
                 nick = nicknames.lookup(row.get("user_id") or "")
             if nick:
                 # The quoted form is one needle, so John "Jack" Doe does not
                 # leave the nickname sitting in the text after the legal name
-                # is taken. A bare nickname that is also an ordinary word is
-                # left alone, the same as a legal name that is.
+                # is taken.
                 shown = nicknames.format_name(row.get("name") or "", nick)
                 if shown and shown.lower() != (row.get("name") or "").strip().lower():
                     whole.append((shown, tag))
-                if len(nick) >= MIN_TOKEN and nick.lower() not in ALSO_WORDS:
-                    whole.append((nick, tag))
-                tokens |= _tokens(nick)
-            for token in tokens:
-                single.setdefault(token, set()).add(tag)
+                spelling(nick.strip(), tag)
 
-        self._shared = {t: sorted(tags) for t, tags in single.items() if len(tags) > 1}
+        # A bare name that is also an ordinary word is left alone.
+        single = {key: (word, tags) for key, (word, tags) in single.items()
+                  if key not in ALSO_WORDS}
         needles: list[tuple[re.Pattern, str]] = []
         seen: set[str] = set()
         for value, tag in sorted(whole, key=lambda p: -len(p[0])):
-            key = value.lower()
+            key = _fold(value).lower()
             if key in seen:
                 continue
             seen.add(key)
             needles.append((re.compile(_bound(value), re.IGNORECASE), tag))
-        # Bare given or family names, only where exactly one student owns them
-        # and the word is not also an ordinary English word. Case-sensitive,
-        # because a capital is the only evidence that "Chase" is a person.
-        for token, tags in sorted(single.items(), key=lambda p: -len(p[0])):
-            if len(tags) != 1 or token.lower() in ALSO_WORDS or len(token) < MIN_TOKEN:
+        self._shared, self._doubtful = {}, []
+        for key, (word, tags) in sorted(single.items(), key=lambda p: -len(p[0])):
+            if key in seen:
                 continue
-            if token.lower() in seen:
-                continue
-            needles.append((re.compile(_bound(token)), next(iter(tags))))
+            if key in MAYBE_WORDS or len(key) < MIN_TOKEN:
+                pattern = re.compile(_bound(word))          # as the roster has it
+                if key in MAYBE_WORDS:
+                    self._doubtful.append((key, tuple(sorted(tags))))
+            else:
+                pattern = re.compile(_bound(word), re.IGNORECASE)
+            if len(tags) > 1:
+                self._shared[key] = (pattern, sorted(tags))
+            else:
+                needles.append((pattern, next(iter(tags))))
         self._needles = needles
+        self._single = single
         # Everything a near miss is measured against, longest first so a full
         # name wins over one of its halves.
         self._spellings = sorted(
-            {v.lower(): (v, t) for v, t in whole}.values(),
+            {_fold(v).lower(): (_fold(v), t) for v, t in whole}.values(),
             key=lambda p: -len(p[0]))
-        self._spellings += [(tok, next(iter(tags)))
-                            for tok, tags in single.items() if len(tags) == 1]
+        self._spellings += [(_fold(word), next(iter(tags)))
+                            for word, tags in single.values() if len(tags) == 1]
+
+    def _addresses(self, text: str, swaps: list, ambiguous: list) -> str:
+        """An address with a student's name in it, on any mail host."""
+        def swap(m):
+            whole = m.group(0).lower()
+            tags = {tag for tag, row in self.by_tag.items()
+                    if (row.get("email") or "").strip().lower() == whole}
+            parts = re.split(r"[^a-z]+", _fold(whole.split("@")[0]))
+            found = [] if tags else [
+                (len(key), who) for key, (_word, who) in self._single.items()
+                if key in parts or (len(key) > 3 and key not in MAYBE_WORDS
+                                    and key in "".join(parts))]
+            if found:
+                tags = (set.intersection(*(who for _n, who in found))
+                        or max(found, key=lambda f: f[0])[1])
+            if len(tags) == 1:
+                tag = next(iter(tags))
+                swaps.append(Swap(m.group(0), tag, self.name_for(tag)))
+                return tag
+            if tags:
+                ambiguous.append({"wrote": m.group(0),
+                                  "candidates": [self.name_for(t) for t in sorted(tags)]})
+            return m.group(0)
+        return _ADDRESS.sub(swap, text)
 
     def mask(self, text: str, allow_near: bool = False) -> Masked:
         """Real names out, tags in. Nothing is guessed."""
         if not text or not self.enabled or not self.by_tag:
             return Masked(text or "", [], [])
-        out = text
+        # Names are looked for in a copy with the accents off and the quotes
+        # straight, which has the same length, so a place in one is the same
+        # place in the other.
+        out = unicodedata.normalize("NFC", text)
         swaps: list[Swap] = []
+        ambiguous: list[dict] = []
+        if "@" in out:
+            out = self._addresses(out, swaps, ambiguous)
         for pattern, tag in self._needles:
-            def swap(m, tag=tag, swaps=swaps):
-                swaps.append(Swap(m.group(0), tag, self.name_for(tag)))
-                return tag
-            out = pattern.sub(swap, out)
+            parts, end = [], 0
+            for m in pattern.finditer(_fold(out)):
+                swaps.append(Swap(out[m.start():m.end()], tag, self.name_for(tag)))
+                parts += [out[end:m.start()], tag]
+                end = m.end()
+            if parts:
+                out = "".join([*parts, out[end:]])
 
         # Anything left that two students could answer to. Checked against the
         # masked text, so a full name already swapped does not raise it.
-        ambiguous = []
-        for token, tags in self._shared.items():
-            if token.lower() in ALSO_WORDS or len(token) < MIN_TOKEN:
-                continue
-            if re.search(_bound(token), out):
-                ambiguous.append({"wrote": token,
+        plain = _fold(out)
+        for pattern, tags in self._shared.values():
+            for wrote in {out[m.start():m.end()] for m in pattern.finditer(plain)}:
+                ambiguous.append({"wrote": wrote,
                                   "candidates": [self.name_for(t) for t in tags]})
         near = [] if (ambiguous or allow_near) else self.near_misses(out)
         return Masked(out, swaps, ambiguous, near)
 
     def shared_tags(self, token: str) -> list[str]:
         """Everyone a shared first or last name could mean."""
-        return list(self._shared.get(token) or [])
+        return list((self._shared.get(_fold(token).lower()) or ("", []))[1])
 
     def near_misses(self, text: str) -> list[dict]:
         """Capitalised words left in the text that look like a name typed badly.
@@ -348,7 +445,8 @@ class NameMap:
         """
         if not self.by_tag:
             return []
-        scan = TAG.sub(lambda m: " " * len(m.group(0)), text)
+        text = unicodedata.normalize("NFC", text)
+        scan = TAG.sub(lambda m: " " * len(m.group(0)), _fold(text))
         words = [(m.group(0), m.start(), m.end())
                  for m in re.finditer(r"\b[A-Z][a-z]+\b", scan)]
         cands: list[tuple[str, int, int]] = []
@@ -372,6 +470,25 @@ class NameMap:
                 answered.append((start, end))
                 found.setdefault(word.lower(), {"wrote": word,
                                                 "suggestion": hit[0], "tag": hit[1]})
+        # Without a capital there is less to say it is a name, so only a word
+        # that starts the same and is one keystroke off counts. Right beside a
+        # name that was swapped, it is more likely the other half of it.
+        for m in re.finditer(r"(?<![\w@.-])[A-Za-z]{%d,}(?![\w@])" % NEAR_MIN, scan):
+            word = m.group(0)
+            if re.fullmatch(r"[A-Z][a-z]+", word) or word.lower() in NOT_NAMES:
+                continue
+            beside = bool(re.search(TAG.pattern + r",? $", text[:m.start()])
+                          or re.match(r",? " + TAG.pattern, text[m.end():]))
+            hit = self._closest_plain(word.lower(), beside)
+            if hit:
+                found.setdefault(word.lower(), {"wrote": word,
+                                                "suggestion": hit[0], "tag": hit[1]})
+        # A name that is a word too, in lower case: "a brown background".
+        for key, tags in self._doubtful:
+            for m in re.finditer(_bound(key), scan):
+                who = " or ".join(self.name_for(t) or t for t in tags)
+                found.setdefault(key, {"wrote": text[m.start():m.end()],
+                                       "suggestion": who, "tag": tags[0], "word": True})
         return list(found.values())
 
     def closest(self, written: str, limit: int = 3) -> list[dict]:
@@ -399,6 +516,17 @@ class NameMap:
             budget = _near_budget(n)
             d = _distance(low, spelling.lower(), budget + 1)
             if 0 < d <= budget:
+                return self.name_for(tag) or spelling, tag
+        return None
+
+    def _closest_plain(self, word: str, beside: bool) -> tuple[str, str] | None:
+        for spelling, tag in self._spellings:
+            low = spelling.lower()
+            if (" " in low or low in MAYBE_WORDS or low[:1] != word[:1]
+                    or len(low) < (NEAR_MIN if beside else NEAR_MIN + 1)
+                    or low + "s" == word or word + "s" == low):
+                continue
+            if _distance(word, low, 2) == 1:
                 return self.name_for(tag) or spelling, tag
         return None
 
@@ -454,9 +582,12 @@ class NameMap:
         if not self.enabled:
             return ("Names are sent as you type them: pseudonymize is off in "
                     "config.json.")
+        if self.unread and not self.by_tag:
+            return ("Canvas did not say who is in this course, so no name can be "
+                    "swapped yet. The next message tries again first.")
         if not self.by_tag:
-            return ("No roster read for this course yet, so names go out as you "
-                    "type them. Open Grade once to read it.")
+            return ("No roster for this course: Canvas lists no students in it. "
+                    "Anything you type goes out as it is.")
         return (f"{len(self.by_tag)} students are swapped for {PREFIX}-1, "
                 f"{PREFIX}-2 ... before anything is sent, and turned back for you "
                 "here. Ask about a student by name and the Assistant answers from "
@@ -505,6 +636,7 @@ class NameMap:
 # --------------------------------------------------------------------- cache
 _CACHE: dict[str, NameMap] = {}
 _LOCK = threading.RLock()
+RETRY_S = 30.0
 
 
 def rebuild_all() -> None:
@@ -526,7 +658,11 @@ def for_course(app, course_id, refresh: bool = False) -> NameMap:
     with _LOCK:
         nm = _CACHE.get(cid)
         enabled = bool(getattr(app.cfg, "pseudonymize", True))
-        if nm is not None and not refresh:
+        # An empty map left by a failed read is not an answer. Ask again, but
+        # not on every event the page polls for.
+        stale = (nm is not None and nm.unread and not nm.by_tag
+                 and time.monotonic() - nm.unread_at > RETRY_S)
+        if nm is not None and not refresh and not stale:
             nm.enabled = enabled
             return nm
         path = Path(app.course_dir(cid)) / FILE
@@ -537,12 +673,13 @@ def for_course(app, course_id, refresh: bool = False) -> NameMap:
         if refresh or not nm.by_tag:
             try:
                 added = nm.absorb(app.client.students(cid))
+                nm.unread = False
                 if added:
                     nm.save()
             except Exception:  # noqa: BLE001
                 # Offline, or a token without roster rights. An empty map masks
-                # nothing, and the rail says so rather than pretending.
-                pass
+                # nothing, so the Assistant will not send with it.
+                nm.unread, nm.unread_at = True, time.monotonic()
         _CACHE[cid] = nm
         return nm
 
@@ -617,8 +754,35 @@ def _bound(value: str) -> str:
     full stop: a name at the end of a sentence is the ordinary case, and
     refusing to match "ask Jordan Alvarez." would have left the commonest way
     of writing a name untouched.
+
+    Matched against `_fold`ed text. A hyphen may be typed as a space, and an
+    apostrophe left out.
     """
-    return r"(?<![\w@])" + re.escape(value).replace(r"\ ", r"\s+") + r"(?![\w@])"
+    said = re.sub(r"(?:\\[ -])+", lambda _m: r"[\s-]+", re.escape(_fold(value)))
+    return r"(?<![\w@])" + said.replace("'", "'?") + r"(?![\w@])"
+
+
+def replace(text: str, wrote: str, tag: str) -> str:
+    """`wrote`, as `mask` reported it, out of a text it left it in."""
+    text = unicodedata.normalize("NFC", text or "")
+    parts, end = [], 0
+    for m in re.finditer(_bound(wrote), _fold(text), re.IGNORECASE):
+        parts += [text[end:m.start()], tag]
+        end = m.end()
+    return "".join([*parts, text[end:]])
+
+
+# Accents off, and the marks Word and phones put in for ' and - made plain. One
+# character for one, always, so places in the text do not move.
+_FOLD = {n: unicodedata.normalize("NFD", chr(n))[0]
+         for n in [*range(0xC0, 0x250), *range(0x1E00, 0x1F00)]}
+_FOLD.update(str.maketrans("ØøŁłĐđı\u2018\u2019\u02bc\u02bb`\u2010\u2011\u2012\u2013\u00a0",
+                           "OoLlDdi" + "'" * 5 + "---- "))
+_ADDRESS = re.compile(r"[\w.+%'-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _fold(text: str) -> str:
+    return unicodedata.normalize("NFC", text or "").translate(_FOLD)
 
 
 def _flip(sortable: str) -> str:
@@ -661,10 +825,18 @@ def _distance(a: str, b: str, cap: int) -> int:
 
 def _tokens(name: str) -> set[str]:
     """The parts of a name worth matching on their own: no initials, no
-    particles, nothing with a dot in it."""
+    particles, nothing with a dot in it. Smith-Jones is Smith and Jones too."""
     out = set()
     for part in re.split(r"[\s,]+", name or ""):
-        part = part.strip(".,'\"")
-        if len(part) >= MIN_TOKEN and part[:1].isalpha() and "." not in part:
-            out.add(part)
+        part = part.strip(".,'\"()")
+        for word in [part, *(part.split("-") if "-" in part else [])]:
+            if (len(word) >= MIN_TOKEN or (len(word) == 2 and word[:1].isupper()
+                                           and word.lower() not in _TWO_LETTERS
+                                           and word.lower() not in _PARTICLES)) \
+                    and word[:1].isalpha() and "." not in word \
+                    and word.lower() not in _PARTICLES:
+                out.add(word)
     return out
+
+
+_PARTICLES = set("de la le du da di del dos das der den al el st jr sr ii iii iv".split())

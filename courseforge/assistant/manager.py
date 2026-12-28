@@ -95,6 +95,20 @@ class NameProblem(ValueError):
         return out
 
 
+class NoRoster(NameProblem):
+    """Nothing can be swapped, because Canvas never said who is in the class."""
+
+    def __init__(self):
+        ValueError.__init__(self, (
+            "Nothing was sent. The class list for this course could not be read from Canvas, "
+            "so a student's name would go out as you typed it. Try again in a moment, or send "
+            "it as typed if there is no name in it."))
+
+    def view(self) -> dict:
+        return {"error": str(self), "swapped": [], "near": [], "ambiguous": [],
+                "no_roster": True, "can_send_anyway": True}
+
+
 def _squeeze(text) -> str:
     """A command with its quoting and spacing gone, so the words typed into a
     shell can be compared with the words the program was handed."""
@@ -139,9 +153,8 @@ class Pending:
                 # cannot cover a file: whatever this reads goes to Anthropic as
                 # it is. Say so only when this card is actually opening a file,
                 # never on a Studio dry-run whose brief happens to say "grade".
-                "leaks_names": (self.req.get("kind") in ("student-data", "read")
-                                and bool(ti.get("file_path") or ti.get("notebook_path")
-                                         or ti.get("path")))}
+                # `cat ../names.json` opens one as surely as Read does.
+                "leaks_names": self.req.get("kind") in ("student-data", "read")}
 
 
 class Course:
@@ -302,7 +315,10 @@ class Manager:
         try:
             return identity.for_course(self.app, course_id, refresh=refresh)
         except Exception:  # noqa: BLE001
-            return identity.NameMap(course_id, [], enabled=False)
+            nm = identity.NameMap(course_id, [], enabled=bool(
+                getattr(self.cfg, "pseudonymize", True)))
+            nm.unread = True
+            return nm
 
     def course_name(self, course_id) -> str:
         """From the picker's cache only; never a Canvas call on this path."""
@@ -413,6 +429,10 @@ class Manager:
         # wrong about an ordinary word; the first cannot, because there is no
         # safe way to resolve it here.
         names = self.names(course_id)
+        if names.enabled and not len(names) and names.unread:
+            names = self.names(course_id, refresh=True)
+            if not len(names) and names.unread and not allow_near:
+                raise NoRoster()
         masked = names.mask(text, allow_near=allow_near)
         if masked.ambiguous or masked.near:
             raise NameProblem(masked)
@@ -426,8 +446,9 @@ class Manager:
             if not (c.session and c.session.alive()):
                 self._start(c, want)
             elif (want or "") != (getattr(c.session, "model", None) or "") and not c.busy:
-                c.session.stop()
-                c.session = None
+                old, c.session = c.session, None
+                old.stop()
+                c.mask_tail = ""
                 self._start(c, want)
             c.busy = True
             # The ring and the log keep what was sent, not what was typed.
@@ -465,19 +486,36 @@ class Manager:
                                "No roster has been read for this course yet, so "
                                "any name in a message is one the Studio could "
                                "not swap. Treat every name you see as sensitive.")}
+        # The session that sent an event travels with it. One replaced mid-answer
+        # still has its last words to say, and they are not the new one's.
+        own: list = []
         sess = S.Session(course, self.port, self.secret,
-                         sink=lambda ev, cc=c: self._on_event(cc, ev),
+                         sink=lambda ev, cc=c: self._on_event(cc, ev, own[0] if own else None),
                          session_id=st["session_id"] if st else None, resume=bool(st),
                          model=model or self.chosen_model(c.id)
                          or getattr(self.cfg, "assistant_model", "") or None,
                          skill_dir=skill, cfg_path=getattr(self.cfg, "_path", None))
-        sess.start()
+        own.append(sess)
+        # A question the last process asked has nobody left to hear the answer.
+        self._drop_questions(c, "The Claude session ended before anyone answered.")
         c.session = sess
+        try:
+            sess.start()
+        except BaseException:
+            c.session = None
+            raise
         c.last_error = ""
         if not st:
             S.save_session_state(c.assistant_dir, sess.session_id)
 
-    def _on_event(self, c: Course, ev: dict) -> None:
+    def _drop_questions(self, c: Course, why: str) -> None:
+        for p in list(self.pending.values()):
+            if p.course_id == c.id and not p.event.is_set():
+                self._settle(p, "deny", why, via="timeout")
+
+    def _on_event(self, c: Course, ev: dict, source=None) -> None:
+        if source is not None and source is not c.session:
+            return
         kind = ev.get("kind")
         # A tag that arrives split across two streamed chunks would be turned
         # back into a name by neither of them, and the person would read the
@@ -516,10 +554,7 @@ class Manager:
                     S.clear_session_state(c.assistant_dir)
                 c.session = None
                 # any question still open for this session dies with it
-                for p in list(self.pending.values()):
-                    if p.course_id == c.id and not p.event.is_set():
-                        self._settle(p, "deny", "The Claude session ended before anyone answered.",
-                                     via="timeout")
+                self._drop_questions(c, "The Claude session ended before anyone answered.")
             c.push(ev)
         if kind in ("result", "exit"):
             self._replicate(c.id)
@@ -556,14 +591,11 @@ class Manager:
         c = self.course(course_id)
         with c.lock:
             if c.session:
-                c.session.stopped = True
-                c.session.stop()
-                c.session = None
+                old, c.session = c.session, None
+                old.stopped = True
+                old.stop()
             c.busy = False
-            for p in list(self.pending.values()):
-                if p.course_id == c.id and not p.event.is_set():
-                    self._settle(p, "deny", "The conversation was reset before anyone answered.",
-                                 via="timeout")
+            self._drop_questions(c, "The conversation was reset before anyone answered.")
             S.clear_session_state(c.assistant_dir)
             c.rotate_conversation()
             c.ring.clear()

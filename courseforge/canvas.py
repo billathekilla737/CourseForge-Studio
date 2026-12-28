@@ -90,6 +90,28 @@ class CanvasUnsure(CanvasError):
         RuntimeError.__init__(self, f"{UNSURE} ({why})")
 
 
+class _ApiRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect on an API call only where the first request could go.
+
+    urllib copies every header to the new address, the token among them, and
+    asks nobody. So the two rules are checked again for each hop.
+    """
+
+    def __init__(self, client):
+        self.client = client
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        canvas_policy.assert_token_host(self.client.base, newurl, self.client.allowed_hosts)
+        canvas_policy.check_scope(self.client.scope, req.get_method(), newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+# A list longer than this is a Link header that never ends. It used to be 40,
+# which a course of 200 students passes on one read, and the rest were dropped
+# without a word.
+MAX_PAGES = 400
+
+
 def _never_sent(exc: Exception) -> bool:
     """The connection was never made, so Canvas cannot have acted on it."""
     reason = getattr(exc, "reason", exc)
@@ -116,6 +138,9 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         return CanvasClient(self.base, self.token, self.timeout, scope, self.allowed_hosts)
 
     # ------------------------------------------------------------ transport
+    def _open_api(self, req, timeout):
+        return urllib.request.build_opener(_ApiRedirect(self)).open(req, timeout=timeout)
+
     def _request(self, method: str, url: str, data: bytes | None = None,
                  content_type: str | None = None, attempts: int = 4,
                  timeout: int | None = None,
@@ -150,15 +175,16 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         wait = self.timeout if timeout is None else timeout
         for attempt in range(1, tries + 1):
             try:
-                with urllib.request.urlopen(req, timeout=wait) as resp:
+                with self._open_api(req, wait) as resp:
                     raw = resp.read().decode("utf-8", "replace")
                     headers = dict(resp.headers)
                     payload = json.loads(raw) if raw.strip() else None
                     return payload, headers
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")
-                # Canvas throttles with 403 + a Rate Limit body, and 5xx is transient.
-                throttled = exc.code == 403 and "Rate Limit" in body
+                # Canvas throttles with 403 + a Rate Limit body or a 429, and 5xx
+                # is transient.
+                throttled = exc.code == 429 or (exc.code == 403 and "Rate Limit" in body)
                 if exc.code >= 500 and not repeat:
                     raise CanvasUnsure(exc.code, url, f"HTTP {exc.code}") from None
                 transient = exc.code >= 500 or throttled
@@ -182,20 +208,26 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         payload, _ = self._request("GET", url, attempts=attempts, timeout=timeout)
         return payload
 
-    def paged(self, path: str, **params) -> Iterator[dict]:
+    def paged(self, path: str, _key: str = "", **params) -> Iterator[dict]:
         """Follow Canvas Link-header pagination and yield each item.
 
-        A repeated next link, or more than 40 pages, stops the walk. A broken
-        Link header must not leave the course list spinning with no error.
+        A repeated next link stops the walk, and one that goes on past
+        MAX_PAGES raises: a list that is not all there must not look like one
+        that is. `_key` is for the lists Canvas wraps in an object.
         """
         params.setdefault("per_page", 100)
         url = path + ("&" if "?" in path else "?") + _encode(params)
         seen: set[str] = set()
         pages = 0
-        while url and url not in seen and pages < 40:
+        while url and url not in seen:
+            if pages >= MAX_PAGES:
+                raise RuntimeError(f"Canvas kept sending more pages for {path}. Stopped after "
+                                   f"{pages}, so the list is not complete.")
             seen.add(url)
             pages += 1
             payload, headers = self._request("GET", url)
+            if _key and isinstance(payload, dict):
+                payload = payload.get(_key) or []
             if isinstance(payload, list):
                 yield from payload
             elif payload is not None:
@@ -584,11 +616,8 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         """Submission rows for a quiz, which is where Canvas keeps the
         extensions already granted. A quiz nobody has taken and nobody has an
         extension on returns nothing."""
-        raw = self.get(f"/courses/{course_id}/quizzes/{quiz_id}/submissions",
-                       per_page=100)
-        if isinstance(raw, dict):
-            return list(raw.get("quiz_submissions") or [])
-        return list(raw or [])
+        return list(self.paged(f"/courses/{course_id}/quizzes/{quiz_id}/submissions",
+                               _key="quiz_submissions"))
 
     def quiz_submission_questions(self, quiz_submission_id,
                                   attempt=None) -> list[dict]:
@@ -907,6 +936,8 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         finally:
             if out:
                 out.close()
+        if str(length or "").isdigit() and total != int(length):
+            raise RuntimeError(f"short download: got {total} bytes, expected {length}")
         return total if out else b"".join(chunks)
 
     def _fetch_bytes(self, url: str, timeout: int, limit: int = MAX_DOWNLOAD_BYTES,

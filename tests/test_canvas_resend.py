@@ -2,7 +2,7 @@
 
 Every call used to be tried four times on a timeout or a 502. For a class
 message that is four messages, when Canvas did the first one and only its
-answer was lost. urlopen is replaced here; nothing leaves this computer.
+answer was lost. The opener is replaced here; nothing leaves this computer.
 """
 import io
 import json
@@ -33,14 +33,14 @@ class Resend(unittest.TestCase):
         self.client = CanvasClient(BASE, "x" * 40)
         self.script, self.sent = [], []
 
-        def urlopen(req, timeout=None):
+        def open_api(_client, req, timeout=None):
             self.sent.append(req.get_method())
             step = self.script.pop(0)
             if isinstance(step, Exception):
                 raise step
             return step
 
-        for p in (mock.patch.object(canvas.urllib.request, "urlopen", urlopen),
+        for p in (mock.patch.object(CanvasClient, "_open_api", open_api),
                   mock.patch.object(canvas.time, "sleep", lambda s: None)):
             p.start()
             self.addCleanup(p.stop)

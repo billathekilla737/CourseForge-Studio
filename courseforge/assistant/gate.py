@@ -175,11 +175,14 @@ _TOKEN = re.compile(r"canvas\.token|CANVAS_TOKEN|\.token\.enc\b|\btoken-[\w.-]+\
 # in --title / --brief. Bare words like "grading" or "submission" are course
 # language; extracted.json is a student record.
 _STUDENT_FILES = re.compile(
-    r"(?:^|[\\/])(?:map|names|accommodations|extracted)\.json(?:$|[\\/\s\"'?#])"
+    r"(?:^|[\\/])(?:map|names|nicknames|accommodations|extracted|students|submissions)"
+    r"\.json(?:$|[\\/\s\"'?#])"
     r"|proposed-grades",
     re.I)
 _STUDENT_PATHS = re.compile(
-    r"(?:^|[\\/])data[\\/]\d+[\\/]\d+(?:[\\/]|$)"
+    # "734975 - Game Art/123 - Essay" as well as the bare numbers.
+    r"(?:^|[\\/])data[\\/]\d+(?: - [^\\/]*)?[\\/](?:\d+(?: - [^\\/]*)?|audit)(?:[\\/]|$)"
+    r"|(?:^|[\\/])data[\\/]audit(?:[\\/]|$)"
     r"|\bgradebook\b"
     r"|[\\/]grades?(?:[\\/?#]|$)"
     r"|[\\/]submissions?(?:[\\/?#]|$)",
@@ -255,14 +258,47 @@ def _verdict(decision, kind, summary, why, what=None):
             "what": what or summary}
 
 
-def _is_student_data_target(text):
+def _is_student_data_target(text, cwd=None):
     """True when `text` names a gradebook file, identity map, assignment
     folder, or a live Canvas grades/submissions URL — not when it is a
-    sentence that happens to say "grading"."""
+    sentence that happens to say "grading". With `cwd`, also anything else
+    kept beside the workspace, however the path to it is written."""
     if not text:
         return False
     t = str(text).strip().strip("\"'")
-    return bool(_STUDENT_FILES.search(t) or _STUDENT_PATHS.search(t))
+    if _STUDENT_FILES.search(t) or _STUDENT_PATHS.search(t):
+        return True
+    root = _course_dir(cwd) if cwd and not re.match(r"^https?:", t, re.I) else None
+    full = _expand(t, cwd) if root else None
+    if not full:
+        return False
+    if _under(full, root):
+        # The folder itself is a list of assignments; everything in it but
+        # these three is about students.
+        return full != root and not any(
+            _under(full, os.path.join(root, name)) for name in ("workspace", "build", "a11y"))
+    data = os.path.dirname(root)
+    if full == data or not _under(full, data):
+        return False
+    # Another course, or the books kept for all of them.
+    rest = os.path.relpath(full, data).split(os.sep)
+    return len(rest) > 1 and rest[1] not in ("workspace", "build", "a11y") or \
+        not re.match(r"^\d+( - .*)?$", rest[0])
+
+
+def _glob_problem(pattern, base, cwd):
+    """Why a Glob pattern reaches past what may be read unasked, or None."""
+    pattern = str(pattern or "").strip()
+    fixed = re.split(r"[*?\[{]", pattern, maxsplit=1)[0]
+    if ".." in pattern[len(fixed):]:
+        return "a pattern that climbs out of its folder", False
+    start = os.path.dirname(fixed) if fixed != pattern else fixed
+    if re.match(r"^([A-Za-z]:|[\\/~])", fixed):
+        target = start or fixed
+    else:
+        target = os.path.join(base or ".", start)
+    prob = _read_path_problem(target, cwd)
+    return (prob, _is_student_data_target(target, cwd)) if prob else None
 
 
 def _strip_prose_args(cmd):
@@ -414,8 +450,8 @@ def _expand(path, cwd):
     a $ in it cannot be resolved and is treated as unknown."""
     p = path.strip().strip("\"'")
     home = os.path.expanduser("~")
-    p = re.sub(r"\$HOME\b|\$env:USERPROFILE\b|\$\{HOME\}|^~(?=[\\/])", home.replace("\\", "\\\\"), p, flags=re.I)
-    if "$" in p or "`" in p or "%" in p:
+    p = re.sub(r"\$HOME\b|\$env:USERPROFILE\b|\$\{HOME\}|^~(?=[\\/]|$)", home.replace("\\", "\\\\"), p, flags=re.I)
+    if "$" in p or "`" in p or "%" in p or p.startswith("~"):
         return None
     if not os.path.isabs(p):
         p = os.path.join(cwd, p)
@@ -666,7 +702,35 @@ def _course_of(args):
     return _connected_course() or "?"
 
 
-def _studio_problem(args, seg):
+# Studio arguments that name a file. What the first ones read goes to Claude.
+_READS_FILE = ("--brief-file", "--source-file", "--file", "--imscc")
+_WRITES_FILE = ("--out",)
+
+
+def _studio_path_problem(rest, cwd):
+    """A file handed to a Studio verb is opened by the Studio, not by the
+    shell, so its path is judged here. argparse takes --source for
+    --source-file, and so does this."""
+    for i, arg in enumerate(rest):
+        flag, eq, value = arg.strip("\"'").partition("=")
+        flag = flag.lower()
+        if len(flag) < 3 or not flag.startswith("--") or flag in _PROSE_FLAGS:
+            continue
+        reads = any(f.startswith(flag) for f in _READS_FILE)
+        if not reads and not any(f.startswith(flag) for f in _WRITES_FILE):
+            continue
+        value = (value if eq else rest[i + 1] if i + 1 < len(rest) else "").strip("\"'")
+        if not value or re.fullmatch(r"\d+", value):         # a Canvas file id
+            continue
+        if _is_student_data_target(value, cwd):
+            return ("%s names grading data" % flag, "student-data")
+        prob = _read_path_problem(value, cwd) if reads else _local_path_problem(value, cwd)
+        if prob:
+            return ("%s names %s" % (flag, prob), "read" if reads else "local-change")
+    return None
+
+
+def _studio_problem(args, seg, cwd=""):
     """`python -m courseforge ARGS` judged by the Studio's own table. Returns
     (problem, kind[, what]) or (None, None)."""
     args = list(args)
@@ -710,13 +774,14 @@ def _studio_problem(args, seg):
             continue
         if re.search(r"[$`%(){}]", a):
             return ("a built-up argument to a Studio verb that the gate cannot read", "run")
+    named = _studio_path_problem(rest, cwd)
     # --apply inside --brief "never --apply this" is prose, not a live write.
     if _APPLY.search(re.sub(r"[\"'\\]", "", _strip_prose_args(" ".join(rest)))):
         cid = _course_of(rest)
         return ("%s %s with --apply changes the live Canvas course" % (head, verb),
                 "canvas-write",
                 "Apply %s %s to Canvas course %s: %s" % (head, verb, cid, _first_line(seg)))
-    return (None, None)
+    return named or (None, None)
 
 
 def _python_path(head, cwd):
@@ -739,12 +804,12 @@ def _segment_problem(seg, cwd, ps=False):
     if not re.match(r"^\s*(&|\.)\s", s):
         s, writes, reads = _redirects(s, ps)
         for target in writes:
-            prob = ("grading data" if _is_student_data_target(target)
+            prob = ("grading data" if _is_student_data_target(target, cwd)
                     else _local_path_problem(target, cwd))
             if prob:
                 return ("writing to %s" % prob, "local-change")
         for target in reads:
-            if _is_student_data_target(target):
+            if _is_student_data_target(target, cwd):
                 return ("grading data", "student-data")
             prob = _read_path_problem(target, cwd)
             if prob:
@@ -805,7 +870,7 @@ def _segment_problem(seg, cwd, ps=False):
             if len(args) < 2:
                 return ("python -m with no module", "run")
             if args[1].strip("\"'").lower() == "courseforge":
-                p = _studio_problem(args[2:], s)
+                p = _studio_problem(args[2:], s, cwd)
                 return p if p[0] else None
             return ("python -m %s (a module the gate cannot inspect)" % args[1], "run")
         if args[0].startswith("-"):
@@ -880,6 +945,8 @@ def _segment_problem(seg, cwd, ps=False):
         if low in ("cd", "pushd", "set-location", "push-location"):
             # Every later path in this command is read from wherever this lands.
             prob = _read_path_problem(args[0], cwd) if args else "the home folder"
+            if args and _is_student_data_target(args[0], cwd):
+                return ("%s: grading data" % head, "student-data")
             if prob:
                 return ("%s to %s" % (head, prob), "read")
         u = _urls_problem(s)
@@ -889,7 +956,7 @@ def _segment_problem(seg, cwd, ps=False):
             if _is_student_data_target(addr):
                 return ("grading data", "student-data")
         for tok in _path_like(args):
-            if _is_student_data_target(tok):
+            if _is_student_data_target(tok, cwd):
                 return ("%s: grading data" % head, "student-data")
             prob = _read_path_problem(tok, cwd)
             if prob:
@@ -928,7 +995,7 @@ def classify(tool_name, tool_input, cwd):
         if tool_name in PATH_READERS:
             path = str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or "")
             if path:
-                if _is_student_data_target(path):
+                if _is_student_data_target(path, cwd):
                     return _verdict("ask", "student-data", summary,
                                     "grading data; grades are the Studio's own screens and "
                                     "never go through the Assistant", what)
@@ -937,6 +1004,12 @@ def classify(tool_name, tool_input, cwd):
                     return _verdict("ask", "read", summary,
                                     "reading %s; the folders next to the workspace hold "
                                     "grading" % prob, what)
+            if tool_name == "Glob":
+                found = _glob_problem(ti.get("pattern"), path, cwd)
+                if found:
+                    return _verdict("ask", "student-data" if found[1] else "read", summary,
+                                    "listing %s; the folders next to the workspace are named "
+                                    "after students" % found[0], what)
         return _verdict("allow", "read", summary, "read-only tool", what)
 
     if tool_name in WEB_TOOLS:
@@ -955,7 +1028,7 @@ def classify(tool_name, tool_input, cwd):
 
     if tool_name in FILE_TOOLS:
         path = str(ti.get("file_path") or ti.get("notebook_path") or "")
-        if path and _is_student_data_target(path):
+        if path and _is_student_data_target(path, cwd):
             return _verdict("ask", "student-data", "Change grading data: %s" % path,
                             "grading data; grades are the Studio's own screens and never "
                             "go through the Assistant", what)

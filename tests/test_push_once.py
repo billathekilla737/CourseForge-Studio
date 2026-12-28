@@ -78,6 +78,11 @@ class AGradeGoesOnce(unittest.TestCase):
         self.assertEqual(out["would_post"], [])
         self.assertEqual([u["user_id"] for u in out["unchanged"]], ["7"])
 
+    def test_feedback_with_a_tag_in_it_is_held(self):
+        self.save(student(17, "Light it as S-001 did."))
+        plan = self.plan()
+        self.assertTrue(any("S-001" in s["why"] for s in plan["skipped"]), plan["skipped"])
+
     def test_a_changed_grade_goes_without_repeating_the_comment(self):
         self.save(student(18, pushed_comment="Nice silhouette."),
                   canvas_score=17, canvas_posted_at=POSTED)

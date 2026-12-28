@@ -13,7 +13,8 @@ Three decisions worth knowing about:
   institution's own CSS classes would otherwise collide with this app's
   stylesheet -- a `class="btn"` in a description would pick up the app's button
   styling. Inline styles are what make a description look the way its author
-  intended, and they cannot reach outside the element they sit on.
+  intended. The few that could lay an element over the rest of the app
+  (`position`, `z-index`, `inset`, `transform`) are taken out.
 * **Relative links are made absolute.** Canvas writes `/courses/1/files/2` and
   the app is served from localhost, where that path means nothing. Resolving
   against the Canvas host makes images and links work.
@@ -81,8 +82,19 @@ def _safe_url(value: str, base: str) -> str | None:
     return value
 
 
+# Properties that move an element out of its own place. A description could
+# cover the Studio with a page of its own.
+_OUT_OF_PLACE = re.compile(r"^\s*(?:position|z-index|inset[\w-]*|transform|translate|scale)\s*:",
+                           re.I)
+
+
 def _safe_style(value: str) -> str | None:
     if not value or BAD_CSS.search(value):
+        return None
+    # A backslash or a comment can spell a property another way.
+    value = ";".join(part for part in re.sub(r"/\*.*?\*/", "", value, flags=re.S).split(";")
+                     if part.strip() and not _OUT_OF_PLACE.match(part) and "\\" not in part)
+    if not value:
         return None
     return value if len(value) <= 400 else None
 

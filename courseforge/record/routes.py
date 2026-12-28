@@ -76,6 +76,13 @@ def download(req):
     raise HTTPError(404, "Nothing has been recorded for that month.")
 
 
+@route("GET", "/api/record/{cid}/canvas", area="record")
+def copies(req):
+    """The copies in Canvas, this computer's and any other's."""
+    cid = req.params["cid"]
+    return {"files": audit.in_canvas(req.app.client, None if str(cid) == ACCOUNT else cid)}
+
+
 @route("POST", "/api/record/{cid}/verify", area="record")
 def verify(req):
     return audit.verify(_root(req.app, req.params["cid"]))

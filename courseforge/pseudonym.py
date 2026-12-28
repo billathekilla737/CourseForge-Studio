@@ -14,12 +14,16 @@ from urllib.parse import unquote, unquote_plus
 
 from . import nicknames
 from .extract import ARCHIVE_EXT, CODE_EXT, IMAGE_EXT, TEXT_EXT, VIDEO_EXT
-from .identity import ALSO_WORDS
+from .identity import ALSO_WORDS, MAYBE_WORDS
 
 # Structured identifiers worth scrubbing regardless of pseudonymization.
 PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "[EMAIL]"),
-    (re.compile(r"\(?\b\d{3}\)?[-.\s]\d{3}[-.\s]\d{4}\b"), "[PHONE]"),
+    (re.compile(r"(?:\(\d{3}\)\s?|\b\d{3}[-.\s])\d{3}[-.\s]\d{4}\b"), "[PHONE]"),
+    # Ten digits together, as an area code has them. Not the largest whole
+    # numbers a program can hold, which are in a lot of students' code.
+    (re.compile(r"(?<![\w.=\-/])(?!2147483647|2147483648|4294967295|4294967296)"
+                r"[2-9]\d{2}[2-9]\d{6}(?![\w.])"), "[PHONE]"),
     (re.compile(r"\b\d{3}\.[A-Za-z]\d{8,9}\b"), "[SISID]"),
     (re.compile(r"\b[A-Za-z]\d{8,9}\b"), "[USERID]"),
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN]"),
@@ -47,6 +51,20 @@ _NAMED = re.compile(
 _SCRIPT = re.compile(
     r"(?:^|(?<=: ))(?!(?:[^\W_]\.)+[^\W_](?: \(|$))"
     rf"\S+\.(?:{'|'.join(sorted(ext[1:] for ext in CODE_EXT))})(?= \(|$)", re.IGNORECASE)
+
+
+_TAG_LEFT = re.compile(r"\b(?:S[-_]?(\d{3})|U-\d{3,})\b")
+
+
+def tag_left_in(text: str, class_size: int) -> str:
+    """A student's tag still in words on their way to a student, or "".
+
+    An S-300 is a car when there are thirty in the class.
+    """
+    for m in _TAG_LEFT.finditer(text or ""):
+        if m[1] is None or 0 < int(m[1]) <= max(class_size, 1):
+            return m[0]
+    return ""
 
 
 class Pseudonymizer:
@@ -265,6 +283,9 @@ _ORDINARY = ALSO_WORDS | set(
     "mat max min pen ray red rod sol son sun tag tan toy tri val van von web win".split())
 
 
+_WORDS_TOO = _ORDINARY | MAYBE_WORDS
+
+
 def _size(word: str) -> int:
     """How many letters and digits are in it."""
     return sum(c.isalnum() for c in word)
@@ -387,6 +408,8 @@ def _several(words: list[str], between: str, in_a_file: bool = False) -> list[st
 def _whole(name: str) -> re.Pattern:
     """Finds a name as the roster has it."""
     words = name.split()
+    if len(words) == 1 and words[0].lower() in _WORDS_TOO:
+        return _AsAName(words[0])
     said = r"\s+".join(map(_spelled, words))
     return re.compile(rf"(?<![^\W_])(?i:{said})(?![^\W_])" if len(words) > 1 else rf"\b(?i:{said})\b")
 
@@ -413,12 +436,59 @@ def _joined(name: str) -> re.Pattern | None:
     return re.compile("|".join(_several(words, rf"(?:_+|{_CAPITAL})"))) if len(words) > 1 else None
 
 
+class _AsAName:
+    """Finds a name that is an ordinary word too, only where it is a name.
+
+    Long, Will and Grace were taken out of "too long and it may crash", and the
+    grade was for what was left. So it has to have its capital, somewhere a
+    capital says something: not in a title, not in a date, and not at the start
+    of a sentence if it often starts one (ALSO_WORDS). "Robin here" is a person.
+    """
+
+    _BEFORE = re.compile(r"([^\W_][\w'’]*)[,;:]?[ \t]+[\"'“(]?$")
+    _AFTER = re.compile(r"(?:['’]s)?[\"'”),]?[ \t]+([^\W_]+)")
+    _MONTHS = {"april", "may", "june", "august"}
+    _DATED = set("in by until till since of this last next early late mid on from to and or "
+                 "before after during".split())
+
+    def __init__(self, word: str):
+        self.starts = word.lower() in ALSO_WORDS
+        self.month = word.lower() in self._MONTHS
+        self.pattern = re.compile(rf"\b(?:{_spelled(word)}|{_spelled(word.upper())})\b")
+
+    def finditer(self, text: str):
+        for m in self.pattern.finditer(text):
+            line = text.rfind("\n", 0, m.start()) + 1
+            end = text.find("\n", m.end())
+            left, right = text[line:m.start()], text[m.end():end if end >= 0 else len(text)]
+            if not re.search(r"\w", left + right):
+                if not self.month:
+                    yield m                            # a line of its own: signed
+                continue
+            before, after = self._BEFORE.search(left), self._AFTER.match(right)
+            if not before:
+                if not self.starts and not m[0].isupper() and not (
+                        after and after[1] != "I" and after[1][:1].isupper()):
+                    yield m
+                continue
+            if m[0].isupper() and before[1].isupper() and before[1] != "I":
+                continue
+            if self.month and (before[1].lower() in self._DATED or before[1].isdigit()
+                               or re.match(r",? ?\d", right)):
+                continue
+            title = before[1][:1].isupper() and before[1] != "I"
+            if title and (not after or after[1][:1].isupper()):
+                continue
+            yield m
+
+
 @lru_cache(maxsize=4096)
 def _single(name: str) -> tuple:
     """(length, clue, pattern) for each word of a name, to find it by itself."""
     words = [w for w in [*_words_of(name), *filter(_stands_alone, _halves_of(name))]
              if len(w) > 2]
-    return tuple((_size(w), _clue(w), re.compile(rf"\b{_by_itself(w)}\b")) for w in words)
+    return tuple((_size(w), _clue(w), _AsAName(w) if w.lower() in _WORDS_TOO
+                  else re.compile(rf"\b{_by_itself(w)}\b")) for w in words)
 
 
 # -- in a filename
@@ -479,7 +549,7 @@ def _alone(name: str, nick: str = "") -> tuple:
     return tuple(out)
 
 
-def _swap(text: str, found: re.Pattern | None, tag: str, code: bool = False,
+def _swap(text: str, found: re.Pattern | _AsAName | None, tag: str, code: bool = False,
           seen: str | None = None) -> str:
     """The text with the tag wherever a name is found.
 

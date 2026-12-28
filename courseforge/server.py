@@ -31,7 +31,7 @@ from . import (accommodations, areas, audit, blender, browse, confirm, folders, 
                grader, humanize,
                latepolicy, llm, gradestatus, gradesync, handoff, htmlclean, instruct,
                nicknames, overlap, quizgrade, quizedit, routing, schedule,
-               statesync, studiomedia, teaching, terms, videoread, watchnotes, weekly)
+               statesync, studiomedia, teaching, terms, videoread, watchnotes, weekly, pseudonym)
 from .canvas import CanvasClient, CanvasError
 from . import config
 from .config import Config
@@ -3106,6 +3106,16 @@ class App:
                     # here can be older than Canvas, and clearing the status
                     # of on-time work changes nothing.
                     item["clear_late"] = True
+                # Claude knows the class as S-001, S-002. A student does not.
+                left = next(filter(None, (pseudonym.tag_left_in(words, len(extracted)) for words in (
+                    item["comment"], *(r.get("comments") or "" for r in (rows or {}).values()),
+                    *(q["comment"] for q in (item.get("quiz") or {}).get("questions", {})
+                      .values())))), "")
+                if left:
+                    skipped.append({"user_id": uid, "name": name,
+                                    "why": f"the feedback says {left}, which is what Claude calls "
+                                           "a student: take it out first"})
+                    continue
                 if not force and self._grade_already_on_canvas(item, info):
                     unchanged.append({"user_id": uid, "name": name, "score": score})
                     continue

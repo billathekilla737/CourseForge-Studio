@@ -809,7 +809,7 @@
       .concat((body && body.near) || [])
       .concat(((body && body.ambiguous) || []).flatMap(a =>
         (a.candidates || []).map(c => ({ wrote: a.wrote, suggestion: c }))));
-    if (!near.length) { host.innerHTML = ''; return; }
+    if (!near.length && !(body && body.no_roster)) { host.innerHTML = ''; return; }
     host.innerHTML = `<div class="asstFix" role="group" aria-label="A name needs fixing">
       <p>${esc(body.error || '')}</p>
       <div class="row">
@@ -964,7 +964,7 @@
         /* A name the server would not guess at is not a failure, it is a
            question, so it gets the inline card rather than the red banner
            that means something broke. */
-        if ((body.near || []).length || (body.ambiguous || []).length) {
+        if ((body.near || []).length || (body.ambiguous || []).length || body.no_roster) {
           setStatus(firstLine(err.message), 'err');
           asstNameFix(courseId, body);
           if (box) box.focus();

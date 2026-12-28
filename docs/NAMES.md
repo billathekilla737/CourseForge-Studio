@@ -22,8 +22,10 @@ Neither map file ever leaves the computer. Not to Canvas, not to Anthropic,
 not into the grading handoff (`handoff.py` documents `map.json` as the one
 file it deliberately does not carry). Tags are assigned in Canvas user-id
 order the first time a machine absorbs the roster, so Student-3 on this PC
-may be Student-11 on another until tags are derived from user id. Rebuild
-from the live roster; do not copy `names.json` or `map.json` between machines.
+may be Student-11 on another. The saved chat says which Canvas user id each of
+its tags stands for, and the computer that picks it up puts its own tags in.
+Rebuild from the live roster; do not copy `names.json` or `map.json` between
+machines.
 
 ## What the Assistant does
 
@@ -35,8 +37,13 @@ transcript is what copies to your Canvas user files so another computer can
 show the same chat; `names.json` still never leaves this PC.
 
 It recognises the full name, the name written last-name-first, the short name,
-the login id, the SIS id and the email. It recognises a first or last name on
-its own when exactly one student on the roster has it.
+the login id, the SIS id and the email, and an address on any mail host with the
+name in it. It recognises a first or last name on its own when exactly one
+student on the roster has it. Capitals, accents and curly apostrophes make no
+difference, except that a two-letter name (Bo) needs its capital.
+
+If Canvas will not say who is in the class, there is nothing to swap with. The
+message is not sent until the list is read, or you choose **Send as typed**.
 
 ## Typing a name you cannot get wrong
 
@@ -59,6 +66,11 @@ So a word that is one or two keystrokes from somebody on the roster stops the
 message, names who it thinks you meant, and offers to fix it. Two neighbouring
 letters swapped counts as one keystroke, not two, because that is the single
 commonest typo there is.
+
+Without a capital there is less to go on, so there only a word of six letters
+or more that starts the same and is one keystroke off counts. A last name that
+is also a word (Brown, Hall, West) is swapped with its capital, and asked about
+without.
 
 It only considers words of five letters or more, skips a list of capitalised
 words that turn up in course prose (days, months, Canvas, Blender, Midterm and
@@ -114,6 +126,17 @@ Three things are true of them at once, and all three matter:
   directly is not in the answer, and "nothing graded here" is not the same as
   "submitted nothing". The verb says so, and the Assistant is told to say which
   it is rather than let you assume.
+
+## Ordinary words in a student's work
+
+Grading swaps names inside the writing itself, so a class with a Casey Long in
+it has to leave "too long" alone. A name that is also a word is only taken for
+the name beside the rest of it (Casey Long), or with a capital where a capital
+means something: "I asked Grace", and not "Grace is a virtue" or "in May". That
+lets a few through, at the start of a sentence and in titles, because the other
+mistake changes what is being graded.
+
+A comment that still says `S-014` is not pushed. Take the tag out first.
 
 ## The limit, stated where it is relied on
 

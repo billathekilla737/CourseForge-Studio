@@ -933,23 +933,23 @@
     $('#gaPushCancel').onclick = () => closeModal();
     const opts = () => ({ comments: ($('#gaComments') || {}).value || 'selected',
       justifications: !!($('#gaWhy') || {}).checked });
+    const box = $('#gaPushLog');
+    let planSeq = 0;                    // a slower plan for the old ticks is dropped
     const plan = async () => {
-      const box = $('#gaPushLog');
-      if (!box) return;
+      const seq = ++planSeq;
       $('#gaPushGo').disabled = true;
       box.textContent = 'Working out what would be written…';
       try {
         const { job } = await api(base(cid) + '/push', { body: { dry_run: true, ...opts() } });
         const info = await pollJob(job);
-        const out = $('#gaPushLog');
-        if (!out) return;
+        if (seq !== planSeq || !box.isConnected) return;
+        const out = box;
         if (!info || info.state !== 'done') { out.textContent = 'Failed: ' + ((info && info.error) || 'no answer'); return; }
         const r = info.result || {};
         out.textContent = planText(r);
         $('#gaPushGo').disabled = !r.would_post;
       } catch (err) {
-        const out = $('#gaPushLog');
-        if (out) out.textContent = 'Failed: ' + err.message;
+        if (seq === planSeq) box.textContent = 'Failed: ' + err.message;
       }
     };
     $('#gaComments').onchange = plan;
@@ -973,8 +973,7 @@
               : 'Scores only, no comments.')
             + (o.justifications ? ' Your justifications go on each rubric row.' : ' Your justifications stay here.')
             + ' Students can see these grades as soon as they are posted.',
-          autoClose: r => !(r && r.failed),
-          onCancel: () => openGaPush(cid) });
+          autoClose: r => !(r && r.failed) });
     };
   }
 

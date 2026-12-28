@@ -199,8 +199,10 @@ function showBatchDrafts(r) {
     .filter(o => o.title && o.message);
 
   $('#bdCopy').onclick = () => {
-    const text = drafts.map(d => `${d.course_label} — ${d.name}\n${d.title}\n\n`
-      + `${d.message}`).join('\n\n----\n\n');
+    // What is in the boxes now, not what Claude first wrote.
+    const now = (cls, i) => host.querySelector(`.${cls}[data-i="${i}"]`).value.trim();
+    const text = drafts.map((d, i) => `${d.course_label} — ${d.name}\n${now('bdTitle', i)}\n\n`
+      + now('bdBody', i)).join('\n\n----\n\n');
     navigator.clipboard.writeText(text)
       .then(() => setStatus(`${drafts.length} announcement(s) copied`, 'ok'))
       .catch(() => setStatus('could not copy', 'err'));
@@ -232,7 +234,7 @@ function showBatchDrafts(r) {
 
    The state below is deliberately small: which quiz, which panel, and the
    loaded quiz itself. Everything else is read from the DOM at Save time. */
-const TA = { cid: null, qid: null, panel: 'menu', data: null, busy: false };
+const TA = { cid: null, qid: null, panel: 'menu', data: null, busy: false, seq: 0 };
 
 /* The menu. Each entry is a panel name, a label, the fields it owns, and a line
    that says what it currently holds so the menu is readable without opening
@@ -298,12 +300,19 @@ async function openTestAdmin(courseId, quizId, panel) {
   TA.qid = String(quizId);
   TA.panel = panel || 'menu';
   TA.data = null;
+  const seq = ++TA.seq;
+  // Closed, or another test opened, while Canvas was answering: that answer
+  // would fill this dialog with one test's dates and save them to the other.
+  const mine = () => seq === TA.seq && !!$('.taModal');
   taShell('Loading…', `<p class="descWait"><span class="spin"></span>reading this
     test from Canvas…</p>`, '<button class="btn" id="taClose">Close</button>');
   $('#taClose').onclick = taDismiss;
   try {
-    TA.data = await api(`/quiz/${TA.cid}/${TA.qid}`);
+    const data = await api(`/quiz/${TA.cid}/${TA.qid}`);
+    if (!mine()) return;
+    TA.data = data;
   } catch (err) {
+    if (!mine()) return;
     taShell('Could not read this test',
       `<div class="callout bad">${esc(err.message)}</div>
        <div class="cfNote">Only classic Canvas quizzes can be edited here. New
@@ -315,7 +324,7 @@ async function openTestAdmin(courseId, quizId, panel) {
   taRender();
 }
 
-function taDismiss() { $('#modalHost').innerHTML = ''; }
+function taDismiss() { TA.seq += 1; $('#modalHost').innerHTML = ''; }
 
 function taShell(title, body, foot, sub) {
   $('#modalHost').innerHTML = `<div class="modalBack"><div class="modal wide taModal">
@@ -415,6 +424,7 @@ function taField(name, d) {
     return `<label class="taRowF"><span class="taLbl">${esc(meta.label)}${help}</span>
       <span class="taInline">
         <input type="text" id="${id}" data-f="${name}" autocomplete="off"
+          value="${isPw || value == null ? '' : esc(String(value))}"
           data-secret="${isPw ? '1' : ''}"
           placeholder="${isPw && d.has_access_code
             ? 'a password is set — type to replace it' : 'none'}">
@@ -448,6 +458,11 @@ const TA_CHOICE = {
 };
 
 function taWireForm() {
+  // What each control held when it was drawn, so Save can tell a change from
+  // a value that was only ever displayed.
+  $('#taBody').querySelectorAll('[data-f]').forEach(el => {
+    el.dataset.was = el.type === 'checkbox' ? String(el.checked) : el.value;
+  });
   $('#taBody').querySelectorAll('[data-clear]').forEach(btn => {
     btn.onclick = ev => {
       ev.preventDefault();
@@ -459,44 +474,49 @@ function taWireForm() {
   });
 }
 
-/* Only what actually moved gets sent. A password left blank means untouched --
-   the field starts empty because the current one is never echoed back, so an
-   empty box cannot be read as "remove the password" unless it was cleared on
-   purpose with the button beside it. */
+/* Only what actually moved gets sent. The date boxes show minutes, so sending
+   one back untouched moved an 11:59:59 deadline to 11:59:00. A password left
+   blank means untouched -- the field starts empty because the current one is
+   never echoed back -- unless it was cleared on purpose with the button. */
 function taChanges(spec) {
   const out = {};
   spec.fields.forEach(name => {
     const el = document.getElementById('ta_' + name);
     if (!el) return;
     const meta = (TA.data.fields || {})[name];
+    const now = el.type === 'checkbox' ? String(el.checked) : el.value;
+    if (el.validity && el.validity.badInput) {
+      throw new Error(`${meta.label} is not a complete ${meta.kind === 'date' ? 'date and time' : 'number'}`);
+    }
+    if (now === el.dataset.was && !(el.dataset.cleared === '1' && !now)) return;
     if (meta.kind === 'bool') { out[name] = el.checked; return; }
     if (meta.kind === 'date') {
-      if (el.dataset.cleared === '1' && !el.value) { out[name] = null; return; }
-      if (el.value) out[name] = localToUtc(el.value);
+      out[name] = now ? localToUtc(now + keptSeconds(TA.data.settings[name], now)) : null;
       return;
     }
-    if (meta.kind === 'text') {
-      if (el.dataset.cleared === '1') { out[name] = null; return; }
-      if (el.value.trim()) out[name] = el.value.trim();
-      return;
-    }
-    if (meta.kind === 'minutes') {
-      out[name] = el.value.trim() === '' ? null : el.value.trim();
-      return;
-    }
-    out[name] = el.value;
+    out[name] = now.trim() === '' ? null : now.trim();
   });
   return out;
+}
+/* The seconds of the old deadline, when only its day was changed. */
+function keptSeconds(iso, stamp) {
+  const old = utcToLocalInput(iso);
+  if (!old || old.slice(11, 16) !== stamp.slice(11, 16)) return '';
+  return ':' + String(new Date(iso).getSeconds()).padStart(2, '0');
 }
 
 async function taSave(spec) {
   if (TA.busy) return;
-  const changes = taChanges(spec);
+  const { cid, qid, seq } = TA;
+  let changes;
+  try { changes = taChanges(spec); }
+  catch (err) { setStatus(err.message, 'err'); return; }
+  if (!Object.keys(changes).length) { setStatus('nothing had changed', 'ok'); return; }
   TA.busy = true;
   setStatus('checking…');
   try {
     const r = await postConfirmed(
-      token => api(`/quiz/${TA.cid}/${TA.qid}/settings`,
+      token => api(`/quiz/${cid}/${qid}/settings`,
         { body: { changes, confirm: token } }),
       { title: 'Change this test in Canvas?', verb: 'Save it',
         note: 'Students see these settings the moment they are saved.' });
@@ -507,9 +527,12 @@ async function taSave(spec) {
     } else if ((r.changed || []).length) {
       setStatus(r.message, 'ok');
     }
-    TA.data = await api(`/quiz/${TA.cid}/${TA.qid}?refresh=1`);
-    // The schedule is showing dates that may have just moved.
-    if (S.sched) { S.sched = null; }
+    // The schedule may be showing dates that have just moved.
+    reloadSchedule();
+    const data = await api(`/quiz/${cid}/${qid}?refresh=1`);
+    const host = $('#modalHost');
+    if (seq !== TA.seq || (host.firstElementChild && !$('.taModal'))) return;
+    TA.data = data;
     TA.panel = 'menu';
     taRender();
     if ((r.rejected || []).length) {
@@ -520,6 +543,18 @@ async function taSave(spec) {
   } catch (err) {
     setStatus(firstLine(err.message), 'err');
   } finally { TA.busy = false; }
+}
+
+/* Read the schedule again after something on it changed, and draw it if it is
+   up. Emptying it instead left the filters on screen with nothing behind them,
+   and every one of them threw. */
+async function reloadSchedule() {
+  if (!S.sched) return;
+  try {
+    const next = await api('/schedule' + (S.sched.term ? '?term=' + encodeURIComponent(S.sched.term) : ''));
+    S.sched = next;
+    if (S.view === 'schedule') renderSchedule();
+  } catch (_) { /* the old list stays up */ }
 }
 
 /* --------------------------------------------------- accommodations, in place */
@@ -699,8 +734,7 @@ function showAccomPlan(plan, scope, courseId, quizId, afterwards) {
           if (afterwards) afterwards();
         }, { autoClose: !((plan.batches || []).length > 6) }),
       { title: 'Set these accommodations?', verb: 'Yes, apply them',
-        note: 'Students get the extra time immediately, on every test listed.',
-        onCancel: () => showAccomPlan(plan, scope, courseId, quizId, afterwards) });
+        note: 'Students get the extra time immediately, on every test listed.' });
   };
 }
 
@@ -1081,7 +1115,8 @@ function openAnnounce(courseId, assignmentId) {
     runJob(`Drafting an announcement`,
       () => api('/schedule/announce', { body: {
         course_id: courseId, assignment_id: assignmentId, extra } }),
-      draft => { $('#modalHost').innerHTML = ''; showAnnounceDraft(draft); });
+      draft => { $('#modalHost').innerHTML = ''; showAnnounceDraft(draft); },
+      { under: parkModal() });
   };
 }
 
@@ -1100,7 +1135,7 @@ function wrapAnnouncement(message, brand, look) {
   look = look || 'hybrid';
   const raw = (message || '').trim();
   if (!raw) return '';
-  if (looksLikeHtml(raw)) return raw;
+  if (looksLikeHtml(raw)) return cleanHtml(raw);
   const paras = raw.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
   const inner = paras.map(p => {
     const lines = p.split('\n').map(line => esc(line)).join('<br>');
@@ -1237,7 +1272,8 @@ function openInstruct() {
         instruction, now_local,
         zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         term: S.sched && S.sched.term } }),
-      plan => { $('#modalHost').innerHTML = ''; showPlan(plan); });
+      plan => { $('#modalHost').innerHTML = ''; showPlan(plan); },
+      { under: parkModal() });
   };
   $('#inPlan').onclick = go;
   $('#inText').onkeydown = ev => {
@@ -1328,14 +1364,10 @@ function showPlan(p) {
     runJobConfirmed(dry ? 'Dry run' : 'Applying the changes',
       token => api('/schedule/apply', { body: { dry_run: dry, operations,
         confirm: token, term: S.sched && S.sched.term } }),
-      async r => {
+      (r, back) => {
         $('#modalHost').innerHTML = '';
-        showApplyResult(r);
-        if (!dry && (r.applied || []).length) {
-          S.sched = await api('/schedule' + (S.sched && S.sched.term
-            ? '?term=' + encodeURIComponent(S.sched.term) : ''));
-          renderSchedule();
-        }
+        showApplyResult(r, dry ? back : null);
+        if (!dry && (r.applied || []).length) return reloadSchedule();
       },
       { title: `Apply ${operations.length} change(s) to your live courses?`,
         verb: 'Yes, apply them',
@@ -1345,7 +1377,8 @@ function showPlan(p) {
   const apply = $('#planApply'); if (apply) apply.onclick = () => send(false);
 }
 
-function showApplyResult(r) {
+/* `back` returns to the plan a dry run was made from, still ticked as it was. */
+function showApplyResult(r, back) {
   const host = $('#modalHost');
   const rows = (list, cls) => list.map(x =>
     `<li class="${cls}">${esc(x.describe || '')}${x.error
@@ -1367,9 +1400,9 @@ function showApplyResult(r) {
         ${r.rejected.map(x => esc(x.why)).join('; ')}</div>` : ''}
       ${r.error ? `<div class="callout bad">${esc(r.error)}</div>` : ''}
       <div class="foot"><span class="spacer"></span>
-        <button class="btn" id="apClose">Close</button></div>
+        <button class="btn" id="apClose">${back ? 'Back to the plan' : 'Close'}</button></div>
     </div></div>`;
-  $('#apClose').onclick = () => { host.innerHTML = ''; };
+  $('#apClose').onclick = () => { host.innerHTML = ''; if (back) back(); };
 }
 
 /* ------------------------------------------------- assignment description */
@@ -1564,10 +1597,7 @@ async function openRemind(courseId, assignmentId, only) {
       { title: `Send this to ${ids.length} student${ids.length === 1 ? '' : 's'}?`,
         verb: 'Yes, send it',
         note: 'Each gets a private Canvas Inbox message. A sent message cannot be '
-              + 'unsent, and students are usually notified by email.',
-        // Cancelling rebuilds the dialog from markup alone, which would leave it
-        // with no handlers, so put a live one back.
-        onCancel: () => openRemind(courseId, assignmentId, only) });
+              + 'unsent, and students are usually notified by email.' });
   };
 }
 
@@ -2180,7 +2210,9 @@ async function openCourses(refresh) {
     clearTimeout(slow);
     clearTimeout(kill);
   }
-  if (paintSeq !== homePaintSeq || S.homeRefreshing) return;
+  // Drawn only while the course list is still up: a course opened meanwhile
+  // shares this screen, and the list replaced its assignments.
+  if (!homeStill(paintSeq) || S.homeRefreshing) return;
   try {
     paintHome(picked);
   } catch (err) {
@@ -2500,6 +2532,7 @@ function wireCourseTools(root) {
   wireCardClicks(root);
 }
 
+const onHome = () => S.view === 'picker' && !(S.route && S.route.courseId);
 async function refreshOneCourse(cid, btn) {
   cid = String(cid || '');
   if (!cid || !btn || btn.dataset.busy === '1') return;
@@ -2513,18 +2546,18 @@ async function refreshOneCourse(cid, btn) {
     for (let i = 0; i < 180; i++) {
       info = await api('/jobs/' + started.job);
       if (!info || info.state !== 'running') break;
-      if (S.view !== 'picker') return;
+      if (!onHome()) return;
       await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (S.view !== 'picker') return;
+    if (!onHome()) return;
     if (!info || info.state === 'error') throw new Error((info && info.error) || 'The refresh failed.');
     if (info.state !== 'done') throw new Error('The refresh did not finish.');
     const picked = await api('/picker');
-    if (S.view !== 'picker') return;
+    if (!onHome()) return;
     paintHome(picked);
     setStatus('Refreshed from Canvas', 'ok');
   } catch (err) {
-    setStatus(firstLine(err.message), 'err');
+    if (onHome()) setStatus(firstLine(err.message), 'err');
     btn.classList.remove('spin');
     btn.disabled = false;
     btn.removeAttribute('aria-busy');
@@ -2600,10 +2633,12 @@ async function openCourse(courseId, refresh) {
   if (!S.courses.some(c => String(c.id) === String(courseId)) && typeof ensureCourse === 'function') {
     try { await ensureCourse(courseId); } catch (_) { /* the fallback name below */ }
   }
+  if (!onAssignmentList(courseId)) return;
   S.course = (S.course && String(S.course.id) === String(courseId) && S.course.name)
     ? S.course
     : (S.courses.find(c => String(c.id) === String(courseId)) || { id: courseId, name: 'Course ' + courseId });
   await courseCrumbs(courseId, [{ label: 'Grade' }]);
+  if (!onAssignmentList(courseId)) return;
   $('#headerActions').innerHTML = '';
   $('#pickerTitle').textContent = courseTitle(S.course);
   $('#pickerTitle').title = S.course.name || '';
@@ -2613,8 +2648,11 @@ async function openCourse(courseId, refresh) {
   $('#btnRefresh').onclick = () => openCourse(courseId, true);
   paintGradeAllButton(courseId);
   try {
-    S.assignments = await api(`/courses/${courseId}/assignments` + (refresh ? '?refresh=1' : ''));
+    const list = await api(`/courses/${courseId}/assignments` + (refresh ? '?refresh=1' : ''));
+    if (!onAssignmentList(courseId)) return;
+    S.assignments = list;
   } catch (err) {
+    if (!onAssignmentList(courseId)) return;
     $('#pickerHint').textContent = firstLine(err.message);
     return;
   }
@@ -2761,7 +2799,7 @@ async function handoffOnOpen(courseId, assignmentId) {
    never carried, and a newer copy in Canvas that has never seen it. Either
    answer loses something, so neither is chosen automatically. */
 function showDivergedBanner(courseId, assignmentId, r) {
-  if ($('#divergedBar')) return;
+  if ($('#divergedBar')) $('#divergedBar').remove();
   const bar = document.createElement('div');
   bar.id = 'divergedBar';
   bar.className = 'staleBar';
@@ -2774,17 +2812,16 @@ function showDivergedBanner(courseId, assignmentId, r) {
   document.body.appendChild(bar);
   const close = () => bar.remove();
   $('#dvMine').onclick = () => {
-    close();
     runJob('Carrying this machine\'s work to Canvas',
       () => api(`/a/${courseId}/${assignmentId}/handoff`, { body: { do: 'send', keep: 'mine' } }),
-      out => setStatus(`handed off as revision ${out.rev}`, 'ok'));
+      out => { close(); setStatus(`handed off as revision ${out.rev}`, 'ok'); });
   };
   $('#dvTheirs').onclick = () => {
-    close();
     runJobConfirmed('Picking up from Canvas',
       token => api(`/a/${courseId}/${assignmentId}/handoff`,
         { body: { do: 'fetch', confirm: token } }),
       async out => {
+        close();
         setStatus(`picked up revision ${out.rev}`, 'ok');
         try {
           if (await loadWorkspace(courseId, assignmentId)) { renderHeaderActions(); render(); }
@@ -2830,10 +2867,25 @@ async function reopenAfterJob(courseId, assignmentId) {
   await openAssignment(courseId, assignmentId);
   return true;
 }
+/* What the work pane keeps running: a 3D model drawing itself, a video still
+   talking, and a question about an assignment that is no longer open. */
+function quietWork() {
+  autoLoadTimers.splice(0).forEach(clearTimeout);
+  if (window.BlendViewer) window.BlendViewer.dispose();
+  document.querySelectorAll('#viewWork video').forEach(v => v.pause());
+}
+function leaveWork() {
+  quietWork();
+  const bar = $('#divergedBar');
+  if (bar) bar.remove();
+}
 /* Nothing of the last assignment may stay on screen while the next one loads,
    or after it fails to: its sliders would save into the new one. */
 function clearWorkspace() {
   stopAutoPull();
+  leaveWork();
+  S.picked.clear();
+  S.insightsScope = 'class';
   S.ws = { assignment: {}, draft: { students: {} }, extracted: {} };
   S.assignment = {};
   disposeDocx();
@@ -3798,6 +3850,7 @@ function openAsk(student) {
 
   const thread = $('#askThread');
   const paint = () => {
+    if (!thread.isConnected) return;         // closed: the answer is in the history
     thread.innerHTML = history.length ? history.map(t =>
       `<div class="askTurn ${t.role}"><b>${t.role === 'user' ? 'You' : 'Claude'}</b>
         <div>${esc(t.text)}</div></div>`).join('')
@@ -3806,48 +3859,49 @@ function openAsk(student) {
   };
   paint();
 
-  $('#askClose').onclick = () => { host.innerHTML = ''; };
+  // Held, not looked up: these may be gone by the time the answer comes.
+  const askText = $('#askText'), askGo = $('#askGo'), askState = $('#askState');
+  let waiting = false;                         // the busy cursor belongs to this dialog
+  const release = () => { if (waiting) { waiting = false; busyOff(); } };
+  $('#askClose').onclick = () => { release(); host.innerHTML = ''; };
   host.querySelectorAll('.askChips .chip').forEach(b => b.onclick = () => {
     $('#askText').value = PROMPTS[+b.dataset.p]; $('#askText').focus();
   });
 
   const ask = async () => {
-    const q = $('#askText').value.trim();
-    if (!q) return;
+    const q = askText.value.trim();
+    if (!q || askGo.disabled) return;
     history.push({ role: 'user', text: q });
-    $('#askText').value = '';
+    askText.value = '';
     paint();
-    $('#askGo').disabled = true;
-    $('#askState').textContent = 'thinking…';
+    askGo.disabled = true;
+    askState.textContent = 'thinking…';
+    waiting = true;
+    busyOn();
     try {
-      busyOn();
       const { job } = await api(`/a/${courseId}/${assignmentId}/ask/${student.user_id}`,
         { body: { question: q, history: history.slice(0, -1) } });
-      const poll = async () => {
-        const info = await api('/jobs/' + job);
-        if (info.state === 'running') {
-          const live = (info.items || [])[0];
-          $('#askState').textContent = live
-            ? `${live.state}${live.detail ? ' · ' + live.detail : ''} · ${clock(live.elapsed_s)}`
-            : 'thinking…';
-          return setTimeout(poll, 700);
-        }
-        busyOff();
-        $('#askGo').disabled = false;
-        $('#askState').textContent = '';
-        if (info.state === 'error') {
-          history.push({ role: 'error', text: info.error || 'failed' });
-        } else {
-          history.push({ role: 'claude', text: (info.result || {}).answer || '(no answer)' });
-        }
-        paint();
-      };
-      poll();
+      let info;
+      for (;;) {
+        info = await api('/jobs/' + job);
+        if (info.state !== 'running') break;
+        const live = (info.items || [])[0];
+        askState.textContent = live
+          ? `${live.state}${live.detail ? ' · ' + live.detail : ''} · ${clock(live.elapsed_s)}`
+          : 'thinking…';
+        await new Promise(resolve => setTimeout(resolve, 700));
+      }
+      history.push(info.state === 'error' ? { role: 'error', text: info.error || 'failed' }
+        : { role: 'claude', text: (info.result || {}).answer || '(no answer)' });
+      if (!thread.isConnected) {
+        setStatus(`the answer about ${studentLabel(student)} is ready under Ask about this work`, 'ok');
+      }
     } catch (err) {
-      busyOff();
-      $('#askGo').disabled = false;
-      $('#askState').textContent = '';
       history.push({ role: 'error', text: err.message });
+    } finally {
+      release();
+      askGo.disabled = false;
+      askState.textContent = '';
       paint();
     }
   };
@@ -4656,6 +4710,7 @@ async function openCurve(only) {
 
   const kindOf = () => CURVE_KINDS.find(k => k.id === $('#cvKind').value);
   let latest = null;
+  let previewSeq = 0;
 
   function syncForm() {
     const k = kindOf();
@@ -4674,12 +4729,16 @@ async function openCurve(only) {
       amount: k.needs === 'amount' ? +$('#cvVal').value : 0,
       target: k.needs === 'target' ? +$('#cvVal').value : null,
     };
+    const seq = ++previewSeq;
     $('#cvApply').disabled = true;
     try {
-      latest = await api(`/a/${courseId}/${assignmentId}/curve`, { body });
+      const next = await api(`/a/${courseId}/${assignmentId}/curve`, { body });
+      if (seq !== previewSeq || !$('#cvPreview')) return;     // a newer one is on its way
+      latest = next;
       $('#cvPreview').innerHTML = curvePreviewHTML(latest);
       $('#cvApply').disabled = !latest.n_changed;
     } catch (err) {
+      if (seq !== previewSeq || !$('#cvPreview')) return;
       latest = null;
       $('#cvPreview').innerHTML = `<div class="callout bad">${esc(err.message)}</div>`;
     }
@@ -4687,7 +4746,11 @@ async function openCurve(only) {
 
   const debounced = (() => {
     let t;
-    return () => { clearTimeout(t); t = setTimeout(preview, 250); };
+    return () => {
+      // The preview on screen is for the old number, so it can't be applied.
+      latest = null; previewSeq += 1; $('#cvApply').disabled = true;
+      clearTimeout(t); t = setTimeout(() => { if ($('#cvPreview')) preview(); }, 250);
+    };
   })();
 
   $('#cvKind').onchange = () => { syncForm(); preview(); };
@@ -4696,8 +4759,7 @@ async function openCurve(only) {
   $('#cvCancel').onclick = () => { host.innerHTML = ''; };
   // A curve changes nothing in Canvas, so there is no server token to spend;
   // the shell's own dialog still asks, because the browser's built-in prompt
-  // is the one thing the front-end contract rules out. Cancel rebuilds this
-  // dialog from markup alone, which leaves it with no handlers, so reopen it.
+  // is the one thing the front-end contract rules out.
   $('#cvApply').onclick = () => {
     if (!latest || !latest.n_changed) return;
     const k = kindOf();
@@ -4714,7 +4776,7 @@ async function openCurve(only) {
         + `${latest.n_changed} student(s).`,
       detail: `Class average ${latest.before.mean} to ${latest.after.mean} `
         + `(${latest.before.mean_pct}% to ${latest.after.mean_pct}%).`,
-    }, async () => {
+    }, async (_token, _choice, back) => {
       try {
         const done = await api(`/a/${courseId}/${assignmentId}/curve`, { body });
         const here = await loadWorkspace(courseId, assignmentId);
@@ -4722,11 +4784,10 @@ async function openCurve(only) {
         if (!here) return;
         setStatus(`curve applied to ${done.n_changed} student(s)`, 'ok');
         render();
-      } catch (err) { setStatus('curve failed: ' + err.message, 'err'); }
+      } catch (err) { back(); setStatus('curve failed: ' + err.message, 'err'); }
     }, { title: 'Apply this curve?', verb: 'Apply curve',
          note: 'Nothing is sent to Canvas. The earned scores are kept underneath, '
-               + 'and Remove curves puts them back exactly.',
-         onCancel: () => openCurve(only) });
+               + 'and Remove curves puts them back exactly.' });
   };
   const rm = $('#cvRemove');
   if (rm) rm.onclick = () => {
@@ -4735,7 +4796,7 @@ async function openCurve(only) {
         ? `Remove any curve from the ${scope.length} selected student(s).`
         : 'Remove every curve on this assignment.',
       detail: 'Scores go back to what was earned.',
-    }, async () => {
+    }, async (_token, _choice, back) => {
       try {
         const done = await api(`/a/${courseId}/${assignmentId}/curve`,
           { body: { remove: true, only: scope } });
@@ -4744,10 +4805,9 @@ async function openCurve(only) {
         if (!here) return;
         setStatus(`curve removed from ${(done.removed || []).length} student(s)`, 'ok');
         render();
-      } catch (err) { setStatus('could not remove: ' + err.message, 'err'); }
+      } catch (err) { back(); setStatus('could not remove: ' + err.message, 'err'); }
     }, { title: 'Remove the curve?', verb: 'Remove it',
-         note: 'Nothing is sent to Canvas.',
-         onCancel: () => openCurve(only) });
+         note: 'Nothing is sent to Canvas.' });
   };
 
   syncForm();
@@ -4914,9 +4974,13 @@ async function openPush(only) {
      score you can see is not proof it will be written (one still flagged for
      review is held back). Asking for that by button meant it could be skipped
      on the way to a live gradebook write. */
+  // Each plan is numbered against this dialog's own box. A slower plan for the
+  // old ticks, or for another set of students, is dropped rather than shown.
+  const log = $('#pushLog');
+  let planSeq = 0;
   const plan = async () => {
-    const log = $('#pushLog');
-    if (!log) return;                       // closed while this was in flight
+    const seq = ++planSeq;
+    const stale = () => seq !== planSeq || !log.isConnected;
     log.textContent = 'Working out what would be written…';
     try {
       const { job } = await api(`/a/${courseId}/${assignmentId}/push`,
@@ -4924,9 +4988,12 @@ async function openPush(only) {
                   justifications: withWhy(), force: forced(), only: scope } });
       const poll = async () => {
         const info = await api('/jobs/' + job);
-        const box = $('#pushLog');
-        if (!box) return;                   // closed while this was in flight
-        if (info.state === 'running') return setTimeout(poll, 500);
+        const box = log;
+        if (stale()) return;
+        if (info.state === 'running') {
+          await new Promise(resolve => setTimeout(resolve, 500));
+          return poll();
+        }
         if (info.state === 'error') { box.textContent = 'Failed: ' + info.error; return; }
         const r = info.result || {};
         const write = r.would_post || [], held = r.skipped || [];
@@ -4970,10 +5037,9 @@ async function openPush(only) {
         ].filter(Boolean).join('\n');
         $('#pushGo').disabled = !write.length;
       };
-      poll();
+      await poll();
     } catch (err) {
-      const box = $('#pushLog');
-      if (box) box.textContent = 'Failed: ' + err.message;
+      if (!stale()) log.textContent = 'Failed: ' + err.message;
     }
   };
   // Worked out as soon as the dialog opens. It changes nothing, so there is
@@ -5020,10 +5086,7 @@ async function openPush(only) {
               + (justifications ? ' Your justifications go on each rubric row, where students can read them.'
                                 : ' Your justifications stay here.')
               + (force ? ' FORCE PUSH: every grade is written over what Canvas holds.' : '')
-              + ' Students can see these grades as soon as they are posted.',
-        // Cancelling restores the dialog underneath from markup alone, which
-        // leaves it with no handlers at all, so put a live one back.
-        onCancel: () => openPush(only) });
+              + ' Students can see these grades as soon as they are posted.' });
   };
 }
 
@@ -5869,6 +5932,7 @@ function letterLegend(pool, possible) {
 }
 
 function renderInsights() {
+  quietWork();
   const host = $('#detail');
   const draft = S.ws.draft || {};
   const includeMissing = !!S.includeMissing;
@@ -6019,11 +6083,35 @@ function downloadCharts() {
 
 /* ---------------------------------------------------------------- detail */
 function render() {
+  const back = keepFocus();
+  const was = ($('#detail') || {}).dataset ? $('#detail').dataset.uid : '';
   renderRoster();
   if (S.view === 'insights') renderInsights();
   else renderDetail();
   renderTeachBar();
   paintGradedStamp();
+  back();
+  const list = students(), now = S.view === 'insights' ? null : list[S.sel];
+  if (now && was && String(now.user_id) !== was && typeof announce === 'function') {
+    announce(`${studentLabel(now)}, ${S.sel + 1} of ${list.length}`);
+  }
+}
+/* Everything here is redrawn from nothing, which dropped the keyboard at the
+   top of the page after every Next. Remember the control and find it again. */
+function keepFocus() {
+  const el = document.activeElement;
+  if (!el || !el.closest) return () => {};
+  const area = el.closest('#detail, #roster, #bulkBar, #headerActions');
+  if (!area) return () => {};
+  const find = el.id ? '#' + CSS.escape(el.id)
+    : el.dataset.cid ? `[data-cid="${CSS.escape(el.dataset.cid)}"]`
+      : el.dataset.uid ? `[data-uid="${CSS.escape(el.dataset.uid)}"]` : null;
+  if (!find) return () => {};
+  return () => {
+    if (el.isConnected) return;
+    const again = document.querySelector(`#${area.id} ${find}`);
+    if (again) again.focus({ preventScroll: true });
+  };
 }
 
 function renderDetail() {
@@ -6195,7 +6283,8 @@ function renderDetail() {
         .filter(p => p >= 0 && p <= top);
       const marks = [...new Set([0, ...tiers, top])].sort((a, b) => a - b);
       input = `<input type="range" min="0" max="${top}" step="${rowStep(c, v)}" value="${v}"
-                 data-cid="${esc(c.id)}">`;
+                 data-cid="${esc(c.id)}" aria-label="${esc(c.label)}"
+                 aria-valuetext="${num(v)} of ${num(c.points)} points">`;
       ticks = `<div class="ticks">${marks.map(t => '<span>' + num(t) + '</span>').join('')}</div>`;
     }
     const why = (e.rationales || {})[c.id];
@@ -6239,6 +6328,7 @@ function renderDetail() {
       const val = Math.max(0, Math.min(+(c && c.points) || 0, +el.value));
       const head = el.closest('.crit').querySelector('.val');
       head.innerHTML = `${num(val)}<span style="color:var(--muted);font-weight:400"> / ${num(c.points)}</span>`;
+      el.setAttribute('aria-valuetext', `${num(val)} of ${num(c.points)} points`);
       queueSave(s.user_id, { scores: { [c.id]: val } });
     });
   });
@@ -6364,9 +6454,14 @@ function aiDeltaNote(e) {
   return 'proposed by Claude — adjust the sliders to override';
 }
 
+/* Canvas sends some filenames percent-encoded and some as typed. "50% done.docx"
+   is not an encoding, and decoding it throws. */
+function plainName(f) {
+  try { return decodeURIComponent(f); } catch (_) { return String(f); }
+}
 function sgUrl(uid) {
   const base = (S.health.base_url || '').replace(/\/$/, '');
-  return `${base}/courses/${S.ids.courseId}/gradebook/speed_grader?assignment_id=${S.ids.assignmentId}&student_id=${uid}`;
+  return `${base}/courses/${S.ids.courseId}/gradebook/speed_grader?assignment_id=${S.ids.assignmentId}&student_id=${encodeURIComponent(uid)}`;
 }
 
 /* Edits on their way to disk. Each one is written down the moment it is made:
@@ -6857,10 +6952,10 @@ function wireVideos(host) {
 // actually stop on gets loaded.
 const AUTO_LOAD_DELAY_MS = 280;
 const AUTO_LOAD_MAX_BYTES = 25e6;
-let autoLoadTimer = null;
+const autoLoadTimers = [];
 
 function wireViewers(host) {
-  host.querySelectorAll('.viewerWrap').forEach(wrap => {
+  host.querySelectorAll('.viewerWrap').forEach((wrap, nth) => {
     const url = wrap.dataset.glb;
     const bytes = +(wrap.dataset.bytes || 0);
     const hostEl = wrap.querySelector('.viewerHost');
@@ -6872,15 +6967,26 @@ function wireViewers(host) {
       const V = window.BlendViewer;
       if (!V) { info.textContent = '3D viewer failed to load'; return; }
       if (loadBtn) { loadBtn.disabled = true; loadBtn.classList.add('hidden'); }
-      V.mount(hostEl, url, { onReady: r => {
-        info.textContent = `${r.triangles.toLocaleString()} triangles`;
-        tools.classList.remove('hidden');
-      }});
+      V.mount(hostEl, url, {
+        onReady: r => {
+          info.textContent = `${r.triangles.toLocaleString()} triangles`;
+          tools.classList.remove('hidden');
+        },
+        // One model runs at a time. This one made way for another, so its
+        // buttons go and it can be loaded again.
+        onReplaced: () => {
+          hostEl.innerHTML = '';
+          info.textContent = '';
+          tools.classList.add('hidden');
+          if (loadBtn) { loadBtn.disabled = false; loadBtn.classList.remove('hidden'); }
+        },
+      });
     };
 
-    // Anything unusually large still waits for a deliberate click.
-    if (bytes && bytes <= AUTO_LOAD_MAX_BYTES) {
-      autoLoadTimer = setTimeout(start, AUTO_LOAD_DELAY_MS);
+    // Anything unusually large still waits for a deliberate click, and so does
+    // a second model: only one can run at a time.
+    if (nth === 0 && bytes && bytes <= AUTO_LOAD_MAX_BYTES) {
+      autoLoadTimers.push(setTimeout(start, AUTO_LOAD_DELAY_MS));
     }
 
     wrap.querySelectorAll('[data-vw]').forEach(btn => btn.onclick = () => {
@@ -6888,7 +6994,7 @@ function wireViewers(host) {
       if (!V) { info.textContent = '3D viewer failed to load'; return; }
       const act = btn.dataset.vw;
       if (act === 'load') {
-        clearTimeout(autoLoadTimer);
+        autoLoadTimers.splice(0).forEach(clearTimeout);
         start();
       } else if (act === 'wire') { btn.classList.toggle('on', V.toggleWireframe()); }
       else if (act === 'grid') { btn.classList.toggle('on', !V.toggleHelpers()); }
@@ -7106,7 +7212,7 @@ function wireDocx(host) {
 function renderWork(s, e) {
   // Free the previous WebGL context before innerHTML orphans its canvas, and
   // drop any auto-load that was queued for the student we just left.
-  clearTimeout(autoLoadTimer);
+  autoLoadTimers.splice(0).forEach(clearTimeout);
   if (window.BlendViewer) window.BlendViewer.dispose();
   const host = $('#workPane');
   // innerHTML alone leaves an orphaned <video> downloading in the background,
@@ -7190,7 +7296,7 @@ function renderWork(s, e) {
     if (s.filenames && s.filenames.length) {
       body += `<div class="workSec"><h4>Attachments</h4>
         <div style="font:11.5px var(--mono);color:var(--muted);word-break:break-all">
-        ${s.filenames.map(f => esc(decodeURIComponent(f))).join('<br>')}</div></div>`;
+        ${s.filenames.map(f => esc(plainName(f))).join('<br>')}</div></div>`;
     }
     const seenPdf = new Set();
     let needsShown = false;
@@ -7358,11 +7464,25 @@ function setFilter(name) {
 document.addEventListener('contextmenu', onRosterContext, true);
 
 document.addEventListener('keydown', ev => {
-  if (/^(INPUT|TEXTAREA)$/.test(ev.target.tagName)) return;
+  // A control that has its own use for these keys keeps them, and nothing
+  // behind an open dialog moves.
+  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
+  if (ev.target.closest && ev.target.closest(
+    'input, textarea, select, video, audio, [contenteditable=true], [role=menu], [role=listbox], [role=tablist]')) return;
+  if ($('#modalHost').firstElementChild) return;
   if ($('#viewWork').classList.contains('hidden')) return;
   const n = students().length;
-  if (ev.key === 'j' || ev.key === 'ArrowDown') { ev.preventDefault(); S.sel = Math.min(n - 1, S.sel + 1); render(); }
-  if (ev.key === 'k' || ev.key === 'ArrowUp') { ev.preventDefault(); S.sel = Math.max(0, S.sel - 1); render(); }
+  const step = (ev.key === 'j' || ev.key === 'ArrowDown') ? 1
+    : (ev.key === 'k' || ev.key === 'ArrowUp') ? -1 : 0;
+  if (step) {
+    ev.preventDefault();
+    const onRow = !!(ev.target.closest && ev.target.closest('#roster .rrow'));
+    S.sel = Math.max(0, Math.min(n - 1, S.sel + step));
+    render();
+    // The keyboard follows the student when it was on the list to begin with.
+    const row = onRow && $('#roster .rrow[aria-current="true"]');
+    if (row) row.focus();
+  }
   if (ev.key === 'w') { ev.preventDefault(); toggleWork(); }
 });
 

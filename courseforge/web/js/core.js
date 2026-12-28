@@ -21,6 +21,29 @@ const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
+/* HTML somebody else wrote (Claude, or a Canvas page) made safe to show here:
+   text formatting stays, anything that runs, submits, loads a frame or floats
+   over the page goes. Parsed in an inert document, so nothing fires first. */
+function cleanHtml(raw) {
+  const doc = new DOMParser().parseFromString(String(raw || ''), 'text/html');
+  doc.querySelectorAll('script,style,link,meta,base,iframe,frame,object,embed,form,input,button,select,textarea,svg,math,template')
+    .forEach(el => el.remove());
+  doc.body.querySelectorAll('*').forEach(el => {
+    [...el.attributes].forEach(a => {
+      const name = a.name.toLowerCase();
+      const value = a.value.replace(/[\u0000-\u0020]/g, '').toLowerCase();
+      if (name.startsWith('on') || name === 'id' || name === 'srcdoc' || name === 'formaction'
+          || (/^(href|src|action|background|poster)$/.test(name)
+              && /^(javascript|vbscript|data:text)/.test(value))
+          || (name === 'style' && /position:|z-index|expression\(|url\(/.test(value))) {
+        el.removeAttribute(a.name);
+      }
+    });
+    if (el.tagName === 'A') { el.setAttribute('target', '_blank'); el.setAttribute('rel', 'noopener'); }
+  });
+  return doc.body.innerHTML;
+}
+
 function studioKey() {
   const el = document.querySelector('meta[name="cf-secret"]');
   return (el && el.getAttribute('content')) || '';
@@ -88,8 +111,9 @@ function noticeServerDown() {
     runs it has been closed, or was never opened. Open CourseForge Studio again,
     keep that window open, then reload this page. Nothing here is a Canvas or
     token problem.
-    <button class="btn" onclick="location.reload()">Reload</button>`;
+    <button class="btn" id="downReload" type="button">Reload</button>`;
   document.body.prepend(bar);
+  $('#downReload').onclick = () => location.reload();
 }
 
 function noticeKeyStale() {
@@ -135,9 +159,27 @@ function shownValue(value) {
   return `${fmtDay(when)} at ${fmtTime(when)}`;
 }
 
+/* Lift whatever dialog is up out of the page without destroying it, and hand
+   back a function that puts it back. The nodes themselves move, so typed text,
+   ticks and buttons all still work. Copying the markup lost all three. Nothing
+   is put back over a dialog that has opened since. */
+function parkModal() {
+  const host = $('#modalHost');
+  const kept = document.createDocumentFragment();
+  while (host.firstChild) kept.appendChild(host.firstChild);
+  return () => {
+    if (!kept.firstChild || host.firstElementChild) return false;
+    host.innerHTML = '';
+    host.appendChild(kept);
+    return true;
+  };
+}
+
+/* `proceed(token, choice, back)` runs on yes; `back()` puts the dialog that was
+   underneath back, for a caller whose change then failed. */
 function askConfirm(info, proceed, opts = {}) {
   const host = $('#modalHost');
-  const previous = host.innerHTML;              // put the review screen back on cancel
+  const back = parkModal();                     // the review screen returns on cancel
   const lines = (() => {
     try {
       const parsed = JSON.parse(info.detail || 'null');
@@ -156,9 +198,10 @@ function askConfirm(info, proceed, opts = {}) {
   const actions = (opts.actions && opts.actions.length) ? opts.actions
     : [{ label: opts.verb || 'Yes, send it', value: undefined, cls: 'danger' }];
 
-  host.innerHTML = `<div class="modalBack"><div class="modal narrow cfModal">
-      <h3>${esc(opts.title || 'Send this to Canvas?')}</h3>
-      <div class="cfSummary">${esc(info.summary || 'This changes a live course.')}</div>
+  host.innerHTML = `<div class="modalBack"><div class="modal narrow cfModal" role="alertdialog"
+      aria-modal="true" aria-labelledby="cfTitle" aria-describedby="cfSum" tabindex="-1">
+      <h3 id="cfTitle">${esc(opts.title || 'Send this to Canvas?')}</h3>
+      <div class="cfSummary" id="cfSum">${esc(info.summary || 'This changes a live course.')}</div>
       ${lines}
       <div class="cfNote">${esc(opts.note
         || 'This is a live course. Nothing has been sent yet.')}</div>
@@ -170,7 +213,8 @@ function askConfirm(info, proceed, opts = {}) {
       </div>
     </div></div>`;
   $('#cfNo').onclick = () => {
-    host.innerHTML = previous;
+    host.innerHTML = '';
+    back();
     if (opts.onCancel) opts.onCancel();
     setStatus('nothing was sent', 'ok');
   };
@@ -178,11 +222,12 @@ function askConfirm(info, proceed, opts = {}) {
     btn.onclick = () => {
       const picked = actions[+btn.dataset.cf];
       host.innerHTML = '';
-      proceed(info.confirm, picked.value);
+      proceed(info.confirm, picked.value, back);
     };
   });
-  const first = host.querySelector('[data-cf]');
-  if (first) first.focus();
+  // The dialog itself takes focus, not the button that sends: a held Enter, or
+  // a second press, answered the question before it had been read.
+  host.querySelector('.cfModal').focus();
 }
 
 /* A plain POST that may be refused once. `start(token)` does the call. */
@@ -193,21 +238,27 @@ async function postConfirmed(start, opts = {}) {
     const body = err.body || {};
     if (!body.needs_confirm) throw err;
     return await new Promise((resolve, reject) => {
-      askConfirm(body, async (token, choice) => {
+      askConfirm(body, async (token, choice, back) => {
         try { resolve(await start(token, choice)); }
-        catch (again) { reject(again); }
+        catch (again) { back(); reject(again); }
       }, { ...opts, onCancel: () => resolve(null) });
     });
   }
 }
 
 /* The same handshake for work that runs as a background job, where the refusal
-   comes back on the finished job rather than on the HTTP response. */
+   comes back on the finished job rather than on the HTTP response. The dialog
+   this was started from is kept: Cancel, or closing a failed job, returns to
+   it as it was left. onDone gets the way back as its second argument. */
 function runJobConfirmed(title, start, onDone, opts = {}) {
-  const go = (token, choice) => runJob(title, () => start(token, choice), onDone, {
-    ...opts,
-    onNeedsConfirm: info => askConfirm(info, go, opts),
-  });
+  const back = parkModal();
+  const go = (token, choice) => runJob(title, () => start(token, choice),
+    result => onDone && onDone(result, back), {
+      ...opts,
+      under: back,
+      onNeedsConfirm: info => askConfirm(info, go, {
+        ...opts, onCancel: () => { back(); if (opts.onCancel) opts.onCancel(); } }),
+    });
   go(null);
 }
 /* Some errors are written as several lines for a terminal (the token message
@@ -228,15 +279,80 @@ const fmtDay = d => d.toLocaleDateString([], { weekday: 'short', month: 'short',
 const fmtTime = d => d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const num = v => (v == null || v === '') ? '' : (Number.isInteger(+v) ? String(+v) : String(+v));
 
-/* Escape closes a shell dialog, and gives you the roster back after a range
-   select. The grader's own dialogs and the confirm screen keep their buttons:
-   a question about a Canvas write is answered, never dismissed. */
+/* Every dialog, however it was built: a role, a name taken from its heading,
+   and the focus. Some are drawn straight into #modalHost, so this is done here
+   once rather than in each of them. */
+let OUTSIDE_FOCUS = null;               // the last thing focused behind a dialog
+document.addEventListener('focusin', ev => {
+  if (!ev.target.closest('#modalHost')) OUTSIDE_FOCUS = ev.target;
+});
+document.addEventListener('input', ev => {
+  const dialog = ev.target.closest('#modalHost .modal');
+  if (dialog && ev.target.matches('textarea, input[type=text], input:not([type])')) {
+    dialog.dataset.typed = '1';
+  }
+});
+function dressModal() {
+  const host = $('#modalHost');
+  const dialog = host.querySelector('.modal');
+  if (!dialog) {
+    const at = document.activeElement;
+    if ((!at || at === document.body) && OUTSIDE_FOCUS && OUTSIDE_FOCUS.isConnected) {
+      OUTSIDE_FOCUS.focus({ preventScroll: true });
+    }
+    return;
+  }
+  if (!dialog.hasAttribute('role')) dialog.setAttribute('role', 'dialog');
+  dialog.setAttribute('aria-modal', 'true');
+  if (!dialog.hasAttribute('aria-label') && !dialog.hasAttribute('aria-labelledby')) {
+    const head = dialog.querySelector('h2, h3');
+    if (head) {
+      if (!head.id) head.id = 'modalTitle';
+      dialog.setAttribute('aria-labelledby', head.id);
+    }
+  }
+  if (!host.contains(document.activeElement)) {
+    if (!dialog.hasAttribute('tabindex')) dialog.setAttribute('tabindex', '-1');
+    dialog.focus({ preventScroll: true });
+  }
+}
+if ($('#modalHost')) new MutationObserver(dressModal).observe($('#modalHost'), { childList: true });
+
+/* The button that leaves a dialog without doing anything. */
+function wayOut(dialog) {
+  return [...dialog.querySelectorAll('button[id]')].find(
+    b => !b.disabled && (b.id === 'cfNo' || /(cancel|close)2?$/i.test(b.id))) || null;
+}
+/* Leaving the page a dialog was opened on. A job still running goes to its
+   chip; a question that was waiting is answered no; the rest just close. */
+function leaveModal() {
+  const host = $('#modalHost');
+  for (let i = 0; i < 3 && host.firstElementChild; i++) {
+    const out = $('#cfNo') || $('#jobClose');
+    if (!out) break;
+    out.click();
+  }
+  host.innerHTML = '';
+}
+
+/* Escape does what the dialog's own Cancel or Close does, and gives you the
+   roster back after a range select. On a question about a Canvas write that is
+   No. A dialog you have typed into stays: one key is too easy to lose it to. */
 document.addEventListener('keydown', ev => {
-  if (ev.key !== 'Escape') return;
+  if (ev.key !== 'Escape' || ev.defaultPrevented) return;
   const host = $('#modalHost');
   if (host.innerHTML) {
     const dialog = host.querySelector('[data-studio-modal]');
-    if (dialog && !dialog.hasAttribute('data-no-escape')) { ev.preventDefault(); closeModal(); }
+    if (dialog) {
+      if (!dialog.hasAttribute('data-no-escape')) { ev.preventDefault(); closeModal(); }
+      return;
+    }
+    const plain = host.querySelector('.modal');
+    const out = plain && wayOut(plain);
+    if (!out) return;
+    ev.preventDefault();
+    if (plain.dataset.typed) setStatus('press ' + out.textContent.trim() + ' to leave without what you typed');
+    else out.click();
     return;
   }
   if (S.picked.size && typeof clearPicked === 'function') { ev.preventDefault(); clearPicked(); }
@@ -379,6 +495,11 @@ function renderBanners() {
 function parseRoute() {
   const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
     .map(p => { try { return decodeURIComponent(p); } catch (_) { return p; } });
+  // Canvas ids are numbers. Anything else in their place did not come from this
+  // app: a link in a message can put whatever it likes in the address.
+  const isId = p => /^\d+(~\d+)?$/.test(p);
+  if (parts[0] === 'c' && parts[1] && (!isId(parts[1])
+      || (parts[2] === 'a' && parts[3] && !isId(parts[3])))) parts.length = 0;
   const inCourse = parts[0] === 'c' && !!parts[1];
   return { parts, courseId: inCourse ? parts[1] : null, areaId: inCourse ? (parts[2] || null) : null };
 }
@@ -471,6 +592,7 @@ function onHashChange() {
     return;
   }
   guarded = null;
+  leaveModal();
   route();
 }
 window.addEventListener('hashchange', onHashChange);
@@ -491,6 +613,7 @@ function showView(which) {
     if (el) el.classList.toggle('hidden', name !== which);
   }
   if (which !== 'work' && typeof stopAutoPull === 'function') stopAutoPull();
+  if (which !== 'work' && typeof leaveWork === 'function') leaveWork();
   if (which !== 'work') { const tb = $('#teachBar'); if (tb) tb.classList.add('hidden'); }
   runLeave();
   S.view = which;
@@ -529,7 +652,7 @@ function showView(which) {
 function crumbs(items) {
   $('#crumbs').innerHTML = items.map((it, i) =>
     (i ? '<span class="sep">/</span>' : '') +
-    (it.href ? `<a href="${it.href}">${esc(it.label)}</a>` : `<b>${esc(it.label)}</b>`)
+    (it.href ? `<a href="${esc(it.href)}">${esc(it.label)}</a>` : `<b>${esc(it.label)}</b>`)
   ).join(' ');
 }
 /* ================================================================== shell */
@@ -1023,11 +1146,22 @@ function runJob(title, start, onDone, opts = {}) {
 
   start().then(({ job }) => {
     J.job = job;
+    let misses = 0;
     const tick = async () => {
       let info;
       try {
         info = await api('/jobs/' + J.job);
+        misses = 0;
       } catch (err) {
+        // One missed answer is not a lost job: the computer slept, or the
+        // server was busy. The work carries on there, so keep asking for about
+        // two minutes. Only "no such job" is final.
+        if (err.status !== 404 && ++misses <= 30) {
+          J.msg = 'waiting for Studio to answer…';
+          paintJob(J);
+          J.timer = setTimeout(tick, Math.min(5000, 700 * misses));
+          return;
+        }
         J.finished = true;
         J.state = 'error';
         J.error = 'lost the job: ' + err.message;
@@ -1074,9 +1208,9 @@ function finishJob(J, info) {
   if (info.needs_confirm && J.opts.onNeedsConfirm) {
     // The job stopped at Canvas's doorstep to ask. Not an error: hand the
     // question straight to the caller, which shows it and sends the token.
-    // If some other dialog is up, the chip holds the question until it is
-    // clicked rather than throwing a confirmation over what the user is doing.
-    if (!J.node && $('#modalHost').innerHTML) {
+    // If its own dialog was closed, the chip holds the question until it is
+    // clicked rather than throwing a confirmation over whatever is being typed.
+    if (!J.node) {
       J.needsAnswer = info;
       setStatus('a change is waiting for your answer', 'err');
       dockAdd(J);
@@ -1177,7 +1311,12 @@ function openJob(J) {
 
   $('#jobClose').onclick = () => {
     closeJobNode(J);
-    if (J.finished) { dockDrop(J); return; }
+    if (J.finished) {
+      dockDrop(J);
+      // It failed: go back to what it was started from, still filled in.
+      if (J.state === 'error' && J.opts.under) J.opts.under();
+      return;
+    }
     // Still working. The cursor belongs to the dialog, so let it go and let the
     // chip carry the job from here -- the chip says everything the status line
     // would have, so it says it alone.

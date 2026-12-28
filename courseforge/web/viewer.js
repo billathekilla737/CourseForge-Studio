@@ -94,7 +94,9 @@ function frameObject(root, camera, controls) {
 const BlendViewer = {
   /** Mount a .glb into hostEl. Any previous viewer is disposed first. */
   async mount(hostEl, url, opts = {}) {
+    const replaced = S && S.host !== hostEl ? S.onReplaced : null;
     teardown();
+    if (replaced) replaced();
     if (!hostEl) return;
     hostEl.innerHTML = '<div class="viewerBusy">loading model…</div>';
 
@@ -127,12 +129,15 @@ const BlendViewer = {
     controls.dampingFactor = 0.08;
 
     S = { renderer, scene, camera, controls, pmrem, root: null, raf: 0,
-          wireframe: false, mode: 'textured', helpers: null, host: hostEl };
+          wireframe: false, mode: 'textured', helpers: null, host: hostEl,
+          onReplaced: opts.onReplaced };
+    const mine = S;                       // another model may take over while this loads
 
     let gltf;
     try {
       gltf = await new GLTFLoader().loadAsync(url);
     } catch (err) {
+      if (S !== mine) return;
       const raw = String((err && err.message) || err);
       // The usual cause is a .blend submitted without its texture files, which
       // makes Blender emit texture entries with no source. Say that instead of
@@ -143,11 +148,12 @@ const BlendViewer = {
           + 'Blender pass to rebuild the preview, or open the file in Blender. '
           + 'The scene report below is unaffected.'
         : raw.slice(0, 200);
-      hostEl.innerHTML = '<div class="viewerBusy bad">' + friendly + '</div>';
+      hostEl.innerHTML = '<div class="viewerBusy bad"></div>';
+      hostEl.firstElementChild.textContent = friendly;
       teardown();
       return;
     }
-    if (!S) return;                       // disposed while loading
+    if (S !== mine) return;               // disposed or replaced while loading
 
     const root = gltf.scene || gltf.scenes[0];
     softenUntextured(root);

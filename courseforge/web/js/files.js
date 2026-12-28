@@ -40,7 +40,7 @@
     // The same zone as the rest of accessibility: this is that area working
     // across courses rather than inside one, and the route names neither.
     document.body.dataset.area = 'a11y';
-    crumbs([{ label: 'Courses', href: '#/' }, { label: 'ADA file compliance' }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'ADA file compliance' }]);
     $('#headerActions').innerHTML = '';
     areaHead('ADA file compliance',
       'The PDFs, slide decks and Word documents in several courses at once. '

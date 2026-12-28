@@ -20,16 +20,21 @@
 <link rel="stylesheet" href="css/attendance.css?v=page-1">
 <link rel="stylesheet" href="css/schedule.css?v=schedcal-1">
 <link rel="stylesheet" href="css/gradeall.css?v=gradeall-11">
+<link rel="stylesheet" href="css/shell.css?v=desk-1">
+<link rel="stylesheet" href="css/desk.css?v=desk-1">
 </head>
 <body>
 
 <button class="skip" id="skipLink" type="button">Skip to content</button>
 
+<!-- The list down the left side: the whole job first, then one course at a
+     time. shell.js draws it; on a small window it is a drawer. -->
+<nav id="side" class="side" aria-label="Main menu"><a href="#/" class="brandHome">CourseForge Studio</a></nav>
+<div id="sideShade" aria-hidden="true"></div>
+<div id="practice" class="practice" hidden></div>
+
 <header>
-  <div class="brand">
-    <a href="#/" class="brandHome" aria-label="CourseForge Studio home">CourseForge Studio</a>
-    <small id="hostLine">checking Canvas…</small>
-  </div>
+  <button type="button" class="btn sideOpen" id="sideOpen" aria-label="Open the menu" aria-expanded="false" aria-controls="side">Menu</button>
   <div class="crumbs" id="crumbs" aria-label="Where you are"></div>
   <div class="spacer"></div>
   <!-- The inbox count. Its own slot rather than #headerActions, which every
@@ -40,10 +45,11 @@
        running work needs a home of its own that survives navigation. -->
   <div id="jobDock" class="jobDock"></div>
   <span class="status" id="status" role="status" aria-live="polite"></span>
+  <small id="hostLine" class="hostLine">checking Canvas…</small>
 </header>
 
-<!-- The area bar: Grade, Accessibility, Build, Tools, Assistant. Shown wherever
-     a course is open and the grading workspace is not. -->
+<!-- The area bar: Grade, Accessibility, Build, Tools, Assistant. The side menu
+     has these too, so this row only shows where the menu is folded away. -->
 <nav id="areaBar" class="areaBar hidden" aria-label="Course areas"></nav>
 
 <div id="banners"></div>
@@ -172,24 +178,27 @@
 <!-- Load order matters: the shell, the components, then every area, then the
      boot call. An area script that does not exist yet is a 404 the page
      shrugs off; its hub card says "Not installed". -->
-<script src="js/core.js?v=page-1"></script>
+<script src="js/core.js?v=desk-1"></script>
 <script src="js/components.js?v=page-1"></script>
-<script src="js/grade.js?v=close-1"></script>
+<script src="js/grade.js?v=desk-1"></script>
 <script src="js/gradeall.js?v=page-1"></script>
-<script src="js/hub.js?v=resubmit-1"></script>
-<script src="js/a11y.js?v=page-1"></script>
-<script src="js/files.js?v=page-1"></script>
+<script src="js/hub.js?v=desk-1"></script>
+<script src="js/a11y.js?v=desk-1"></script>
+<script src="js/files.js?v=desk-1"></script>
 <script src="js/docs.js?v=close-1"></script>
 <script src="js/pdf.js?v=page-1"></script>
-<script src="js/content.js?v=page-1"></script>
-<script src="js/courseops.js?v=page-1"></script>
+<script src="js/content.js?v=desk-1"></script>
+<script src="js/courseops.js?v=desk-1"></script>
 <script src="js/assistant.js?v=page-1"></script>
 <script src="js/record.js?v=copies-1"></script>
-<script src="js/inbox.js?v=page-1"></script>
-<script src="js/reports.js?v=page-1"></script>
+<script src="js/inbox.js?v=desk-1"></script>
+<script src="js/reports.js?v=desk-1"></script>
 <script src="js/extend.js?v=page-1"></script>
-<script src="js/student.js?v=page-1"></script>
+<script src="js/student.js?v=desk-1"></script>
 <script src="js/attendance.js?v=page-1"></script>
+<script src="js/desk.js?v=desk-2"></script>
+<script src="js/deskcourse.js?v=desk-1"></script>
+<script src="js/shell.js?v=desk-1"></script>
 <script src="js/boot.js"></script>
 <script type="module" src="js/docview.js?v=docx-2"></script>
 <script type="module" src="js/pdfview.js?v=pdf-1"></script>

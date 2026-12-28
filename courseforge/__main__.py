@@ -1,6 +1,7 @@
 """Command line entry point.
 
     python -m courseforge serve       start the local web UI (default)
+    python -m courseforge practice    a made-up college to learn or show the app in
     python -m courseforge doctor      check Canvas token and Claude login
     python -m courseforge courses     list your courses
     python -m courseforge tools       the optional tools, and install them
@@ -344,6 +345,10 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", metavar="command")
     p_serve = sub.add_parser("serve", help="start the local web UI (default)")
     p_serve.add_argument("--port", type=int, dest="serve_port", help="override the listen port")
+    p_practice = sub.add_parser(
+        "practice", help="open a made-up college: invented students, nothing reaches Canvas")
+    p_practice.add_argument("--port", type=int, dest="practice_port", help="override the listen port (8901)")
+    p_practice.add_argument("--open", action="store_true", dest="practice_open", help="open the browser too")
     sub.add_parser("gui", help="the tkinter status window that owns the server")
     sub.add_parser("doctor", help="check the Canvas token, Claude login and tools")
     sub.add_parser("courses", help="list your courses")
@@ -381,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
                            help="put every renamed folder back, from data/renames.json")
     area_cli.register_all(sub)
     args = parser.parse_args(argv)
+
+    if args.command == "practice":
+        # Before the real config is read: practice must not know the token.
+        from .practice.run import serve as practise
+        return practise(args.practice_port or args.port or 8901, args.practice_open)
 
     cfg = Config.load(args.config)
     port = getattr(args, "serve_port", None) or args.port

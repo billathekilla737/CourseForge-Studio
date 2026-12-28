@@ -367,7 +367,7 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
     def test_closing_the_roster_does_not_leave_it_in_the_address(self):
         """Close used to empty the dialog and leave #/roster, so a refresh
         opened it again and the dim layer kept eating clicks."""
-        self.assertIn("if (top === 'roster') location.hash = '#/';", self.src)
+        self.assertIn("if (top === 'roster') location.hash = '#/courses';", self.src)
         self.assertIn("let gone = false;", self.src)
         self.assertIn('type="button" id="roClose"', self.src)
 

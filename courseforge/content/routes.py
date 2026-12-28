@@ -146,7 +146,7 @@ def state(req):
         "manifest_saved": manifest is not None,
         "rubrics": len(build.rubrics() or []) if isinstance(build.rubrics(), list) else 0,
         "last_push": build.last_push(),
-        "state": {"owned": statemod.owns(st, cid), "pages": len((st or {}).get("pages") or {}),
+        "state": {"pages": len((st or {}).get("pages") or {}),
                   "modules": len((st or {}).get("modules") or {}), "error": state_error},
         "kinds": list(generate.KINDS), "looks": list(generate.LOOKS),
         "default_look": getattr(req.app.cfg, "a11y_look", "hybrid") or "hybrid",

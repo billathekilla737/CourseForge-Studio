@@ -799,7 +799,7 @@ async function openRoster(afterwards) {
       return;
     }
     const top = (location.hash || '').replace(/^#\/?/, '').split('/').filter(Boolean)[0];
-    if (top === 'roster') location.hash = '#/';
+    if (top === 'roster') location.hash = '#/courses';
   };
   host.innerHTML = `<div class="modalBack"><div class="modal wide">
       <h3>Accommodation roster</h3>
@@ -1642,7 +1642,7 @@ function agoSeconds(seconds) {
 
 async function openSchedule(refresh) {
   showView('schedule');
-  crumbs([{ label: 'Courses', href: '#/' }, { label: 'Schedule' }]);
+  crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'Schedule' }]);
   $('#headerActions').innerHTML = '';
   if (!S.sched) {
     $('#schedBody').innerHTML = '<p class="schedNote">Loading…</p>';
@@ -2445,9 +2445,15 @@ function glanceIsOpen(id) {
   return !!all[key];
 }
 function glanceCards(c, onBand) {
-  const waiting = +c.waiting || 0;
+  // A course whose assignment list was never opened has no count of its own
+  // yet, and a zero there would be wrong. Today has already read it.
+  const day = !c.assignments && !c.status_checked_at && window.shell && window.shell.data();
+  const mine = i => i.kind === 'grade' && !i.early && String(i.course_id) === String(c.id);
+  const todo = day ? (day.items || []).filter(mine) : [];
+  const waiting = +c.waiting || todo.reduce((n, i) => n + (+i.n || 0), 0);
+  const toGrade = +c.to_grade || todo.length;
   const cards = [
-    [c.to_grade || 0, 'Assignments to Grade', (+c.to_grade) ? 'warn' : ''],
+    [toGrade, 'Assignments to Grade', toGrade ? 'warn' : ''],
     [waiting, 'Waiting to grade', waiting ? 'warn' : ''],
     [c.graded || 0, 'Graded here', ''],
     [c.writes_today || 0, 'Canvas writes today', ''],

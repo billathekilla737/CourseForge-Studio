@@ -56,6 +56,7 @@
     try { info = await api('/inbox/unread'); } catch (_) { info = null; }
     if (!info || info.unread == null) { host.innerHTML = ''; return; }
     const n = +info.unread || 0;
+    document.dispatchEvent(new CustomEvent('studio:unread', { detail: n }));
     host.innerHTML = `<a class="btn sm inboxBtn${n ? ' lit' : ''}" href="#/inbox"
       title="${n ? n + ' unread in your Canvas Inbox' : 'Your Canvas Inbox'}">Inbox${
       n ? `<span class="n">${esc(n)}</span>` : ''}</a>`;
@@ -71,7 +72,7 @@
   async function openInbox(threadId) {
     const nicks = (typeof loadNicks === 'function') ? loadNicks() : null;
     showView('inbox');
-    crumbs([{ label: 'Courses', href: '#/' }, { label: 'Inbox' }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'Inbox' }]);
     $('#headerActions').innerHTML =
       '<button class="btn" id="ibRefresh" title="Read the inbox from Canvas again">Refresh</button>';
     $('#ibRefresh').onclick = () => openInbox(mem().open);
@@ -601,6 +602,7 @@
         <input type="file" id="ibPickFile" multiple hidden>
         <button class="btn" type="button" id="ibRedo">Draft it again…</button>
         <button class="btn" type="button" id="ibClear">Discard</button>
+        <span id="ibSaved"></span>
         <span class="spacer"></span>
         <span class="hint">Goes to <span id="ibGoes">${esc(names(some))}</span>
           as you, from your Canvas account.</span>
@@ -613,6 +615,7 @@
     </div>`;
     const box = $('#ibReply');
     box.oninput = () => { mem().drafts[t.id] = box.value; };
+    if (window.desk) window.desk.answersFor($('#ibSaved'), box, () => { mem().drafts[t.id] = box.value; });
     drawOffered(t);
     drawFiles(t);
     wireAttach(t, box);

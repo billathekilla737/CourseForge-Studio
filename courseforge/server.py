@@ -546,8 +546,12 @@ class App:
     def client(self) -> CanvasClient:
         """The grading client: the one sanctioned reader of student data."""
         if self._client is None:
-            self._client = CanvasClient(self.cfg.base_url, self.cfg.token(),
-                                        scope="grading", allowed_hosts=self.cfg.canvas_hosts)
+            # The practice college supplies its own client, so nothing in that
+            # mode can build one that reaches a network.
+            make = getattr(self.cfg, "client_factory", None)
+            self._client = make() if make else CanvasClient(
+                self.cfg.base_url, self.cfg.token(),
+                scope="grading", allowed_hosts=self.cfg.canvas_hosts)
         return self._client
 
     @property

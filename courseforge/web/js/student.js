@@ -156,7 +156,7 @@ function openStudents() {
       <div id="stResults"></div>
     </div>`;
   document.title = 'Students · CourseForge Studio';
-  crumbs([{ label: 'Courses', href: '#/' }, { label: 'Students' }]);
+  crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'Students' }]);
 
   let master = [];
   const lastName = s => {
@@ -464,7 +464,7 @@ async function openStudent(userId, courseId) {
   $('#areaBody').innerHTML = '<p class="muted">Loading what this machine and Canvas already know…</p>';
   document.title = 'Student · CourseForge Studio';
   crumbs([
-    { label: 'Courses', href: '#/' },
+    { label: 'Courses', href: '#/courses' },
     { label: 'Students', href: '#/students' },
     { label: 'Student' },
   ]);
@@ -487,7 +487,7 @@ async function openStudent(userId, courseId) {
   $('#areaTitle').textContent = shown || ('Student ' + userId);
   document.title = (shown || 'Student') + ' · CourseForge Studio';
   crumbs([
-    { label: 'Courses', href: '#/' },
+    { label: 'Courses', href: '#/courses' },
     { label: 'Students', href: '#/students' },
     { label: shown || 'Student' },
   ]);
@@ -527,6 +527,8 @@ async function openStudent(userId, courseId) {
           <button class="btn" id="stWatchSave" type="button">Add note</button>
         </div>
       </section>
+
+      <section id="stTouch"></section>
 
       <section id="stLateSec">
         <h3>Late and missing</h3>
@@ -619,6 +621,7 @@ async function openStudent(userId, courseId) {
       </section>
     </div>`;
 
+  if (window.deskStudent) window.deskStudent(String(userId), $('#stTouch'));
   const nickInput = $('#stNick');
   const nickPreview = $('#stNickPreview');
   const paintNick = () => {
@@ -1038,7 +1041,9 @@ function paintStudentRisk(userId, still) {
       const attendMove = c.attend_trend == null ? ''
         : (c.attend_trend > 0 ? ` +${c.attend_trend}` : ` ${c.attend_trend}`);
       const attendN = c.attend == null ? 0 : c.attend;
-      const why = (c.reasons || []).concat(c.attend_reasons || []);
+      // Each reason names its class, for lists that mix them. Here the line already does.
+      const why = (c.reasons || []).concat(c.attend_reasons || [])
+        .map(w => (String(w).startsWith(c.name + ': ') ? String(w).slice(c.name.length + 2) : w));
       return `<li><b>${esc(c.name)}</b>
         <span class="stKey">work</span> <span class="stRisk stRisk-${esc(c.band)}">${c.score}${esc(move)}</span>
         <span class="stKey">attend</span> <span class="stRisk stRisk-${esc(c.attend_band || 'low')}">${attendN}${esc(attendMove)}</span>

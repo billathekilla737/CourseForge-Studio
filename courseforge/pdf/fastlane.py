@@ -43,6 +43,7 @@ Requires: pymupdf, pikepdf, pypdf; tesseract.exe for OCR pages
 (PATH, TESSERACT_EXE env, or the default UB-Mannheim install dir).
 """
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -129,13 +130,20 @@ def classify(path):
     r = {"file": os.path.basename(path), "path": path}
     try:
         with pikepdf.open(path) as pdf:
+            if pdf.is_encrypted:
+                # It opens without a password, and its publisher still set
+                # limits on copying or changing it. Taking those off is a
+                # decision for a person, so the file is left alone.
+                r.update(cls="encrypted", note="this PDF has copy restrictions set by "
+                         "whoever made it - ask them for an unrestricted copy")
+                return r
             r["signed"] = _is_signed(pdf)
             root = pdf.Root
             mi = root.get("/MarkInfo")
             r["tagged"] = bool(mi is not None and bool(mi.get("/Marked", False))
                                and root.get("/StructTreeRoot") is not None)
     except pikepdf.PasswordError:
-        r.update(cls="encrypted", note="password-protected")
+        r.update(cls="encrypted", note="this PDF needs a password to open - get an open copy")
         return r
     except Exception as e:
         r.update(cls="empty/odd", note="unreadable: %s" % e)
@@ -177,25 +185,119 @@ def _has_struct_tree(path):
         return False
 
 
+def _form_fields(pdf):
+    """[(field, its type, its label)] for every field that holds a value,
+    however deep in field groups. Type and label pass down from the group."""
+    out, seen = [], set()
+
+    def visit(f, ft, label, depth):
+        if depth > 30 or not hasattr(f, "get"):
+            return
+        key = tuple(f.objgen)
+        if key != (0, 0):
+            if key in seen:
+                return
+            seen.add(key)
+        ft = str(f.get("/FT")) if f.get("/FT") is not None else ft
+        label = str(f.get("/TU") or "").strip() or label
+        # a kid with no name of its own is a drawn copy of this field
+        groups = [k for k in (f.get("/Kids") or []) if k.get("/T") is not None]
+        for k in groups:
+            visit(k, ft, label, depth + 1)
+        if not groups:
+            out.append((f, ft, label))
+
+    acro = pdf.Root.get("/AcroForm")
+    for f in ((acro.get("/Fields") if acro is not None else None) or []):
+        visit(f, None, "", 0)
+    return out
+
+
+def _unlabelled_fields(pdf):
+    """How many form fields a screen reader can only call "text field"."""
+    try:
+        n = 0
+        for f, ft, label in _form_fields(pdf):
+            button = ft == "/Btn" and int(f.get("/Ff") or 0) & (1 << 16)
+            n += not label and ft in ("/Tx", "/Btn", "/Ch") and not button
+        return n
+    except Exception:
+        return 0
+
+
 def _is_signed(pdf):
     try:
         acro = pdf.Root.get("/AcroForm")
         if acro is None:
             return False
-        for f in acro.get("/Fields", []):
-            if f.get("/FT") == Name("/Sig") and f.get("/V") is not None:
-                return True
-        return False
+        if int(acro.get("/SigFlags") or 0) & 1:
+            return True
+        return any(ft == "/Sig" and f.get("/V") is not None
+                   for f, ft, _label in _form_fields(pdf))
     except Exception:
         return False
 
 
 # ---------------------------------------------------------------- OCR stage
 
-def ocr_pages_inplace(doc, page_idxs, tess, notes):
+OCR_LANGS = {"en": "eng", "es": "spa", "fr": "fra", "de": "deu", "it": "ita",
+             "pt": "por", "la": "lat", "nl": "nld"}
+
+
+def _ocr_language(tess, lang):
+    """The tesseract language for a document's /Lang, when it is installed."""
+    want = OCR_LANGS.get(str(lang or "").lower().split("-")[0], "eng")
+    if want == "eng":
+        return want
+    try:
+        cp = subprocess.run([tess, "--list-langs"], capture_output=True, timeout=30,
+                            creationflags=SUBPROC_FLAGS)
+        have = (cp.stdout + cp.stderr).decode("utf-8", "replace").split()
+    except Exception:
+        have = []
+    return want if want in have else "eng"
+
+
+def _page_matrix(page):
+    """PDF user space -> the page as displayed. PyMuPDF's own matrices drop the
+    crop offset once a page is rotated, so this starts from the boxes."""
+    crop, media = page.cropbox, page.mediabox
+    top = media.y1 - crop.y0            # cropbox is measured down from the top
+    return fitz.Matrix(1, 0, 0, -1, -crop.x0, top) * page.rotation_matrix
+
+
+def _invisible_text(page, paragraphs):
+    """Lay recognized words under the picture, one text object per paragraph,
+    so a screen reader steps through paragraphs instead of single words.
+    `paragraphs` is [(font size, [(x, baseline y, word)])] as displayed."""
+    page.insert_font(fontname="helv")
+    if not page.is_wrapped:
+        page.wrap_contents()
+    back = ~_page_matrix(page)
+    out = [b"q"]
+    for size, words in paragraphs:
+        out.append(b"BT 3 Tr /helv %.2f Tf" % size)
+        for x, y, word in words:
+            m = fitz.Matrix(1, 0, 0, -1, x, y) * back
+            raw = (word + " ").encode("cp1252", "replace")
+            raw = re.sub(rb"([\\()])", rb"\\\1", raw)
+            out.append(b"%.4f %.4f %.4f %.4f %.2f %.2f Tm (%s) Tj"
+                       % (m.a, m.b, m.c, m.d, m.e, m.f, raw))
+        out.append(b"ET")
+    out.append(b"Q\n")
+    doc = page.parent
+    xref = doc.get_new_xref()
+    doc.update_object(xref, "<<>>")
+    doc.update_stream(xref, b"\n".join(out))
+    held = " ".join("%d 0 R" % x for x in page.get_contents() + [xref])
+    doc.xref_set_key(page.xref, "Contents", "[%s]" % held)
+
+
+def ocr_pages_inplace(doc, page_idxs, tess, notes, lang=None):
     """Render each page, tesseract TSV, draw invisible words at their boxes.
     Returns (words_added, mean_confidence)."""
     total_words, confs = 0, []
+    language = _ocr_language(tess, lang)
     with tempfile.TemporaryDirectory() as td:
         for i in page_idxs:
             pg = doc[i]
@@ -204,11 +306,12 @@ def ocr_pages_inplace(doc, page_idxs, tess, notes):
             png = os.path.join(td, "p%d.png" % i)
             pix.save(png)
             cp = subprocess.run(
-                [tess, png, "stdout", "--dpi", str(OCR_DPI), "-l", "eng", "tsv"],
+                [tess, png, "stdout", "--dpi", str(OCR_DPI), "-l", language, "tsv"],
                 capture_output=True, timeout=180, creationflags=SUBPROC_FLAGS)
             if cp.returncode != 0:
                 raise RuntimeError("tesseract failed on page %d: %s"
                                    % (i + 1, cp.stderr.decode("utf-8", "replace")[:300]))
+            groups = {}                  # (block, paragraph) -> [(x, y, h, word)]
             for line in cp.stdout.decode("utf-8", "replace").splitlines()[1:]:
                 c = line.split("\t")
                 if len(c) < 12 or c[0] != "5":       # level 5 = word
@@ -220,14 +323,16 @@ def ocr_pages_inplace(doc, page_idxs, tess, notes):
                 word = c[11].strip()
                 if conf < OCR_MIN_WORD_CONF or not word:
                     continue
-                x, y, h = (float(c[6]) / zoom, float(c[7]) / zoom,
-                           float(c[9]) / zoom)
-                fs = max(4.0, h * 0.85)
-                # render_mode 3 = invisible; text layer only, pixels untouched
-                pg.insert_text(fitz.Point(x, y + h * 0.8), word,
-                               fontsize=fs, fontname="helv", render_mode=3)
+                groups.setdefault((c[2], c[3]), []).append(
+                    (float(c[6]) / zoom, float(c[7]) / zoom, float(c[9]) / zoom, word))
                 total_words += 1
                 confs.append(conf)
+            paragraphs = [
+                (max(4.0, statistics.median(h for _x, _y, h, _w in words) * 0.85),
+                 [(x, y + h * 0.8, w) for x, y, h, w in words])
+                for words in groups.values()]
+            if paragraphs:
+                _invisible_text(pg, paragraphs)
     mean_conf = statistics.fmean(confs) if confs else 0.0
     if page_idxs and not total_words:
         notes.append("OCR found no confident words on %d page(s)" % len(page_idxs))
@@ -294,13 +399,49 @@ DECOR_MIN_DIM = 32          # image <= this on either side -> decorative
 DECOR_MAX_ASPECT = 25.0     # rules/borders masquerading as images
 
 
-def _image_xobjects(page_obj):
-    """{name: (w, h, decorative)} for image XObjects; plus form-with-text
-    names (their Do is left unwrapped - tagging inside a Form needs its own
-    StructParents plumbing, which is fallback-queue territory)."""
-    imgs, text_forms = {}, set()
+def _form_kind(form, depth=0):
+    """What a Form XObject draws: "text", "art" or "tagged"."""
+    kind = "art"
     try:
-        res = page_obj.get("/Resources")
+        # DECODED: the raw (compressed) bytes match nothing
+        fdata = form.read_bytes()
+        if b"/MCID" in fdata:
+            return "tagged"
+        if re.search(rb"(?<![\w/])BT(?!\w)", fdata):
+            kind = "text"
+        res = form.get("/Resources")
+        inner = res.get("/XObject") if res is not None else None
+        for k in (inner.keys() if inner is not None and depth < 5 else ()):
+            if inner[k].get("/Subtype") == Name("/Form"):
+                sub = _form_kind(inner[k], depth + 1)
+                if sub == "tagged":
+                    return sub
+                kind = "text" if sub == "text" else kind
+    except Exception:
+        return "text"                       # unreadable: assume text
+    return kind
+
+
+def _form_box(form, ctm):
+    """A Form XObject's drawn box in user space, from its own /BBox."""
+    x0, y0, x1, y1 = (float(v) for v in form.get("/BBox"))
+    m = form.get("/Matrix")
+    if m is not None:
+        ctm = _mat_mul(tuple(float(v) for v in m), ctm)
+    a, b, c, d, e, f = ctm
+    pts = [(a * x + c * y + e, b * x + d * y + f)
+           for x, y in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))]
+    return (min(p[0] for p in pts), min(p[1] for p in pts),
+            max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def _image_xobjects(page_obj):
+    """{name: (w, h, decorative)} for image XObjects, plus {name: kind} for
+    Form XObjects, where kind is "text", "art", or "tagged" for a form that
+    carries marked content of its own and has to be left as it is."""
+    imgs, text_forms = {}, {}
+    try:
+        res = _resolved_resources(page_obj)
         xo = res.get("/XObject") if res is not None else None
         if xo is None:
             return imgs, text_forms
@@ -315,13 +456,7 @@ def _image_xobjects(page_obj):
                                   or aspect >= DECOR_MAX_ASPECT)
                     imgs[str(k)] = (w, h, decorative)
                 elif sub == Name("/Form"):
-                    try:
-                        fdata = xo[k].read_bytes()  # DECODED - the raw
-                        # (compressed) bytes match nothing, hiding text forms
-                    except Exception:
-                        fdata = b"BT"               # unreadable: assume text
-                    if b"BT" in fdata:
-                        text_forms.add(str(k))
+                    text_forms[str(k)] = _form_kind(xo[k])
             except Exception:
                 continue
         return imgs, text_forms
@@ -428,11 +563,16 @@ def tag_pdf(pdf, notes):
 
     n_text = n_fig = n_head = n_art = 0
     figures = []          # [{page, index, name, width, height}] for alt work
+    n_forms = 0
     for pi, page in enumerate(pdf.pages):
         instrs = per_page_instr[pi]
         img_info, text_forms = _image_xobjects(page.obj)
-        if text_forms:
-            notes.append("page %d: Form XObject contains text (left untagged)" % (pi + 1))
+        res = _resolved_resources(page.obj)
+        xobjects = res.get("/XObject") if res is not None else None
+        page_area = abs((float(page.mediabox[2]) - float(page.mediabox[0]))
+                        * (float(page.mediabox[3]) - float(page.mediabox[1]))) or 1.0
+        ctm, ctm_stack = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0), []
+        n_inline = 0
         out = []
         mcid = 0
         page_elems = Array()
@@ -470,6 +610,12 @@ def tag_pdf(pdf, notes):
         while i < n:
             ins = instrs[i]
             op = _op(ins)
+            if op == "q":
+                ctm_stack.append(ctm)
+            elif op == "Q" and ctm_stack:
+                ctm = ctm_stack.pop()
+            elif op == "cm" and len(ins.operands) == 6:
+                ctm = _mat_mul(tuple(float(v) for v in ins.operands), ctm)
             if op == "BT":
                 j = i + 1
                 block = []
@@ -524,10 +670,45 @@ def tag_pdf(pdf, notes):
                     n_fig += 1
                 i += 1
                 continue
-            if _mc_delta(ins) != 0 or (op == "Do" and len(ins.operands) == 1
-                                       and str(ins.operands[0]) in text_forms):
-                # existing marked-content boundary, or a text-bearing form:
-                # never absorb into an artifact run
+            kind = (text_forms.get(str(ins.operands[0]))
+                    if op == "Do" and len(ins.operands) == 1 else None)
+            if kind == "art":
+                # A chart or drawing kept as a form. Rules, bullets and page
+                # backgrounds stay decoration.
+                name = str(ins.operands[0])
+                try:
+                    x0, y0, x1, y1 = _form_box(xobjects[name], ctm)
+                except Exception:
+                    x0 = y0 = x1 = y1 = 0.0
+                w, h = x1 - x0, y1 - y0
+                if min(w, h) >= 36 and w * h < 0.9 * page_area:
+                    flush_artifact()
+                    open_mc("/Figure")
+                    out.append(ins)
+                    out.append(([], Operator("EMC")))
+                    add_elem("/Figure", alt=PLACEHOLDER_ALT)
+                    figures.append({"page": pi, "index": n_fig, "name": name,
+                                    "width": int(w), "height": int(h)})
+                    n_fig += 1
+                    i += 1
+                    continue
+            elif kind == "text":
+                # Everything the form draws belongs to one tag. That is coarse,
+                # and still far better than text no tag points at.
+                flush_artifact()
+                open_mc("/P")
+                out.append(ins)
+                out.append(([], Operator("EMC")))
+                add_elem("/P")
+                n_text += 1
+                n_forms += 1
+                i += 1
+                continue
+            if op == "INLINE IMAGE":
+                n_inline += 1
+            if _mc_delta(ins) != 0 or kind == "tagged":
+                # existing marked-content boundary, or a form with marked
+                # content of its own: never absorb into an artifact run
                 flush_artifact()
                 out.append(ins)
                 i += 1
@@ -540,12 +721,22 @@ def tag_pdf(pdf, notes):
             notes.append("page %d: %d text block(s) straddle existing marked "
                          "content and were left untagged" % (pi + 1, skipped_straddle))
 
+        if n_inline:
+            notes.append("page %d: %d small picture(s) drawn inside the page itself "
+                         "were left out as decoration" % (pi + 1, n_inline))
         page.Contents = pdf.make_stream(pikepdf.unparse_content_stream(out))
-        if "/StructParents" not in page.obj:
-            page.obj.StructParents = pi
+        # Numbers left by a tag tree that is gone point at somebody else's tags.
+        page.obj.StructParents = pi
+        for k in (xobjects.keys() if xobjects is not None else ()):
+            for old in ("/StructParent", "/StructParents"):
+                if old in xobjects[k]:
+                    del xobjects[k][old]
         parent_nums.append(pi)
         parent_nums.append(pdf.make_indirect(page_elems))
 
+    if n_forms:
+        notes.append("%d embedded drawing(s) with text in them are read as one "
+                     "paragraph each" % n_forms)
     n_annot, next_key = ua_harden(pdf, doc_elem, doc_kids, parent_nums,
                                   next_key=len(pdf.pages), notes=notes)
     struct_root.K = doc_elem
@@ -556,7 +747,7 @@ def tag_pdf(pdf, notes):
     return n_text, n_fig, n_head, n_art, n_annot, figures
 
 
-ANNOT_SKIP = {"/Widget", "/PrinterMark", "/Popup"}
+ANNOT_SKIP = {"/PrinterMark", "/Popup"}
 
 
 def _annot_hidden(a):
@@ -568,8 +759,8 @@ def _annot_hidden(a):
 
 def _annot_contents(a):
     sub = str(a.get("/Subtype"))
-    if a.get("/Contents"):
-        return None                       # already described
+    if a.get("/Contents") or sub == "/Widget":
+        return None                       # already described, or a form field
     if sub == "/Link":
         act = a.get("/A")
         uri = str(act.get("/URI")) if act is not None and act.get("/URI") else None
@@ -598,6 +789,10 @@ def ua_harden(pdf, doc_elem=None, doc_kids=None, parent_nums=None,
         annots = page.obj.get("/Annots")
         if annots is None or len(annots) == 0:
             continue
+        for i in range(len(annots)):
+            # a tag can only point at a numbered object, not at a copy of one
+            if not annots[i].is_indirect:
+                annots[i] = pdf.make_indirect(annots[i])
         page.obj.Tabs = Name("/S")
         if doc_elem is None:
             # producer tree kept: no OBJR grafting, but /Contents alt is a
@@ -606,7 +801,7 @@ def ua_harden(pdf, doc_elem=None, doc_kids=None, parent_nums=None,
                 sub = str(a.get("/Subtype"))
                 if sub in ANNOT_SKIP or _annot_hidden(a):
                     continue
-                alt = _annot_contents(a)
+                alt = _annot_contents(a) if sub == "/Link" else None
                 if alt:
                     a.Contents = String(alt)
             notes.append("annotations present but producer tree kept - "
@@ -615,14 +810,20 @@ def ua_harden(pdf, doc_elem=None, doc_kids=None, parent_nums=None,
         for a in annots:
             sub = str(a.get("/Subtype"))
             if sub in ANNOT_SKIP or _annot_hidden(a):
+                if "/StructParent" in a:
+                    del a["/StructParent"]
                 continue
-            stype = "/Link" if sub == "/Link" else "/Annot"
+            stype = {"/Link": "/Link", "/Widget": "/Form"}.get(sub, "/Annot")
             elem = pdf.make_indirect(Dictionary(
                 Type=Name.StructElem, S=Name(stype), P=doc_elem, Pg=page.obj,
                 K=Dictionary(Type=Name.OBJR, Obj=a)))
             alt = _annot_contents(a)
-            if alt:
+            if alt and sub == "/Link":
                 a.Contents = String(alt)
+            elif alt:
+                # /Contents of a highlight is a note a reader sees pop up, so
+                # its description goes on the tag instead
+                elem.Alt = String(alt)
             a.StructParent = next_key
             parent_nums.append(next_key)
             parent_nums.append(elem)
@@ -772,6 +973,9 @@ def walk_figures(pdf):
                         pi = pages.get(tuple(pg.objgen))
                     except Exception:
                         pi = None
+                if pi is None:
+                    pi = next((p for p, _m in _figure_marks(node, pages)
+                               if p is not None), None)
                 found.append((len(found), node, pi))
             k = node.get("/K")
             if k is not None and not isinstance(k, int):
@@ -1300,15 +1504,49 @@ def embed_missing_fonts(pdf, notes, convert_type1=True):
     return embedded
 
 
+# Titles that programs write by themselves. They say nothing about the document.
+_JUNK_TITLE = re.compile(
+    r"^(?:microsoft (?:word|powerpoint|excel)\s*-.*|untitled.*|document\s*\d*|"
+    r"(?:powerpoint )?presentation\s*\d*|slide\s*\d*|layout\s*\d*|book\s*\d*|"
+    r"title|no title|scan(?:ned)?\b.*|img[\s_-]*\d*|.*\.(?:docx?|pptx?|xlsx?|pdf|dwg|indd|tex|dvi|rtf|qxd|eps|tif+|jpe?g))$",
+    re.I)
+
+
+def _own_title(pdf):
+    """The title the document already carries, or '' when it has no real one."""
+    found = []
+    try:
+        found.append(str(pdf.docinfo.get("/Title") or ""))
+    except Exception:
+        pass
+    try:
+        with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as meta:
+            found.append(str(meta.get("dc:title") or ""))
+    except Exception:
+        pass
+    for text in found:
+        text = " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())
+        if len(re.findall(r"[^\W\d_]", text)) >= 3 and not _JUNK_TITLE.match(text):
+            return text
+    return ""
+
+
+def _own_lang(pdf):
+    """The document's own /Lang when it is a usable language tag."""
+    lang = "".join(ch for ch in str(pdf.Root.get("/Lang") or "") if ch.isprintable())
+    lang = lang.strip().replace("_", "-")
+    return lang if re.match(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$", lang) else ""
+
+
 def set_metadata(pdf, title):
-    pdf.Root.Lang = String("en-US")
+    """Fill in what is missing. A language the document already declares is
+    what a screen reader pronounces it in, so it stays."""
+    pdf.Root.Lang = String(_own_lang(pdf) or "en-US")
     vp = pdf.Root.get("/ViewerPreferences")
     if vp is None:
         pdf.Root.ViewerPreferences = Dictionary(DisplayDocTitle=True)
     else:
         vp.DisplayDocTitle = True
-    with pdf.open_metadata(set_pikepdf_as_editor=False) as meta:
-        meta["dc:title"] = title
     pdf.docinfo["/Title"] = title
 
 
@@ -1343,27 +1581,44 @@ def _mat_mul(m, n):
             e * A + f * C + E, e * B + f * D + F)
 
 
-def _figure_mcids(node):
-    """Marked-content ids a Figure StructElem points at: bare ints in /K, and
-    /MCR dictionaries. This is how a Figure says WHERE it is on the page - far
-    better than guessing positionally, and the only thing that works for a
-    Word shape drawn as vectors with no image XObject at all."""
-    out = []
-    try:
-        k = node.get("/K")
-    except Exception:
-        return out
-    if k is None:
-        return out
-    items = list(k) if isinstance(k, (Array, list)) else [k]
-    for it in items:
+def _figure_marks(node, pages):
+    """[(page index, marked-content id)] for everything a Figure holds, however
+    deep. Producers often wrap the picture in another element (Figure > Span),
+    and each part may name its own page. Content inside a form is numbered
+    separately (/Stm), so those ids say nothing about the page and are left out.
+    """
+    out, seen = [], set()
+
+    def visit(item, pi, depth):
+        if depth > 40 or item is None:
+            return
         try:
-            if isinstance(it, int):
-                out.append(int(it))
-            elif hasattr(it, "get") and it.get("/MCID") is not None:
-                out.append(int(it.get("/MCID")))
+            if isinstance(item, int):
+                out.append((pi, int(item)))
+                return
+            if isinstance(item, (Array, list)):
+                for it in item:
+                    visit(it, pi, depth + 1)
+                return
+            if not hasattr(item, "get"):
+                return
+            if item.is_indirect:
+                key = tuple(item.objgen)
+                if key in seen:
+                    return
+                seen.add(key)
+            pg = item.get("/Pg")
+            if pg is not None:
+                pi = pages.get(tuple(pg.objgen), pi)
+            if item.get("/MCID") is not None:
+                if item.get("/Stm") is None:
+                    out.append((pi, int(item.get("/MCID"))))
+                return
+            visit(item.get("/K"), pi, depth + 1)
         except Exception:
-            continue
+            return
+
+    visit(node, None, 0)
     return out
 
 
@@ -1377,6 +1632,8 @@ def _mcid_bboxes(page):
     gs_stack, mc_stack, tm = [], [], None
     try:
         instrs = pikepdf.parse_content_stream(page)
+        res = _resolved_resources(page.obj)
+        xobjects = res.get("/XObject") if res is not None else None
     except Exception:
         return boxes
 
@@ -1434,7 +1691,16 @@ def _mcid_bboxes(page):
                 add(cur, x, y)
                 add(cur, x + w, y + h)
             elif op == "Do":
-                # an XObject occupies the CTM-transformed unit square
+                form = xobjects.get(str(ops[0])) if xobjects is not None else None
+                if form is not None and form.get("/Subtype") == Name("/Form"):
+                    # a form is as big as its /BBox says, not one unit
+                    x0, y0, x1, y1 = _form_box(form, ctm)
+                    keep, ctm = ctm, (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+                    add(cur, x0, y0)
+                    add(cur, x1, y1)
+                    ctm = keep
+                    continue
+                # an image occupies the CTM-transformed unit square
                 for cx, cy in ((0, 0), (1, 0), (0, 1), (1, 1)):
                     add(cur, cx, cy)
             elif op == "Tm" and len(ops) == 6:
@@ -1449,11 +1715,9 @@ def _mcid_bboxes(page):
 
 
 def _pdf_rect_to_page(page, bbox):
-    """PDF user space -> the page's DISPLAYED fitz coordinates.
-    transformation_matrix flips y in UNROTATED space, so a /Rotate 90 page
-    (landscape math handouts, scanned sheets) needs rotation_matrix after it
-    or every clip lands off-page. Identity for unrotated pages."""
-    r = fitz.Rect(*bbox) * page.transformation_matrix * page.rotation_matrix
+    """PDF user space -> the page's DISPLAYED fitz coordinates, for rotated
+    pages (landscape handouts, scanned sheets) and cropped ones alike."""
+    r = fitz.Rect(*bbox) * _page_matrix(page)
     r.normalize()
     return r
 
@@ -1504,16 +1768,17 @@ def _vector_targets(page):
         return []
     merged = []
     for r in rects:
-        hit = None
-        for m in merged:
-            probe = fitz.Rect(m) + (-12, -12, 12, 12)   # 12pt gap = same figure
-            if probe.intersects(r):
-                hit = m
-                break
-        if hit is None:
-            merged.append(fitz.Rect(r))
-        else:
-            hit |= r
+        # an 18pt gap is still one figure: the bars of a chart stand that far
+        # apart. Everything the new piece touches becomes one box with it.
+        box = fitz.Rect(r)
+        near = True
+        while near:
+            probe = box + (-18, -18, 18, 18)
+            near = [m for m in merged if probe.intersects(m)]
+            for m in near:
+                merged.remove(m)
+                box |= m
+        merged.append(box)
     page_area = abs(page.rect.get_area()) or 1.0
     merged = [m for m in merged
               if m.width >= 36 and m.height >= 36
@@ -1542,15 +1807,38 @@ def _clip_render(page, rect, target, notes):
     zoom = FIG_CLIP_DPI / 72.0
     pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), clip=rect,
                           alpha=False)
-    if pix.width < 8 or pix.height < 8:
-        return None
+    if pix.width < 8 or pix.height < 8 or pix.is_unicolor:
+        return None                 # one flat colour is not a picture of anything
     w, h = _save_pixmap(pix, target)
     with open(target, "rb") as fh:
         digest = hashlib.md5(fh.read()).hexdigest()[:16]
     return w, h, digest
 
 
-def _page_figure_pngs(doc, pi, page_rows, fig_dir, notes):
+def _has_artifact_picture(pdf_page):
+    """True when a picture on the page is marked as decoration, such as a
+    header logo. Counting pictures then says nothing about which figure is
+    which."""
+    try:
+        res = _resolved_resources(pdf_page.obj)
+        xobjects = res.get("/XObject") if res is not None else None
+        if xobjects is None:
+            return False
+        stack = []
+        for ins in pikepdf.parse_content_stream(pdf_page):
+            op = _op(ins)
+            if op in ("BDC", "BMC"):
+                stack.append(str(ins.operands[0]) == "/Artifact")
+            elif op == "EMC" and stack:
+                stack.pop()
+            elif op == "Do" and any(stack) and str(ins.operands[0]) in xobjects:
+                return True
+    except Exception:
+        return True
+    return False
+
+
+def _page_figure_pngs(doc, pi, page_rows, fig_dir, notes, countable=True):
     """One picture per Figure on page pi, best available fidelity:
 
       region   the figure's OWN marked content, located by MCID - exact, and
@@ -1560,6 +1848,10 @@ def _page_figure_pngs(doc, pi, page_rows, fig_dir, notes):
       page     the whole page, used ONLY when the figure is the sole figure on
                it (otherwise which figure is which is a guess, and a guess is
                what shipped meaningless placeholders before)
+
+    Pairing by position happens only when the page holds exactly as many
+    pictures as figures and none of them is decoration (`countable`): a logo in
+    the header would otherwise shift every description by one.
 
     Every row gets `png`/`kind`, or nothing at all - and "nothing" is reported,
     never silently swallowed."""
@@ -1585,13 +1877,18 @@ def _page_figure_pngs(doc, pi, page_rows, fig_dir, notes):
                 if len(fallbacks) < n:
                     fallbacks += [("drawing", tuple(r), None)
                                   for r in _vector_targets(page)]
+                if len(fallbacks) != n or not countable:
+                    fallbacks = []
             if slot_i < len(fallbacks):
                 kind, bbox, xref = fallbacks[slot_i]
                 if kind == "image" and xref:
                     import hashlib
                     raw = doc.extract_image(xref)
                     digest = hashlib.md5(raw["image"]).hexdigest()[:16]
-                    w, h = _save_pixmap(fitz.Pixmap(doc, xref), target)
+                    pix = fitz.Pixmap(doc, xref)
+                    if pix.is_unicolor:
+                        continue
+                    w, h = _save_pixmap(pix, target)
                     row.update(png=target, kind="image", width=w, height=h,
                                hash=digest)
                     continue
@@ -1618,14 +1915,26 @@ def figure_inventory(fixed_pdf, fig_dir, notes=None):
     notes = notes if notes is not None else []
     rows = []
     try:
-        with pikepdf.open(fixed_pdf) as pdf:
+        # The repair marks loose pictures as decoration itself, so what the
+        # author marked is read off the original.
+        original = os.path.join(os.path.dirname(fixed_pdf), "original.pdf")
+        with pikepdf.open(fixed_pdf) as pdf, contextlib.ExitStack() as extra:
+            before = None
+            if os.path.isfile(original):
+                before = extra.enter_context(pikepdf.open(original))
+                if len(before.pages) != len(pdf.pages):
+                    before = None
             figs = walk_figures(pdf)
+            pages = _page_index_map(pdf)
+            countable = {}
             rows = [{"ordinal": o, "page": pi, "alt": _alt_text(n),
-                     "mcids": _figure_mcids(n)} for o, n, pi in figs]
+                     "mcids": [m for p, m in _figure_marks(n, pages) if p == pi]}
+                    for o, n, pi in figs]
             need_pages = {r["page"] for r in rows
                           if r["alt"].strip() in ("", PLACEHOLDER_ALT)
                           and r["page"] is not None}
             for pi in sorted(need_pages):
+                countable[pi] = not _has_artifact_picture((before or pdf).pages[pi])
                 try:
                     boxes = _mcid_bboxes(pdf.pages[pi])
                 except Exception:
@@ -1655,7 +1964,8 @@ def figure_inventory(fixed_pdf, fig_dir, notes=None):
     try:
         doc = fitz.open(fixed_pdf)
         for pi, page_rows in by_page.items():
-            _page_figure_pngs(doc, pi, page_rows, fig_dir, notes)
+            _page_figure_pngs(doc, pi, page_rows, fig_dir, notes,
+                              countable.get(pi, True))
     except Exception as e:
         notes.append("could not render pictures for %s (%s)"
                      % (os.path.basename(fixed_pdf), e))
@@ -1663,6 +1973,20 @@ def figure_inventory(fixed_pdf, fig_dir, notes=None):
         if doc is not None:
             doc.close()
     return rows
+
+
+def _load(path, default):
+    try:
+        with open(path, encoding="utf-8-sig") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return default
+
+
+def _dump(path, data):
+    with open(path + ".part", "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=1, ensure_ascii=False)
+    os.replace(path + ".part", path)
 
 
 def collect_alt_todo(workdir, quiet=False):
@@ -1688,7 +2012,7 @@ def collect_alt_todo(workdir, quiet=False):
         mp = os.path.join(sub, "file.json")
         if os.path.isfile(mp):
             try:
-                name = json.load(open(mp, encoding="utf-8-sig"))["display_name"]
+                name = _load(mp, {})["display_name"]
             except Exception:
                 pass
         for r in figure_inventory(fixed, os.path.join(sub, "figures")):
@@ -1706,8 +2030,7 @@ def collect_alt_todo(workdir, quiet=False):
             e["used_by"].append({"dir": sub, "file": name,
                                  "ordinal": r["ordinal"], "page": r["page"]})
     out = os.path.join(workdir, "alt-todo.json")
-    with open(out, "w", encoding="utf-8") as fh:
-        json.dump(todo, fh, indent=1)
+    _dump(out, todo)
     summary = {"needs_alt": sum(len(e["used_by"]) for e in todo.values()),
                "unique_images": len(todo),
                "already_described": described,
@@ -1755,12 +2078,13 @@ def collect_alt_todo(workdir, quiet=False):
 
 def apply_alt(workdir, alt_path):
     """Write authored alt into the fixed PDFs. alt.json maps
-    hash -> alt text ('' = decorative).
+    hash -> alt text ('' = decorative). Returns how many figures changed.
 
-    Three guarantees that were missing and cost real alt text:
-      - a figure is written ONLY if it still holds PLACEHOLDER_ALT (or nothing),
-        so a description already in the file - the author's, or an earlier
-        run's - can never be overwritten by an ordinal that drifted;
+    What it keeps to:
+      - a figure is written ONLY if it still holds PLACEHOLDER_ALT, nothing, or
+        exactly the words this function wrote there before (alt-applied.json).
+        A description already in the file - the author's - can never be
+        overwritten, and one written here can still be corrected;
       - the save is staged and atomically replaced, so a Defender/OneDrive/
         indexer lock cannot leave a half-written fixed.pdf behind;
       - the pre-alt file is kept as fixed.pdf.prealt. alt is written into a PDF
@@ -1768,48 +2092,53 @@ def apply_alt(workdir, alt_path):
         restores this copy on failure - an alt write must never be the
         unverified thing that reaches Canvas.
     """
-    alt = json.load(open(alt_path, encoding="utf-8-sig"))
-    todo_path = os.path.join(workdir, "alt-todo.json")
-    todo = json.load(open(todo_path, encoding="utf-8-sig"))
+    alt = _load(alt_path, {})
+    todo = _load(os.path.join(workdir, "alt-todo.json"), {})
+    applied_path = os.path.join(workdir, "alt-applied.json")
+    applied = _load(applied_path, {})
     touched = {}
     for h, text in alt.items():
-        if h not in todo:
-            print("WARN: hash %s not in alt-todo.json (skipped)" % h)
-            continue
-        for use in todo[h]["used_by"]:
-            touched.setdefault(use["dir"], []).append((use["ordinal"], text))
+        words = str(text).strip() or DECORATIVE_ALT
+        entry = applied.get(h) or {}
+        uses = {(os.path.basename(u["dir"]), u["ordinal"]): u for u in
+                (entry.get("used_by") or []) + ((todo.get(h) or {}).get("used_by") or [])}
+        for use in uses.values():
+            # by folder name: the data folder may have moved since
+            sub = os.path.join(workdir, os.path.basename(use["dir"]))
+            touched.setdefault(sub, []).append((h, use, words))
     n_files = n_alts = n_skipped = 0
     for d, pairs in sorted(touched.items()):
         fixed = os.path.join(d, "fixed.pdf")
         if not os.path.isfile(fixed):
-            print("WARN: no fixed.pdf in %s" % d)
             continue
-        wrote = 0
+        wrote = []
         staged = fixed + ".part"
         # save INSIDE the context, replace AFTER it closes: Windows will not
         # replace a file pikepdf still holds open (WinError 5)
         with pikepdf.open(fixed) as pdf:
             by_ordinal = {o: node for o, node, _pi in walk_figures(pdf)}
-            for ordinal, text in pairs:
-                node = by_ordinal.get(ordinal)
-                if node is None:
-                    n_skipped += 1
-                    print("WARN: %s no longer has figure #%d - skipped"
-                          % (os.path.basename(d), ordinal + 1))
+            for h, use, words in pairs:
+                node = by_ordinal.get(use["ordinal"])
+                current = _alt_text(node).strip() if node is not None else None
+                if current == words:
                     continue
-                current = _alt_text(node).strip()
-                if current not in ("", PLACEHOLDER_ALT):
+                if current is None or current not in (
+                        "", PLACEHOLDER_ALT, str(use.get("alt") or "")):
                     n_skipped += 1
-                    print("WARN: %s figure #%d already reads %r - left alone"
-                          % (os.path.basename(d), ordinal + 1, current[:60]))
+                    print("WARN: %s figure #%d %s - left alone"
+                          % (os.path.basename(d), use["ordinal"] + 1,
+                             "is gone" if current is None else
+                             "already reads %r" % current[:60]))
                     continue
-                node.Alt = String(text.strip() or DECORATIVE_ALT)
-                wrote += 1
+                node.Alt = String(words)
+                wrote.append((h, use, words))
             if wrote:
                 pdf.save(staged)
         if wrote:
             try:
-                shutil.copy2(fixed, fixed + ".prealt")
+                # an earlier copy still waiting for its check is the good one
+                if not os.path.isfile(fixed + ".prealt"):
+                    shutil.copy2(fixed, fixed + ".prealt")
             except OSError as e:
                 print("WARN: could not keep a pre-alt copy of %s (%s) - "
                       "skipping this file rather than writing unverifiably"
@@ -1820,13 +2149,36 @@ def apply_alt(workdir, alt_path):
                     pass
                 continue
             atomic_replace(staged, fixed)
-            n_alts += wrote
+            n_alts += len(wrote)
             n_files += 1
+            for h, use, words in wrote:
+                base = {k: v for k, v in (todo.get(h) or applied.get(h) or {}).items()
+                        if k != "used_by"}
+                entry = applied.setdefault(h, {**base, "used_by": []})
+                entry["used_by"] = [
+                    u for u in entry["used_by"]
+                    if (os.path.basename(u["dir"]), u["ordinal"])
+                    != (os.path.basename(d), use["ordinal"])] + [{**use, "alt": words}]
+            _dump(applied_path, applied)
     print("alt applied: %d figure(s) across %d file(s)%s"
           % (n_alts, n_files,
              (", %d skipped to protect existing text" % n_skipped)
              if n_skipped else ""))
-    return 0
+    return n_alts
+
+
+def forget_applied(workdir, dirs):
+    """A rebuilt fixed.pdf holds placeholders again, so what was written into
+    the old one no longer says anything about it."""
+    path = os.path.join(workdir, "alt-applied.json")
+    applied, gone = _load(path, {}), {str(d) for d in dirs}
+    for h in list(applied):
+        applied[h]["used_by"] = [u for u in applied[h]["used_by"]
+                                 if os.path.basename(u["dir"]) not in gone]
+        if not applied[h]["used_by"]:
+            del applied[h]
+    if os.path.isfile(path):
+        _dump(path, applied)
 
 # ----------------------------------------------------- producer-tree repair
 # Deterministic fixes for the defects Word/Pearson leave in THEIR tag trees
@@ -1942,12 +2294,68 @@ def _glyph_to_uni(name):
     return _AGL.get(n)
 
 
+def _full_glyph_to_uni(name):
+    """A glyph name's character, by the full Adobe list."""
+    u = _glyph_to_uni(name)
+    if u is None:
+        from fontTools import agl
+        text = agl.toUnicode(str(name).lstrip("/"))
+        u = ord(text) if len(text) == 1 else _glyph_name_uv(str(name).lstrip("/"))
+    return u
+
+
+def _program_encoding(f):
+    """{code: character or None} from the font's own built-in encoding, or None
+    when it cannot be read."""
+    from fontTools.encodings.StandardEncoding import StandardEncoding
+    fd = f.get("/FontDescriptor")
+    if fd is None:
+        return None
+    try:
+        if fd.get("/FontFile") is not None:
+            head = fd.FontFile.read_bytes().split(b"eexec", 1)[0]
+            names = {int(c): n.decode("latin-1") for c, n in
+                     re.findall(rb"dup\s+(\d+)\s*/([^\s/]+)\s+put", head)}
+            if not names and re.search(rb"/Encoding\s+StandardEncoding", head):
+                names = dict(enumerate(StandardEncoding))
+        elif fd.get("/FontFile3") is not None:
+            import io
+            from fontTools.cffLib import CFFFontSet
+            cff = CFFFontSet()
+            cff.decompile(io.BytesIO(fd.FontFile3.read_bytes()), None)
+            enc = cff[cff.fontNames[0]].Encoding
+            names = dict(enumerate(StandardEncoding if isinstance(enc, str) else enc))
+        elif fd.get("/FontFile2") is not None:
+            import io
+            from fontTools.ttLib import TTFont
+            tt = TTFont(io.BytesIO(fd.FontFile2.read_bytes()), lazy=True)
+            named = {g: u for u, g in (tt.getBestCmap() or {}).items() if u < 0xF000}
+            out = {}
+            for table in tt["cmap"].tables:
+                for code, glyph in table.cmap.items():
+                    code = code & 0xFF if 0xF000 <= code <= 0xF0FF else code
+                    symbol = (table.platformID, table.platEncID) in ((3, 0), (1, 0))
+                    if symbol and code < 256 and code not in out:
+                        out[code] = named.get(glyph) or _full_glyph_to_uni(glyph)
+            return out if any(out.values()) else None
+        else:
+            return None
+    except Exception:
+        return None
+    out = {c: _full_glyph_to_uni(n) for c, n in names.items() if n != ".notdef"}
+    return out if any(out.values()) else None
+
+
 def add_tounicode(pdf, notes):
     """PDF/UA 7.21.7: every font must map its character codes. Simple fonts
     without /ToUnicode get a CMap built from their encoding: base encoding
     (WinAnsi via cp1252, MacRoman) overlaid with /Differences glyph names
     (AGL + uniXXXX); unmappable glyphs go to Private Use so the map is
-    total and every value is legal (>0)."""
+    total and every value is legal (>0).
+
+    A font that names no encoding uses the one built into its program. Guessing
+    Windows Latin there told a screen reader that alpha was "a", so when the
+    program cannot be read no map is written."""
     made = 0
     for f in _iter_font_dicts(pdf):
         try:
@@ -1959,6 +2367,19 @@ def add_tounicode(pdf, notes):
             enc = f.get("/Encoding")
             base = "cp1252"
             diffs = {}
+            has_diffs = enc is not None and hasattr(enc, "get")
+            named = (enc.get("/BaseEncoding") if has_diffs else enc) is not None
+            fd = f.get("/FontDescriptor")
+            embedded = fd is not None and any(
+                fd.get(k) is not None for k in ("/FontFile", "/FontFile2", "/FontFile3"))
+            symbolic = fd is not None and bool(int(fd.get("/Flags") or 0) & 4)
+            own = None
+            if sub != "/Type3" and (not named or (sub == "/TrueType" and symbolic)):
+                own = _program_encoding(f)
+                if own is None and not has_diffs and (
+                        embedded or symbolic or re.search(
+                            "symbol|dingbat|wingding", str(f.get("/BaseFont")), re.I)):
+                    continue
             if enc is not None and hasattr(enc, "get"):
                 if enc.get("/BaseEncoding") == Name("/MacRomanEncoding"):
                     base = "mac_roman"
@@ -1969,7 +2390,7 @@ def add_tounicode(pdf, notes):
                         try:
                             code = int(item)
                         except (TypeError, ValueError):
-                            diffs[code] = _glyph_to_uni(item)
+                            diffs[code] = _full_glyph_to_uni(item)
                             code += 1
             elif enc == Name("/MacRomanEncoding"):
                 base = "mac_roman"
@@ -1979,6 +2400,10 @@ def add_tounicode(pdf, notes):
             for c in range(max(0, first), min(255, last) + 1):
                 if c in diffs:
                     u = diffs[c] or (0xE000 + c)
+                elif own is not None:
+                    if c not in own:
+                        continue
+                    u = own[c] or (0xE000 + c)
                 else:
                     try:
                         u = ord(bytes([c]).decode(base))
@@ -2051,6 +2476,42 @@ def _kids(node):
     return [k]
 
 
+def _elements(pdf):
+    """Every structure element, once."""
+    root = pdf.Root.get("/StructTreeRoot")
+    todo, seen = ([root.get("/K")] if root is not None else []), set()
+    while todo:
+        node = todo.pop()
+        try:
+            if node is None or isinstance(node, int):
+                continue
+            if isinstance(node, Array):
+                todo.extend(node)
+                continue
+            if not hasattr(node, "get"):
+                continue
+            if node.is_indirect:
+                key = tuple(node.objgen)
+                if key in seen:
+                    continue
+                seen.add(key)
+            if _is_elem(node):
+                yield node
+            todo.append(node.get("/K"))
+        except Exception:
+            continue
+
+
+def _tree_points_at_content(pdf):
+    """False when a tag tree names no content at all."""
+    for node in _elements(pdf):
+        for k in _kids(node):
+            if isinstance(k, int) or (hasattr(k, "get") and (
+                    k.get("/MCID") is not None or k.get("/Obj") is not None)):
+                return True
+    return False
+
+
 def _set_kids(pdf, node, kids):
     node.K = Array(kids)
 
@@ -2069,6 +2530,15 @@ def repair_tables(pdf, notes):
     if root is None:
         return fixed
     ROWGROUPS = (Name("/THead"), Name("/TBody"), Name("/TFoot"))
+    # Custom names mapped to table roles are written as the roles themselves,
+    # so the checks below see every row and cell.
+    rm = _rolemap(pdf)
+    if rm:
+        for node in _elements(pdf):
+            role = _resolved_role(node, rm)
+            if role in ("/Table", "/TR", "/TH", "/TD", "/THead", "/TBody", "/TFoot") \
+                    and str(node.get("/S")) != role:
+                node.S = Name(role)
 
     # MCIDs that actually paint something. Word gives even EMPTY filler
     # cells real MCIDs, so struct-tree emptiness alone can't identify a
@@ -2447,6 +2917,7 @@ def fix_heading_order(pdf, notes):
     changed = 0
     last = [0]
     seen = set()
+    rm = _rolemap(pdf)
 
     def walk(node, depth):
         nonlocal changed
@@ -2467,8 +2938,15 @@ def fix_heading_order(pdf, notes):
         try:
             if not hasattr(node, "get"):
                 return
-            s = str(node.get("/S") or "")
+            s = _resolved_role(node, rm) or ""
             m = re.match(r"^/H([1-6])$", s)
+            if not m and s == "/P":
+                # LibreOffice names a style "Heading 1" and maps it to a plain
+                # paragraph, which hides the heading from every reader
+                m = re.match(r"^/heading[ _]?([1-6])$", str(node.get("/S")), re.I)
+                if m:
+                    node.S = Name("/H%s" % m.group(1))
+                    changed += 1
             if m:
                 n = int(m.group(1))
                 want = min(n, last[0] + 1)
@@ -2489,12 +2967,54 @@ def fix_heading_order(pdf, notes):
     return changed
 
 
+_KEPT_XMP = (("dc:creator", "Seq"), ("dc:rights", "Alt"), ("dc:description", "Alt"),
+             ("xmpRights:UsageTerms", "Alt"), ("xmpRights:Marked", ""),
+             ("xmpRights:WebStatement", ""), ("xmpRights:Owner", "Bag"))
+_XMP_NS = {"dc": "http://purl.org/dc/elements/1.1/",
+           "xmpRights": "http://ns.adobe.com/xap/1.0/rights/"}
+
+
+def _kept_xmp(pdf):
+    """Who made the document and on what terms, re-written in the plain shape
+    veraPDF accepts."""
+    from xml.sax.saxutils import escape
+    rows = []
+    try:
+        with pdf.open_metadata(set_pikepdf_as_editor=False, update_docinfo=False) as meta:
+            for key, shape in _KEPT_XMP:
+                value = meta.get(key)
+                values = ([str(v) for v in value] if isinstance(value, (list, set, tuple))
+                          else [str(value)] if value else [])
+                values = [escape("".join(c for c in v if c.isprintable()).strip())
+                          for v in values]
+                values = [v for v in values if v]
+                if not values:
+                    continue
+                if shape:
+                    attr = ' xml:lang="x-default"' if shape == "Alt" else ""
+                    values = values[:1] if shape == "Alt" else values
+                    inner = "<rdf:%s>%s</rdf:%s>" % (
+                        shape, "".join("<rdf:li%s>%s</rdf:li>" % (attr, v) for v in values),
+                        shape)
+                else:
+                    inner = values[0]
+                prefix = key.split(":")[0]
+                rows.append('<%s xmlns:%s="%s">%s</%s>'
+                            % (key, prefix, _XMP_NS[prefix], inner, key))
+    except Exception:
+        return ""
+    return "".join(rows)
+
+
 def rewrite_xmp(pdf, title):
     """Replace the XMP packet with the minimal single-Description shape that
     veraPDF verifiably accepts. Producer packets (Word multi-Description +
     extension schemas) parse as valid XML yet are REJECTED whole by
     veraPDF's XMP parser, which then reports dc:title/pdfuaid missing -
-    merging into them is a trap; replacement is the fix."""
+    merging into them is a trap; replacement is the fix. The author, the
+    rights and the description are carried over."""
+    kept = _kept_xmp(pdf)
+    title = "".join(ch for ch in title if ch.isprintable())
     esc = (title.replace("&", "&amp;").replace("<", "&lt;")
            .replace(">", "&gt;"))
     packet = (
@@ -2506,7 +3026,7 @@ def rewrite_xmp(pdf, title):
         '<rdf:Alt><rdf:li xml:lang="x-default">' + esc + '</rdf:li></rdf:Alt>'
         '</dc:title>'
         '<pdfuaid:part xmlns:pdfuaid="http://www.aiim.org/pdfua/ns/id/">1'
-        '</pdfuaid:part></rdf:Description></rdf:RDF>' + chr(10) +
+        '</pdfuaid:part>' + kept + '</rdf:Description></rdf:RDF>' + chr(10) +
         '</x:xmpmeta>' + chr(10) + chr(10) + '<?xpacket end="w"?>' + chr(10))
     st = pdf.make_stream(packet.encode("utf-8"))
     st.Type = Name("/Metadata")
@@ -3577,9 +4097,40 @@ def verify_pair(orig_path, fixed_path, allow_font_drift=False):
 
 # --------------------------------------------------------------- pipeline
 
-def process_one(path, out_path, title=None):
+def _needs_a_look(out_path, original):
+    """What a person should check in a file that passed every automatic test.
+    Tags can be valid and still leave the words out of reach."""
+    look = []
+    try:
+        with pikepdf.open(out_path) as pdf:
+            reachable = _tree_points_at_content(pdf)
+            fields = _unlabelled_fields(pdf)
+        doc = fitz.open(original)
+        try:
+            drawn, text = [], 0
+            for i, page in enumerate(doc):
+                text += len(page.get_text("text").strip())
+                if i < VERIFY_PAGES and _vector_targets(page):
+                    drawn.append(i + 1)
+        finally:
+            doc.close()
+        if not reachable and text:
+            look.append("the tag tree holds none of the text, so a screen reader "
+                        "that follows tags reads nothing")
+        if fields:
+            look.append("%d form field(s) have no label, so a screen reader cannot "
+                        "say what goes in them" % fields)
+        return look, drawn
+    except Exception:
+        return look, []
+
+
+def process_one(path, out_path, title=None, fallback_title=None):
     """The whole fast path for one file. Never raises: returns a result dict
-    with status ok | review | fallback | skipped(already-tagged)."""
+    with status ok | review | fallback | skipped(already-tagged).
+
+    `title` replaces whatever title the file has. `fallback_title` is used only
+    when the file has no real title of its own."""
     t0 = time.perf_counter()
     res = {"file": os.path.basename(path), "path": path, "out": out_path,
            "status": "fallback", "actions": [], "notes": [], "timings": {},
@@ -3598,7 +4149,7 @@ def process_one(path, out_path, title=None):
         clock("classify", t)
 
         if info.get("cls") == "encrypted":
-            res.update(status="fallback", reason="encrypted PDF - needs the password or re-sourcing")
+            res.update(status="fallback", reason="encrypted PDF - %s" % info.get("note", ""))
             return res
         if info.get("cls") == "signed":
             res.update(status="fallback", reason="digitally signed - editing invalidates the signature; needs a human decision")
@@ -3608,7 +4159,9 @@ def process_one(path, out_path, title=None):
             return res
 
         notes = res["notes"]
-        title = title or title_from_filename(path)
+        with pikepdf.open(path) as pdf:
+            own_title, lang = _own_title(pdf), _own_lang(pdf) or "en-US"
+        title = title or own_title or fallback_title or title_from_filename(path)
 
         # Already-tagged files (Word exports etc.) keep their producer's tree,
         # but still need title/lang/DisplayDocTitle - the math-course batch
@@ -3666,8 +4219,8 @@ def process_one(path, out_path, title=None):
             if n_alt:
                 res["confidence"] -= min(0.2, 0.02 * n_alt)
             res["actions"].append("metadata-only (existing tag tree kept): "
-                                  "title:%r lang:en-US%s%s"
-                                  % (title, "" if already_marked else " +Marked",
+                                  "title:%r lang:%s%s%s"
+                                  % (title, lang, "" if already_marked else " +Marked",
                                      (", %d figure alt placeholders" % n_alt) if n_alt else ""))
             v = v_final
             res["verify"] = v
@@ -3679,7 +4232,10 @@ def process_one(path, out_path, title=None):
                 except OSError:
                     pass
                 return res
-            res["status"] = "ok"
+            look, _drawn = _needs_a_look(out_path, path)
+            res["status"] = "review" if look else "ok"
+            if look:
+                res["reason"] = "fixed and verified, but check it by hand - " + "; ".join(look)
             return res
 
         # --- OCR (fitz pass), only when pages lack text
@@ -3694,7 +4250,7 @@ def process_one(path, out_path, title=None):
                 return res
             t = time.perf_counter()
             doc = fitz.open(path)
-            words, mean_conf = ocr_pages_inplace(doc, info["ocr_pages"], tess, notes)
+            words, mean_conf = ocr_pages_inplace(doc, info["ocr_pages"], tess, notes, lang)
             doc.save(tmp, garbage=3, deflate=True)
             doc.close()
             src_for_tags = tmp
@@ -3744,7 +4300,7 @@ def process_one(path, out_path, title=None):
         res["actions"].append("tags:%d text blocks (%d headings), %d figures, "
                               "%d artifact runs, %d annotations"
                               % (n_text, n_head, n_fig, n_art, n_annot))
-        res["actions"].append("title:%r lang:en-US" % title)
+        res["actions"].append("title:%r lang:%s" % (title, lang))
         if figures:
             # as in the metadata lane: pictures come from the finished
             # fixed.pdf at collect_alt_todo time, not from here
@@ -3773,8 +4329,19 @@ def process_one(path, out_path, title=None):
                 pass
             return res
 
-        res["status"] = "review" if res["confidence"] < CONFIDENCE_REVIEW else "ok"
-        if res["status"] == "review":
+        look, drawn = _needs_a_look(out_path, path)
+        if any(n.startswith("page ") and "straddle" in n for n in notes):
+            look.append("some text could not be tagged")
+        if any("embedded drawing(s) with text" in n for n in notes):
+            look.append("text inside embedded drawings is read as one paragraph each")
+        if drawn and not n_fig:
+            notes.append("page(s) %s: line drawings were left out of the tags. If one is a "
+                         "chart or a diagram, describe it in the text"
+                         % ", ".join(map(str, drawn)))
+        res["status"] = ("review" if look or res["confidence"] < CONFIDENCE_REVIEW else "ok")
+        if look:
+            res["reason"] = "fixed and verified, but check it by hand - " + "; ".join(look)
+        elif res["status"] == "review":
             res["reason"] = "fixed and verified, but low confidence - " + "; ".join(notes)
         return res
     except TagAbort as e:
@@ -3790,7 +4357,7 @@ def process_one(path, out_path, title=None):
 
 def _batch_worker(args):
     path, out_path, title = args
-    return process_one(path, out_path, title)
+    return process_one(path, out_path, fallback_title=title)
 
 
 def _queue_entry(r, sub):
@@ -3811,95 +4378,121 @@ def _queue_entry(r, sub):
 # few kills), which keep handles and CPU. So the live executor is tracked: a
 # cancel stops submitting new files and shuts the pool down with
 # cancel_futures=True, which is the only way to leave nothing behind.
-_CANCEL = threading.Event()
+#
+# Every run has a key (its work folder), so stopping one course leaves another
+# course's run alone, and starting one does not clear the other's stop.
+_CANCELS = {}
 _POOL_LOCK = threading.Lock()
-_POOL = None
+_POOLS = {}
 
 
-def cancel_batch():
-    """Ask a running run_batch to stop. Safe to call from another thread."""
-    _CANCEL.set()
+def _key(workdir):
+    return os.path.normcase(os.path.abspath(workdir)) if workdir else ""
+
+
+def _cancel_event(key):
     with _POOL_LOCK:
-        pool = _POOL
-    if pool is not None:
-        try:
-            pool.shutdown(wait=False, cancel_futures=True)
-        except Exception:
-            pass
+        return _CANCELS.setdefault(key, threading.Event())
 
 
-def clear_cancel():
+def _stopped(key):
+    return _cancel_event(key).is_set() or _cancel_event("").is_set()
+
+
+def cancel_batch(workdir=None):
+    """Ask the run_batch on this folder (every one, without a folder) to stop.
+    Safe to call from another thread."""
+    keys = ([_key(workdir)] if workdir else
+            list({"", *list(_CANCELS), *list(_POOLS)}))
+    for key in keys:
+        _cancel_event(key).set()
+        with _POOL_LOCK:
+            pool = _POOLS.get(key)
+        if pool is not None:
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+
+
+def clear_cancel(workdir=None):
     """Arm a fresh batch. Call before run_batch, not after."""
-    _CANCEL.clear()
+    if workdir:
+        _cancel_event(_key(workdir)).clear()
+        return
+    for key in {"", *list(_CANCELS)}:
+        _cancel_event(key).clear()
 
 
-def batch_cancelled():
-    return _CANCEL.is_set()
+def batch_cancelled(workdir=None):
+    return _stopped(_key(workdir))
 
 
-def _run_tasks(tasks, jobs):
-    """process_one over tasks. A worker that dies HARD (mupdf/pikepdf can
-    segfault on malformed input, and process_one's except clauses cannot catch
-    a dead interpreter) used to take the whole batch's results with it via
-    ProcessPoolExecutor.map - 200 fixed files and not one result.json. Submit
-    per task instead, and on a broken pool fall back to in-process so the run
-    still finishes and the bad file is named."""
-    global _POOL
+def _crashed(task, why):
+    return {"file": os.path.basename(task[0]), "path": task[0], "out": task[1],
+            "status": "fallback", "actions": [], "notes": [], "timings": {},
+            "confidence": 0.0, "reason": why}
+
+
+def _run_tasks(tasks, jobs, key="", done=None):
+    """process_one over tasks, always in other processes. A worker that dies
+    HARD (mupdf/pikepdf can segfault on malformed input, and process_one's
+    except clauses cannot catch a dead interpreter) must never take this
+    process with it: this process is the whole Studio. When a pool breaks, the
+    files it had not finished go one at a time through a pool of their own, so
+    the file that breaks it is known and named.
+
+    `done(result)` is called as each file finishes, so a crash later on loses
+    nothing."""
     from concurrent.futures import (BrokenExecutor, CancelledError,
-                                    ProcessPoolExecutor)
-    if jobs == 1:
-        out = []
-        for t in tasks:
-            if _CANCEL.is_set():
-                break
-            out.append(_batch_worker(t))
-        return out
+                                    ProcessPoolExecutor, as_completed)
     results = [None] * len(tasks)
-    try:
-        with ProcessPoolExecutor(max_workers=jobs) as ex:
-            with _POOL_LOCK:
-                _POOL = ex
+
+    def keep(i, result):
+        results[i] = result
+        if done is not None:
+            done(result)
+
+    def run(idxs, workers):
+        """True when every file in idxs was answered for."""
+        ex = ProcessPoolExecutor(max_workers=workers)
+        with _POOL_LOCK:
+            _POOLS[key] = ex
+        broken = False
+        try:
             futs = {}
-            for i, t in enumerate(tasks):
-                if _CANCEL.is_set():
+            for i in idxs:
+                if _stopped(key):
                     break
-                futs[ex.submit(_batch_worker, t)] = i
-            for fut, i in futs.items():
+                futs[ex.submit(_batch_worker, tasks[i])] = i
+            for fut in as_completed(futs):
+                i = futs[fut]
                 try:
-                    results[i] = fut.result()
+                    keep(i, fut.result())
                 except CancelledError:
                     continue
                 except BrokenExecutor:
-                    if _CANCEL.is_set():
-                        break
-                    raise
+                    broken = True
                 except Exception as e:
-                    results[i] = {
-                        "file": os.path.basename(tasks[i][0]),
-                        "path": tasks[i][0], "out": tasks[i][1],
-                        "status": "fallback", "actions": [], "notes": [],
-                        "timings": {}, "confidence": 0.0,
-                        "reason": "worker crashed on this file (%s: %s)"
-                                  % (type(e).__name__, e)}
-    except BrokenExecutor as e:
-        if _CANCEL.is_set():
-            return [r for r in results if r is not None]
-        print("  worker pool died (%s) - finishing the remaining files "
-              "in-process, one at a time" % e)
-        for i, t in enumerate(tasks):
-            if results[i] is None:
-                try:
-                    results[i] = _batch_worker(t)
-                except Exception as ex2:
-                    results[i] = {
-                        "file": os.path.basename(t[0]), "path": t[0],
-                        "out": t[1], "status": "fallback", "actions": [],
-                        "notes": [], "timings": {}, "confidence": 0.0,
-                        "reason": "crashed even single-threaded (%s: %s)"
-                                  % (type(ex2).__name__, ex2)}
-    finally:
-        with _POOL_LOCK:
-            _POOL = None
+                    keep(i, _crashed(tasks[i], "worker crashed on this file (%s: %s)"
+                                     % (type(e).__name__, e)))
+        except (BrokenExecutor, RuntimeError):
+            broken = True               # broke, or was stopped, while submitting
+        finally:
+            with _POOL_LOCK:
+                _POOLS.pop(key, None)
+            ex.shutdown(wait=True, cancel_futures=True)
+        return not broken
+
+    if not run(range(len(tasks)), min(max(1, jobs), max(1, len(tasks)))) and not _stopped(key):
+        left = [i for i, r in enumerate(results) if r is None]
+        print("  a worker died - finishing the remaining %d file(s) one at a time" % len(left))
+        for i in left:
+            if _stopped(key):
+                break
+            if not run([i], 1) and results[i] is None and not _stopped(key):
+                keep(i, _crashed(tasks[i], "this file crashes the PDF engine - it is probably "
+                                 "damaged; save a fresh copy from the program that made it"))
     return [r for r in results if r is not None]
 
 
@@ -3916,7 +4509,7 @@ def run_batch(workdir, jobs):
         prev = os.path.join(sub, "result.json")
         if os.path.isfile(prev):
             try:
-                pr = json.load(open(prev, encoding="utf-8"))
+                pr = _load(prev, {})
                 done = (pr.get("status") == "skipped"
                         or (pr.get("status") in ("ok", "review")
                             and os.path.isfile(os.path.join(sub, "fixed.pdf"))))
@@ -3934,7 +4527,7 @@ def run_batch(workdir, jobs):
                 # which plain utf-8 json.load rejects (title then silently
                 # falls back to "original")
                 title = title_from_filename(
-                    json.load(open(meta, encoding="utf-8-sig"))["display_name"])
+                    _load(meta, {})["display_name"])
             except Exception:
                 pass
         tasks.append((orig, os.path.join(sub, "fixed.pdf"), title))
@@ -3949,7 +4542,13 @@ def run_batch(workdir, jobs):
 
     t0 = time.perf_counter()
     jobs = max(1, jobs)
-    results = _run_tasks(tasks, jobs)
+
+    def finished(r):
+        with open(os.path.join(os.path.dirname(r["out"]), "result.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump(r, f, indent=1)
+
+    results = _run_tasks(tasks, jobs, _key(workdir), finished)
     wall = time.perf_counter() - t0
 
     queue = []
@@ -3965,8 +4564,6 @@ def run_batch(workdir, jobs):
     for r in results:
         counts[r["status"]] = counts.get(r["status"], 0) + 1
         sub = os.path.dirname(r["out"])
-        with open(os.path.join(sub, "result.json"), "w", encoding="utf-8") as f:
-            json.dump(r, f, indent=1)
         if r["status"] in ("fallback", "review"):
             queue.append(_queue_entry(r, sub))
     n_done = len(results)
@@ -3976,7 +4573,7 @@ def run_batch(workdir, jobs):
                "per_file_avg_seconds": round(wall / max(1, n_done), 3),
                "jobs": jobs, "status_counts": counts,
                "queued": len(queue),
-               "cancelled": bool(_CANCEL.is_set()),
+               "cancelled": batch_cancelled(workdir),
                "not_started": max(0, len(tasks) - n_done)}
     with open(os.path.join(workdir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=1)
@@ -4046,6 +4643,12 @@ def _java_env():
     return env
 
 
+def file_sha(path):
+    import hashlib
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
 def run_validate(workdir, profile=None, flavour="ua1"):
     """Validate every fixed.pdf against a REAL standard: PDF/UA-1
     (ISO 14289-1) by default via veraPDF, or any custom veraPDF profile XML
@@ -4067,7 +4670,11 @@ def run_validate(workdir, profile=None, flavour="ua1"):
     # verapdf.bat runs under cmd.exe, which interprets & | < > ^ % ! and quotes
     # inside arguments even when Python passes them as a list. Paths come from
     # the workdir (Canvas ids, a Documents folder); refuse anything odd.
-    odd = [t for t in targets + [vp] if re.search(r'[&|<>^%!"\r\n]', t)]
+    # Files are named from inside the workdir, so a folder such as "R&D" above
+    # it never reaches cmd.exe.
+    targets = [os.path.relpath(f, workdir) for f in targets]
+    odd = [t for t in targets + [vp] + ([profile] if profile else [])
+           if re.search(r'[&|<>^%!"\r\n]', t)]
     if odd:
         print("refusing to validate: %d path(s) contain characters cmd.exe would interpret, e.g. %s"
               % (len(odd), odd[0]))
@@ -4091,8 +4698,10 @@ def run_validate(workdir, profile=None, flavour="ua1"):
         chunks.append(cur)
     t0 = time.perf_counter()
     jobs = []
+    seals = {os.path.basename(os.path.dirname(f)): file_sha(os.path.join(workdir, f))
+             for f in targets}
     for ch in chunks:
-        cp = subprocess.run(args + ch, capture_output=True, timeout=3600,
+        cp = subprocess.run(args + ch, capture_output=True, timeout=3600, cwd=workdir,
                             env=_java_env(), creationflags=SUBPROC_FLAGS)
         raw = cp.stdout.decode("utf-8", "replace")
         try:
@@ -4107,7 +4716,7 @@ def run_validate(workdir, profile=None, flavour="ua1"):
     per_file = []
     for j in jobs:
         name = os.path.basename(os.path.dirname(
-            j.get("itemDetails", {}).get("name", "?")))
+            j.get("itemDetails", {}).get("name", "?").replace("\\", "/")))
         # veraPDF has shipped validationResult as BOTH a list and a bare
         # dict across versions; indexing [0] on the dict raised KeyError: 0
         vres = j.get("validationResult") or {}
@@ -4115,6 +4724,11 @@ def run_validate(workdir, profile=None, flavour="ua1"):
             vres = vres[0] if vres else {}
         if not isinstance(vres, dict):
             vres = {}
+        if "compliant" not in vres:
+            # veraPDF could not read this one; that is not a verdict
+            per_file.append({"dir": name, "compliant": None, "failed_rules": [],
+                             "sha": seals.get(name)})
+            continue
         ok = bool(vres.get("compliant"))
         passed += ok
         failed += (not ok)
@@ -4125,9 +4739,15 @@ def run_validate(workdir, profile=None, flavour="ua1"):
                                     (ra.get("description") or "")[:70])
                 rules[key] = rules.get(key, 0) + ra.get("failedChecks", 1)
                 fails.append(key)
-        per_file.append({"dir": name, "compliant": ok, "failed_rules": fails})
-    out = {"profile": profile or ("PDF/UA-1 (flavour %s)" % flavour),
-           "files": len(jobs), "compliant": passed, "noncompliant": failed,
+        per_file.append({"dir": name, "compliant": ok, "failed_rules": fails,
+                         "sha": seals.get(name)})
+    if not jobs:
+        print("veraPDF answered, but checked no files")
+        return 2
+    out = {"profile": (os.path.splitext(os.path.basename(profile))[0] if profile
+                       else "PDF/UA-1 (flavour %s)" % flavour),
+           "files": len(jobs), "unreadable": len(jobs) - passed - failed,
+           "not_checked": len(targets) - len(jobs), "compliant": passed, "noncompliant": failed,
            "seconds": round(time.perf_counter() - t0, 1),
            "rule_failures": rules, "per_file": per_file}
     with open(os.path.join(workdir, "validation.json"), "w", encoding="utf-8") as fh:
@@ -4136,7 +4756,7 @@ def run_validate(workdir, profile=None, flavour="ua1"):
           % (len(jobs), out["profile"], passed, failed, out["seconds"]))
     for k, v in sorted(rules.items(), key=lambda x: -x[1])[:15]:
         print("  %5d x %s" % (v, k))
-    return 0 if failed == 0 else 3
+    return 0 if passed == len(targets) else 3
 
 
 # --------------------------------------------------------------- selftest
@@ -4234,7 +4854,8 @@ def _fixture_mixed_alt(path):
     pg = doc.new_page()
     pg.insert_text((72, 90), "Producer Tagged Doc", fontsize=18, fontname="helv")
     for rect, label in ((fitz.Rect(72, 120, 192, 200), "ALPHA"),
-                        (fitz.Rect(72, 230, 192, 310), "BETA")):
+                        (fitz.Rect(72, 230, 192, 310), "BETA"),
+                        (fitz.Rect(72, 340, 192, 420), "GAMMA")):
         t = fitz.open()
         tp = t.new_page(width=120, height=80)
         tp.insert_text((10, 40), label, fontsize=16)
@@ -4564,7 +5185,8 @@ def main():
     if a.cmd == "figures":
         return collect_alt_todo(a.workdir)
     if a.cmd == "apply-alt":
-        return apply_alt(a.workdir, a.alt)
+        apply_alt(a.workdir, a.alt)
+        return 0
     if a.cmd == "validate":
         return run_validate(a.workdir, profile=a.profile, flavour=a.flavour)
     if a.cmd == "selftest":

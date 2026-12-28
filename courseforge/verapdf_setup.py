@@ -33,8 +33,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 
@@ -66,6 +68,8 @@ PANELS = [
 # are 20 MB of things nothing here reads.
 PACKS = [("veraPDF GUI", True), ("veraPDF CLI", True),
          ("veraPDF Documentation", False), ("veraPDF Sample Plugins", False)]
+
+INSTALL_LIMIT_S = 15 * 60       # an installer still running by then is stuck
 
 LOCK = "iz-veraPDF Software.tmp"
 
@@ -119,7 +123,7 @@ def auto_xml(install_dir: Path) -> str:
     for klass, panel_id in PANELS:
         if klass.endswith("TargetPanel"):
             rows.append(f'  <{klass} id="{panel_id}">\n'
-                        f'    <installpath>{install_dir}</installpath>\n'
+                        f'    <installpath>{escape(str(install_dir))}</installpath>\n'
                         f'  </{klass}>')
         elif klass.endswith("PacksPanel"):
             packs = "\n".join(
@@ -237,12 +241,30 @@ def install(cfg=None, on_line=None, dest: Path | str | None = None) -> dict:
                                 text=True, encoding="utf-8", errors="replace",
                                 env=env, creationflags=NO_WINDOW)
         tail: list[str] = []
-        for line in proc.stdout or ():
-            line = line.rstrip()
-            if line:
-                tail.append(line)
-                say("   " + line[:120])
-        code = proc.wait()
+        stuck = threading.Event()
+
+        def give_up():
+            stuck.set()
+            proc.kill()
+        timer = threading.Timer(INSTALL_LIMIT_S, give_up)
+        timer.daemon = True
+        timer.start()
+        try:
+            for line in proc.stdout or ():
+                line = line.rstrip()
+                if line:
+                    tail.append(line)
+                    say("   " + line[:120])
+            code = proc.wait()
+        finally:
+            timer.cancel()
+        if stuck.is_set():
+            clear_stale_lock(say)
+            return {"ok": False, "path": "", "dir": str(root),
+                    "detail": f"the installer was still running after "
+                              f"{INSTALL_LIMIT_S // 60} minutes, so it was stopped. "
+                              "Try again, or install it by hand from "
+                              "https://verapdf.org/software/."}
 
         path = launcher(root)
         if code != 0 or not path.is_file():

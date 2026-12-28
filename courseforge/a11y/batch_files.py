@@ -213,10 +213,12 @@ def scan(ctx, course_ids, kinds=None, log=None, fix_pdfs: bool = True) -> dict:
                 label = "%s: %s" % (row["name"], KIND_LABEL[kind_id])
                 if kind_id == "pdf":
                     _log(log, "%s: fetching" % label, n, total)
-                    course_pdfs.fetch(ctx, cid)
-                    if fix_pdfs:
-                        _log(log, "%s: repairing" % label, n, total)
-                        course_pdfs.fix(ctx, cid)
+                    with course_pdfs.alone(cid):
+                        if fix_pdfs:
+                            _log(log, "%s: repairing" % label, n, total)
+                            course_pdfs.fix(ctx, cid)       # fetches first
+                        else:
+                            course_pdfs.fetch(ctx, cid)
                     row["kinds"][kind_id] = _pdf_row(ctx, cid)
                 else:
                     _log(log, "%s: fetching and scanning" % label, n, total)
@@ -261,7 +263,8 @@ def describe(ctx, course_ids, kinds=None, log=None, model: str | None = None) ->
                 label = "%s: %s" % (row["name"], KIND_LABEL[kind_id])
                 if kind_id == "pdf":
                     _log(log, "%s: describing figures" % label, n, total)
-                    out = course_pdfs.describe(ctx, cid, model=model) or {}
+                    with course_pdfs.alone(cid):
+                        out = course_pdfs.describe(ctx, cid, model=model) or {}
                 elif gateway.KINDS[kind_id].has_alt:
                     _log(log, "%s: describing pictures" % label, n, total)
                     out = docs_describe.describe(ctx, cid, gateway.KINDS[kind_id],
@@ -358,7 +361,8 @@ def push(ctx, course_ids, kinds=None, apply: bool = False, gate=None, log=None) 
             for kind_id in plan["kinds"]:
                 _log(log, "%s: uploading %s" % (row["name"], KIND_LABEL[kind_id]), n, total)
                 if kind_id == "pdf":
-                    res = course_pdfs.push(ctx, cid, apply=True) or {}
+                    with course_pdfs.alone(cid):
+                        res = course_pdfs.push(ctx, cid, apply=True) or {}
                 else:
                     res = gateway.push(ctx, cid, gateway.KINDS[kind_id], apply=True) or {}
                 got = len(res.get("uploaded") or [])

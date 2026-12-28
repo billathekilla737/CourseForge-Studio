@@ -20,8 +20,6 @@ Canvas call uses `app.content`, which cannot reach student data.
 """
 from __future__ import annotations
 
-import threading
-
 from .. import ledger
 from ..routing import FileResponse, HTTPError, route
 from . import course_pdfs as core
@@ -29,13 +27,9 @@ from . import course_pdfs as core
 PREFIX = "/api/pdf/{cid}"
 AREA = "pdf"
 
-_BUSY: set[str] = set()
-_BUSY_LOCK = threading.Lock()
-
-
 def install(app) -> None:
     """Routes register at import time; the busy set is all there is to hang."""
-    app.pdf = {"busy": _BUSY}
+    app.pdf = {"busy": core._AT_WORK}
 
 
 def hub_status(app, course_id) -> dict:
@@ -45,21 +39,17 @@ def hub_status(app, course_id) -> dict:
 # ------------------------------------------------------------------ helpers
 
 def _claim(cid: str) -> None:
-    with _BUSY_LOCK:
-        if cid in _BUSY:
-            raise HTTPError(409, "Another PDF job is still running for this course. "
-                                 "Wait for it to finish, or press Stop, then try again.")
-        _BUSY.add(cid)
-
-
-def _release(cid: str) -> None:
-    with _BUSY_LOCK:
-        _BUSY.discard(cid)
+    try:
+        core.claim(cid)
+    except core.Busy as exc:
+        raise HTTPError(409, str(exc)) from exc
 
 
 def _busy(cid: str) -> bool:
-    with _BUSY_LOCK:
-        return cid in _BUSY
+    return core.at_work(cid)
+
+
+_RUNNING: dict[str, str] = {}       # course -> the kind of job it is running
 
 
 def _locked_job(req, cid: str, kind: str, fn):
@@ -67,6 +57,7 @@ def _locked_job(req, cid: str, kind: str, fn):
     a push cannot interleave on the same files."""
     _claim(cid)
     core.clear_cancel(cid)
+    _RUNNING[cid] = kind
 
     def job(log):
         try:
@@ -75,7 +66,8 @@ def _locked_job(req, cid: str, kind: str, fn):
             log(str(exc))
             return {"cancelled": True, "state": _state(req.app, cid)}
         finally:
-            _release(cid)
+            _RUNNING.pop(cid, None)
+            core.release(cid)
     return req.job(kind, job)
 
 
@@ -226,9 +218,17 @@ def queue(req):
 def cancel(req):
     cid = req.params["cid"]
     core.request_cancel(cid)
-    return {"cancelled": True, "busy": _busy(str(cid)),
-            "message": "Stopping. Files already finished keep their repairs; "
-                       "nothing was sent to Canvas."}
+    kind = _RUNNING.get(cid, "")
+    message = {
+        "pdf.push": "Stopping. PDFs already uploaded stay in Canvas and can be rolled back; "
+                    "the rest are not sent.",
+        "pdf.rollback": "Stopping. Originals already put back stay in Canvas; the rest are "
+                        "left as they are.",
+        "pdf.describe": "Stopping. Descriptions already written are kept; nothing was sent "
+                        "to Canvas.",
+    }.get(kind, "Stopping. Files already finished keep their repairs; "
+                "nothing was sent to Canvas.")
+    return {"cancelled": True, "busy": _busy(str(cid)), "message": message}
 
 
 # ------------------------------------------------------------------- write

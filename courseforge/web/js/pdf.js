@@ -175,8 +175,9 @@
     return [
       { label: 'Files', value: c.files || 0 },
       { label: 'Fixed & verified', value: c.verified || 0 },
-      { label: 'Pass PDF/UA-1', value: (st.census && st.census.files) ? (c.compliant || 0) : '—',
-        title: (st.census && st.census.files) ? '' : 'Run Prove compliance to fill this in.' },
+      { label: 'Pass ' + ((st.census || {}).standard || 'PDF/UA-1'), value: c.checked ? (c.compliant || 0) : '—',
+        title: c.checked ? 'Of ' + n1(c.checked, 'file') + ' checked as they are now'
+          : 'Run Prove compliance to fill this in.' },
       { label: 'Queued for a person', value: c.queued || 0, kind: c.queued ? 'warn' : '' },
       { label: 'Not yet uploaded', value: c.not_uploaded || 0 },
     ];
@@ -215,7 +216,7 @@
     const btn = (id, label, cls, on, why) =>
       '<button class="btn ' + cls + '" id="' + id + '"' + (on ? '' : ' disabled')
       + (why ? ' title="' + esc(why) + '"' : '') + '>' + label + '</button>';
-    const canDescribe = engine && (st.alt_items || []).length > 0;
+    const canDescribe = engine && (st.alt_items || []).some(it => !it.written);
     const canUpload = engine && (c.not_uploaded || 0) > 0;
     const canRoll = (c.fetched || 0) > 0;
     $('#pdfVerbs').innerHTML = ''
@@ -398,8 +399,9 @@
     const items = (st.alt_items || []).map(it => ({
       key: it.key, picture: it.picture, kind: it.kind, context: it.context,
       alt: it.alt, source: it.source, decorative: !!it.decorative,
-      page: it.page, file: it.file,
+      page: it.page, file: it.file, written: !!it.written,
     }));
+    const waiting = items.filter(it => !it.written).length;
     const sum = st.alt_summary || {};
     const noPic = (sum.no_picture_files || []).map((line, i) => ({
       key: 'nopic-' + i, noPicture: true, kind: 'figure', context: String(line),
@@ -416,7 +418,9 @@
       + '<div id="pdfAltGrid"></div>';
     const hint = $('#pdfAltHint');
     hint.textContent = items.length
-      ? n1(items.length, 'picture') + ' waiting. A description is at most 110 characters; '
+      ? (waiting ? n1(waiting, 'picture') + ' waiting. '
+        : 'Every picture has a description. Read them before you upload, and change any '
+          + 'that are wrong. ') + 'A description is at most 110 characters; '
         + 'leave it empty and tick Decorative for a picture that carries no meaning.'
       : whyNoDescribing(st, 'The PDF engine is not installed, so nothing here can be read.')
         + ' Nothing is uploaded from here.';
@@ -450,9 +454,12 @@
       if (!Object.keys(alt).length) return;
       runJob('Save descriptions', () => api(base(cid) + '/alt', { body: { alt } }), res => {
         const bad = (res && res.reverify_failed) || [];
+        const short = res && res.sent > res.saved;
         setStatus(bad.length
           ? bad.length + ' file(s) failed the re-check and were put back as they were'
-          : 'descriptions written into the fixed PDFs', bad.length ? 'err' : 'ok');
+          : short ? res.saved + ' of ' + res.sent + ' written into the fixed PDFs; the rest hold '
+            + 'words the author wrote, which are left alone'
+          : 'descriptions written into the fixed PDFs', bad.length || short ? 'err' : 'ok');
         if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, 'alt'); }
       });
     };
@@ -488,9 +495,12 @@
         + 'computer that had veraPDF. It cannot be run again here until veraPDF and Java '
         + 'are installed.</div>' : '')
       + '<p class="pdfProveLine"><b>' + c.compliant + ' of ' + c.files + '</b> fixed PDF'
-      + (c.files === 1 ? '' : 's') + ' pass ' + esc(c.profile || 'PDF/UA-1') + '. '
+      + (c.files === 1 ? '' : 's') + ' pass ' + esc(c.standard || 'PDF/UA-1') + '. '
       + (c.noncompliant ? n1(c.noncompliant, 'file') + ' still fail' + (c.noncompliant === 1 ? 's' : '') + '.' : '')
       + '</p>'
+      + (((st.counts || {}).checked || 0) < c.files ? '<div class="callout">'
+        + n1(c.files - ((st.counts || {}).checked || 0), 'file') + ' changed since that check, so '
+        + 'this count is out of date. Run it again.</div>' : '')
       + (placeholders ? '<div class="callout pdfHonest"><b>A green report is not the same as '
         + 'an accessible file.</b> ' + n1(sum.needs_alt || 0, 'figure') + ' still carry a safe '
         + 'placeholder description'
@@ -546,11 +556,11 @@
       + '<h3>Upload the fixed PDFs?</h3>'
       + '<p class="hint">' + esc(p.sentence || '') + ' Nothing has been sent yet.</p>'
       + (blocked ? '<div class="callout bad">' + n1(blocked, 'file') + ' are mid-description '
-        + 'and have not been re-checked, so the upload is refused. Run Describe images again '
+        + 'and have not been re-checked, so the upload is refused. Run Back up and fix again '
         + '(it finishes the check), then upload.</div>' : '')
       + (p.placeholders ? '<div class="callout">' + n1(p.placeholders, 'figure') + ' still '
-        + (p.placeholders === 1 ? 'carries' : 'carry') + ' a placeholder description that no '
-        + 'automated step can improve. Uploading now publishes '
+        + (p.placeholders === 1 ? 'carries' : 'carry') + ' a placeholder instead of a '
+        + 'description. Uploading now publishes '
         + (p.placeholders === 1 ? 'it' : 'them') + ' as ' + (p.placeholders === 1 ? 'it is' : 'they are')
         + '.</div>' : '')
       + '<ul class="applyList">' + rows.map(r => '<li class="planned"><b>' + esc(r.name) + '</b> '
@@ -577,7 +587,9 @@
         res => {
           const up = (res && res.uploaded) || [];
           const bad = (res && res.failed) || [];
-          setStatus('uploaded ' + up.length + (bad.length ? ', ' + bad.length + ' failed' : ''),
+          const left = (res && res.skipped) || [];
+          setStatus('uploaded ' + up.length + (bad.length ? ', ' + bad.length + ' failed: '
+            + bad[0].error : '') + (left.length ? ', stopped before ' + n1(left.length, 'file') : ''),
             bad.length ? 'err' : 'ok');
           if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, S.pdf.sub); }
         },
@@ -594,6 +606,7 @@
   function showRollback(cid, p) {
     const rows = p.rows || [];
     const suspect = p.suspect || [];
+    const held = p.held || [];
     const host = modal(''
       + '<h3>Put the original PDFs back?</h3>'
       + '<p class="hint">' + esc(p.sentence || '') + ' Nothing has been sent yet.</p>'
@@ -601,6 +614,8 @@
         + ' no longer match the size Canvas recorded and will not be restored: '
         + esc(suspect.map(s => s.name).join(', '))
         + '. Run Back up only to fetch clean copies of those first.</div>' : '')
+      + (held.length ? '<div class="callout">Left alone, because they were changed or removed '
+        + 'in Canvas since the upload: ' + esc(held.map(s => s.name).join(', ')) + '.</div>' : '')
       + '<ul class="applyList">' + rows.map(r => '<li class="planned"><b>' + esc(r.name)
         + '</b> <span class="muted">' + esc(r.folder || '') + '</span>'
         + '<span class="spacer"></span>' + esc(fmtSize(r.size)) + '</li>').join('') + '</ul>'

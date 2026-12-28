@@ -12,6 +12,7 @@ Studio. This module is the strip between them. It owns one folder per course:
       summary.json queue.json                 the last batch
       alt-todo.json alt-summary.json alt.json the description round
       alt-sources.json        who wrote each description (Claude, or a person)
+      alt-applied.json        which figures those words were written into
       validation.json         the last veraPDF census
       figures-small/<hash>.png  the picture the grid and the model both see
       push.json rollback.json timings.json    bookkeeping
@@ -28,7 +29,7 @@ Three rules hold through all of it:
   remains.
 - **Authored words are not ours to overwrite.** A description a person typed
   is never replaced by the model, and the engine only writes alt into a figure
-  that still holds its placeholder.
+  that still holds its placeholder or the exact words this program wrote.
 
 Every Canvas call goes through `app.content`, which cannot reach student data.
 """
@@ -41,6 +42,7 @@ import os
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -128,6 +130,7 @@ def write_json(path, data) -> None:
 def workdir(app, cid) -> Path:
     path = Path(app.course_dir(cid)) / AREA
     path.mkdir(parents=True, exist_ok=True)
+    _FOLDERS[str(cid)] = str(path)
     return path
 
 
@@ -182,17 +185,67 @@ def cancel_flag(cid) -> threading.Event:
 def request_cancel(cid) -> None:
     """Stop whatever is running for this course, without orphaning workers."""
     cancel_flag(cid).set()
-    engine.cancel_batch()
+    with _CANCEL_LOCK:
+        folder = _FOLDERS.get(str(cid))
+        tag = _CALLS.get(str(cid))
+    if folder:
+        engine.cancel_batch(folder)
+    if tag:
+        llm.stop_owned(tag)
 
 
 def clear_cancel(cid) -> None:
     cancel_flag(cid).clear()
-    engine.clear_cancel()
+    with _CANCEL_LOCK:
+        folder = _FOLDERS.get(str(cid))
+    if folder:
+        engine.clear_cancel(folder)
 
 
 def _check(cid) -> None:
     if cancel_flag(cid).is_set():
         raise Cancelled("Stopped. Nothing was sent to Canvas.")
+
+
+_FOLDERS: dict[str, str] = {}       # course -> its work folder, for Stop
+
+
+_CALLS: dict[str, str] = {}         # course -> the tag of its running Claude calls
+
+
+class Busy(RuntimeError):
+    """Another job has this course's PDFs."""
+
+
+_AT_WORK: set[str] = set()
+
+
+def claim(cid) -> None:
+    with _CANCEL_LOCK:
+        if str(cid) in _AT_WORK:
+            raise Busy("Another PDF job is still running for this course. "
+                       "Wait for it to finish, or press Stop, then try again.")
+        _AT_WORK.add(str(cid))
+
+
+def release(cid) -> None:
+    with _CANCEL_LOCK:
+        _AT_WORK.discard(str(cid))
+
+
+def at_work(cid) -> bool:
+    with _CANCEL_LOCK:
+        return str(cid) in _AT_WORK
+
+
+@contextmanager
+def alone(cid):
+    """One job at a time on a course's PDFs, whichever screen it came from."""
+    claim(cid)
+    try:
+        yield
+    finally:
+        release(cid)
 
 
 # --------------------------------------------------------------------- list
@@ -234,8 +287,37 @@ def listed(app, cid) -> dict:
     return read_json(workdir(app, cid) / "files.json", {}) or {}
 
 
+def _homes(wd: Path) -> dict:
+    """{Canvas file id: (the folder holding its original, the size it has)} for
+    files this program put in Canvas. An upload gets a new id, and without this
+    our own fixed copy came back as a new PDF to download, repair and offer."""
+    out = {}
+    for fid, rec in _pushed(wd).items():
+        for key in ("new_id", "canvas_id"):
+            if rec.get(key):
+                out[str(rec[key])] = (fid, rec.get("size"))
+    for sub in _dirs(wd):
+        meta = read_json(sub / "file.json", {}) or {}
+        if meta.get("restored_id"):
+            out[str(meta["restored_id"])] = (sub.name, meta.get("size"))
+    return out
+
+
+def _with_homes(wd: Path, rows: list[dict]) -> list[dict]:
+    """The listing, with each of our own uploads under the id it started from.
+    One changed since the upload is a new file and keeps its own id."""
+    homes = _homes(wd)
+    out = []
+    for r in rows:
+        home, size = homes.get(str(r["id"])) or (None, None)
+        if home and size == r.get("size") and (wd / home / "original.pdf").is_file():
+            r = {**r, "id": home, "canvas_id": str(r["id"]), "ours": True}
+        out.append(r)
+    return out
+
+
 def _wanted(app, cid, file_ids=None) -> list[dict]:
-    rows = (listed(app, cid) or {}).get("files") or []
+    rows = _with_homes(workdir(app, cid), (listed(app, cid) or {}).get("files") or [])
     if not file_ids:
         return rows
     want = {str(x) for x in file_ids}
@@ -262,6 +344,9 @@ def fetch(app, cid, log=QUIET, file_ids=None, refresh: bool = True) -> dict:
 
     todo, kept = [], 0
     for m in rows:
+        if m.get("ours"):
+            kept += 1               # Canvas holds our copy; the backup is safe here
+            continue
         sub = wd / m["id"]
         sub.mkdir(parents=True, exist_ok=True)
         write_json(sub / "file.json", {**m, "fetched_at": (read_json(sub / "file.json", {}) or {}).get("fetched_at")})
@@ -365,10 +450,12 @@ def fix(app, cid, log=QUIET, jobs=None, force: bool = False, file_ids=None) -> d
         return {"fixed": 0, "queued": 0, "fetch": out}
     _check(cid)
 
+    verify_after_alt(wd, log)
     if force:
         n = 0
+        only = {str(x) for x in file_ids or []}
         for sub in _dirs(wd):
-            if (sub / "result.json").is_file():
+            if (not only or sub.name in only) and (sub / "result.json").is_file():
                 (sub / "result.json").unlink()
                 n += 1
         log("%s will be processed again from the original" % _plural(n, "file"))
@@ -377,7 +464,11 @@ def fix(app, cid, log=QUIET, jobs=None, force: bool = False, file_ids=None) -> d
     log("repairing PDFs with %s. This is the fast part; nothing is pushed."
         % _plural(n_jobs, "worker"))
     t0 = time.perf_counter()
+    before = {sub.name for sub in _dirs(wd) if (sub / "result.json").is_file()}
     engine.run_batch(str(wd), n_jobs)
+    engine.forget_applied(str(wd), [
+        sub.name for sub in _dirs(wd)
+        if sub.name not in before and (sub / "result.json").is_file()])
     wall = time.perf_counter() - t0
     summary = read_json(wd / "summary.json", {}) or {}
     queue = read_json(wd / "queue.json", []) or []
@@ -392,6 +483,9 @@ def fix(app, cid, log=QUIET, jobs=None, force: bool = False, file_ids=None) -> d
     _check(cid)
     log("collecting the figures that still need a description")
     engine.collect_alt_todo(str(wd), quiet=True)
+    if set(load_alt(wd)) & set(read_json(wd / "alt-todo.json", {}) or {}):
+        # words already written for these pictures, by a person or by Claude
+        apply_and_verify(app, cid, log)
     alt = read_json(wd / "alt-summary.json", {}) or {}
     _stamp_timing(wd, "fix", wall, {"files": summary.get("files"), "jobs": n_jobs,
                                     "per_file": summary.get("per_file_avg_seconds")})
@@ -450,11 +544,24 @@ def small_picture(wd: Path, digest: str, png: str | None) -> Path | None:
 def picture_for(app, cid, digest: str) -> Path | None:
     """The PNG the alt grid shows for one image hash."""
     wd = workdir(app, cid)
-    todo = read_json(wd / "alt-todo.json", {}) or {}
-    entry = todo.get(str(digest))
+    _per_dir, todo = _alt_map(wd)
+    entry = todo.get(str(digest)) or _applied(wd).get(str(digest))
     if not entry:
         return None
-    return small_picture(wd, str(digest), entry.get("png"))
+    return small_picture(wd, str(digest), _png(wd, entry))
+
+
+def _applied(wd: Path) -> dict:
+    """The figures whose placeholder this program replaced, by picture."""
+    return read_json(Path(wd) / "alt-applied.json", {}) or {}
+
+
+def _png(wd: Path, entry: dict) -> str:
+    """A figure's picture, found again after the data folder has moved."""
+    png = Path(str(entry.get("png") or ""))
+    if png.is_file():
+        return str(png)
+    return str(Path(wd).joinpath(*re.split(r"[\\/]", str(png))[-3:]))
 
 
 # ------------------------------------------------------------------ alt text
@@ -590,8 +697,13 @@ def describe(app, cid, log=QUIET, model: str | None = None) -> dict:
         log("nothing has been fixed for this course yet, so there is nothing to describe")
         return {"described": 0, "requested": 0, "errors": [], "cost_usd": 0.0}
     log("re-reading the fixed PDFs for figures that still need a description")
+    verify_after_alt(wd, log)       # finishes a run that was cut short
     engine.collect_alt_todo(str(wd), quiet=True)
     todo = read_json(wd / "alt-todo.json", {}) or {}
+    if set(load_alt(wd)) & set(todo):
+        # answered before, for this same picture: no need to pay for it again
+        apply_and_verify(app, cid, log)
+        todo = read_json(wd / "alt-todo.json", {}) or {}
     sources = load_alt_sources(wd)
     items = []
     for digest, entry in todo.items():
@@ -624,12 +736,18 @@ def describe(app, cid, log=QUIET, model: str | None = None) -> dict:
     cost = 0.0
     done = [0]
     lock = threading.Lock()
+    # a stopped tag refuses calls for good, so every run has its own
+    tag = _CALLS[str(cid)] = "pdf-describe-%s-%d" % (cid, time.time_ns())
 
     def run_one(batch):
         for n, e in enumerate(batch, 1):
             e["n"] = n
-        res = llm.run(build_prompt(batch), model=model, system=SYSTEM,
-                      expect_json=True, images=[e["png"] for e in batch], timeout_s=600)
+        if cancel_flag(cid).is_set():
+            raise Cancelled("stopped")
+        with llm.owned_by(tag):
+            res = llm.run(build_prompt(batch), model=model, system=SYSTEM,
+                          expect_json=True, images=[e["png"] for e in batch],
+                          timeout_s=600, numbered=True)
         return batch, res
 
     t0 = time.perf_counter()
@@ -637,12 +755,19 @@ def describe(app, cid, log=QUIET, model: str | None = None) -> dict:
         futures = [pool.submit(run_one, b) for b in batches]
         for fut in cf.as_completed(futures):
             if cancel_flag(cid).is_set():
-                break
+                for other in futures:
+                    other.cancel()
             try:
                 batch, res = fut.result()
+            except (cf.CancelledError, Cancelled):
+                continue
             except llm.NotLoggedIn:
+                for other in futures:
+                    other.cancel()
                 raise
             except Exception as exc:  # noqa: BLE001
+                if cancel_flag(cid).is_set():
+                    continue
                 errors.append("%s: %s" % (type(exc).__name__, exc))
                 continue
             cost += float(getattr(res, "cost_usd", 0) or 0)
@@ -655,6 +780,9 @@ def describe(app, cid, log=QUIET, model: str | None = None) -> dict:
                         described[e["hash"]] = got[e["n"]]
                     else:
                         errors.append("no answer for one picture in %s" % safe_line(e["context"], 60))
+                # kept as they come in: every answer has been paid for
+                merge_alt(wd, {e["hash"]: got[e["n"]] for e in batch if e["n"] in got},
+                          source="claude")
                 done[0] += len(batch)
                 log("%d of %d pictures described" % (done[0], len(items)), done[0], len(items))
     if not described:
@@ -662,11 +790,14 @@ def describe(app, cid, log=QUIET, model: str | None = None) -> dict:
         return {"described": 0, "requested": len(items), "errors": errors,
                 "cost_usd": round(cost, 4), "alt": alt_summary}
 
-    merge_alt(wd, described, source="claude")
+    if cancel_flag(cid).is_set():
+        log("stopped; the %s already answered %s kept"
+            % (_plural(len(described), "description"),
+               "is" if len(described) == 1 else "are"))
     out = apply_and_verify(app, cid, log)
     _stamp_timing(wd, "describe", time.perf_counter() - t0,
                   {"pictures": len(items), "described": len(described)})
-    log("wrote %s into the fixed PDFs" % _plural(len(described), "description"))
+    log("wrote %s into the fixed PDFs" % _plural(out.get("written", 0), "description"))
     return {"described": len(described), "requested": len(items), "errors": errors,
             "cost_usd": round(cost, 4), "alt": read_json(wd / "alt-summary.json", {}) or {},
             **out}
@@ -680,8 +811,24 @@ def save_alt(app, cid, alt: dict, log=QUIET) -> dict:
     if not clean:
         raise ValueError("No descriptions were sent.")
     merge_alt(wd, clean, source="human")
-    log("saved %s" % _plural(len(clean), "description"))
-    return {"saved": len(clean), **apply_and_verify(app, cid, log)}
+    out = apply_and_verify(app, cid, log)
+    held = _held_words(wd)
+    landed = sum(1 for k, v in clean.items() if held.get(k) == (v or engine.DECORATIVE_ALT))
+    log("saved %s; %s in the fixed PDFs"
+        % (_plural(len(clean), "description"),
+           "it is" if landed == len(clean) == 1 else
+           "all are" if landed == len(clean) else "%d of them are" % landed))
+    return {"saved": landed, "sent": len(clean), **out}
+
+
+def _held_words(wd: Path) -> dict:
+    """{picture: the words now in the fixed PDFs}, where every use agrees."""
+    out = {}
+    for digest, entry in _applied(wd).items():
+        words = {u.get("alt") for u in entry.get("used_by") or []}
+        if len(words) == 1:
+            out[digest] = words.pop()
+    return out
 
 
 def apply_and_verify(app, cid, log=QUIET) -> dict:
@@ -695,9 +842,10 @@ def apply_and_verify(app, cid, log=QUIET) -> dict:
     wd = workdir(app, cid)
     alt_path = wd / "alt.json"
     if not alt_path.is_file():
-        return {"applied": False, "reverify_failed": []}
+        return {"applied": False, "written": 0, "reverify_failed": []}
+    verify_after_alt(wd, log)
     log("writing the descriptions into the fixed PDFs")
-    engine.apply_alt(str(wd), str(alt_path))
+    written = engine.apply_alt(str(wd), str(alt_path)) or 0
     failed = verify_after_alt(wd, log)
     engine.collect_alt_todo(str(wd), quiet=True)
     if failed:
@@ -705,7 +853,7 @@ def apply_and_verify(app, cid, log=QUIET) -> dict:
             "and were put back the way they were:" % _plural(len(failed), "file"))
         for name in failed[:10]:
             log("   %s" % name)
-    return {"applied": True, "reverify_failed": failed}
+    return {"applied": True, "written": written, "reverify_failed": failed}
 
 
 def verify_after_alt(wd: Path, log=QUIET) -> list[str]:
@@ -731,9 +879,29 @@ def verify_after_alt(wd: Path, log=QUIET) -> list[str]:
         log.item(name, "error", "re-check failed after the description", finished=True)
         try:
             os.replace(backup, fixed)
+            _undo_applied(Path(wd), sub.name, fixed)
         except OSError:
             pass
     return failed
+
+
+def _undo_applied(wd: Path, name: str, fixed: Path) -> None:
+    """After a restore, record the words the file holds now."""
+    applied = _applied(wd)
+    if not applied:
+        return
+    try:
+        with engine.pikepdf.open(str(fixed)) as pdf:
+            now = {o: engine._alt_text(n).strip() for o, n, _p in engine.walk_figures(pdf)}
+    except Exception:  # noqa: BLE001
+        now = {}
+    for digest in list(applied):
+        applied[digest]["used_by"] = [
+            u for u in applied[digest]["used_by"]
+            if Path(str(u["dir"])).name != name or now.get(u["ordinal"]) == u.get("alt")]
+        if not applied[digest]["used_by"]:
+            del applied[digest]
+    write_json(wd / "alt-applied.json", applied)
 
 
 # -------------------------------------------------------------------- prove
@@ -758,14 +926,29 @@ def prove(app, cid, log=QUIET, profile: str | None = None) -> dict:
     prof = profile_path(profile)
     log("running veraPDF over every fixed PDF. This reads files only.")
     t0 = time.perf_counter()
-    engine.run_validate(str(wd), profile=prof, flavour="ua1")
+    rc = engine.run_validate(str(wd), profile=prof, flavour="ua1")
+    if rc not in (0, 3):
+        log("veraPDF did not give a usable answer, so nothing was checked this time. "
+            "Any verdicts shown are from an earlier run.")
+        return {"needs": [], "ran": False, "failed": True, "census": None}
     data = read_json(wd / "validation.json", {}) or {}
     census = summarise_validation(data, wd)
     _stamp_timing(wd, "prove", time.perf_counter() - t0,
                   {"files": data.get("files"), "compliant": data.get("compliant")})
     log("%d of %d file(s) pass %s"
-        % (data.get("compliant", 0), data.get("files", 0), data.get("profile", "PDF/UA-1")))
+        % (data.get("compliant", 0), data.get("files", 0), standard_of(data)))
+    if data.get("unreadable") or data.get("not_checked"):
+        log("%d file(s) could not be read by veraPDF, so they have no verdict"
+            % (int(data.get("unreadable") or 0) + int(data.get("not_checked") or 0)))
     return {"needs": [], "ran": True, "census": census, "validation": data}
+
+
+def standard_of(data: dict) -> str:
+    """The standard a validation run was for, in the words people use."""
+    name = str((data or {}).get("profile") or "PDF/UA-1")
+    if "WTPDF" in name:
+        return "WTPDF 1.0"
+    return "PDF/UA-1" if "PDF/UA-1" in name else name
 
 
 MECHANICAL = re.compile(r"7\.1-3|7\.21|7\.2-|6\.7|7\.18|metadata|ToUnicode|embed", re.I)
@@ -813,7 +996,7 @@ def summarise_validation(data: dict, wd: Path) -> dict:
                 r["examples"].append(names.get(d, d))
     rows = sorted(rules.values(), key=lambda r: (-r["files"], r["rule"]))
     return {
-        "profile": (data or {}).get("profile"),
+        "profile": (data or {}).get("profile"), "standard": standard_of(data),
         "files": (data or {}).get("files", 0),
         "compliant": (data or {}).get("compliant", 0),
         "noncompliant": (data or {}).get("noncompliant", 0),
@@ -916,12 +1099,15 @@ def plan(app, cid, file_ids=None) -> dict:
         held += [r for r in ready if r["file_id"] not in want]
         ready = [r for r in ready if r["file_id"] in want]
     pending = [r["name"] for r in ready if r["prealt"]]
-    alt = read_json(workdir(app, cid) / "alt-summary.json", {}) or {}
+    wd = workdir(app, cid)
+    names = _no_picture_names(read_json(wd / "alt-summary.json", {}) or {})
+    waiting, _todo = _alt_map(wd)
+    placeholders = sum(waiting.get(r["file_id"], 0) + names.get(r["name"], 0) for r in ready)
     return {
         "course_id": str(cid), "rows": ready, "held": held, "count": len(ready),
         "pending_alt": pending,
         "sentence": push_sentence(app, cid, len(ready), len(held)),
-        "placeholders": alt.get("no_picture_available", 0),
+        "placeholders": placeholders,
         "fingerprint": {"course_id": str(cid),
                         "files": sorted((r["file_id"], r["to"]) for r in ready)},
         "dry_run": True,
@@ -940,6 +1126,7 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
     a transfer-bound push from minutes into seconds on a slow link.
     """
     wd = workdir(app, cid)
+    verify_after_alt(wd, log)
     p = plan(app, cid, file_ids)
     if not apply:
         log("dry run: %d would be uploaded, %d would not" % (p["count"], len(p["held"])))
@@ -947,7 +1134,7 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
     if p["pending_alt"]:
         raise Refused(
             "%s are mid-description and have not been re-checked, so nothing "
-            "was uploaded. Run Describe images again (it finishes the check), "
+            "was uploaded. Run Back up and fix again (it finishes the check), "
             "then upload. Waiting: %s"
             % (_plural(len(p["pending_alt"]), "file"), ", ".join(p["pending_alt"][:6])))
     if not p["count"]:
@@ -958,7 +1145,10 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
         # from/to rows a person reads before agreeing.
         detail = json.dumps([{"label": r["name"], "from": fmt_bytes(r["from"]),
                               "to": fmt_bytes(r["to"])} for r in p["rows"]])
-        gate(p["fingerprint"], p["sentence"], detail)
+        n = p["placeholders"]
+        gate(p["fingerprint"], p["sentence"] + (
+            " %s in them %s no real description yet."
+            % (_plural(n, "picture"), "has" if n == 1 else "have") if n else ""), detail)
 
     clear_cancel(cid)
     uploaded, failed = [], []
@@ -972,7 +1162,14 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
     for r in rows:
         if cancel_flag(cid).is_set():
             break
-        offers.append((r, _slot(app, cid, r)))
+        try:
+            offers.append((r, _slot(app, cid, r)))
+        except NotAllowed as exc:
+            # The first refusal answers for every file, and nothing has gone
+            # up yet: slots are asked for before any file is sent.
+            for path in rows:
+                log.item(path["name"], "error", "not sent", finished=True)
+            raise Refused(str(exc)) from exc
 
     def remember(entries) -> None:
         """Written as each one lands: closing the app halfway used to leave
@@ -984,10 +1181,16 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
                                    **{k: u.get(k) for k in ("new_id", "canvas_id", "verified_back")}}
         write_json(wd / "push.json", {**record, "at": now_iso(), "files": files})
 
+    skipped: list[str] = [r["name"] for r in rows[len(offers):]]
+
     def send(pair):
         r, offer = pair
         name = r["name"]
         path = Path(r["dir"]) / "fixed.pdf"
+        if cancel_flag(cid).is_set():
+            with lock:
+                skipped.append(name)
+            return
         log.item(name, "working", "uploading")
         try:
             resp = _finish(app, cid, r, offer, path)
@@ -1000,9 +1203,8 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
             log.item(name, "done", "", finished=True)
         except Exception as exc:  # noqa: BLE001
             with lock:
-                failed.append({"file_id": r["file_id"], "name": name,
-                               "error": "%s: %s" % (type(exc).__name__, exc)})
-            log.item(name, "error", str(exc)[:80], finished=True)
+                failed.append({"file_id": r["file_id"], "name": name, "error": _why(exc)})
+            log.item(name, "error", _why(exc)[:200], finished=True)
         with lock:
             done[0] += 1
             log("uploaded %d of %d" % (done[0], len(rows)), done[0], len(rows))
@@ -1019,8 +1221,11 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
     if failed:
         log("%s failed and %s not changed in Canvas. Run the upload again to "
             "retry just those." % (_plural(len(failed), "file"),
-                                   "is" if len(failed) == 1 else "are"))
-    return {**p, "dry_run": False, "uploaded": uploaded, "failed": failed,
+                                   "was" if len(failed) == 1 else "were"))
+    if skipped:
+        log("stopped: %s not sent: %s"
+            % (_plural(len(skipped), "file"), ", ".join(skipped[:10])))
+    return {**p, "dry_run": False, "uploaded": uploaded, "failed": failed, "skipped": skipped,
             "verified_back": verified_back,
             "sentence_done": ("Uploaded %s over the originals in %s; the originals "
                               "are kept on this computer"
@@ -1039,8 +1244,31 @@ def _slot_for(app, cid, row, filename: str) -> dict | None:
         return app.content.request_upload_slot(
             cid, row["name"], path.stat().st_size,
             folder_id=row.get("folder_id"), content_type="application/pdf")
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        if _forbidden(exc):
+            raise NotAllowed() from exc
         return None
+
+
+class NotAllowed(Exception):
+    """Canvas says this account may not change files in this course."""
+
+    def __str__(self):
+        return ("Your Canvas role can't replace files in this course, so nothing was sent. "
+                "Ask for permission to manage the course's files, or give the fixed files "
+                "to the course's teacher.")
+
+
+def _forbidden(exc) -> bool:
+    return (getattr(exc, "status", None) == 403
+            and "Rate Limit" not in str(getattr(exc, "body", "") or exc))
+
+
+def _why(exc) -> str:
+    """An error short enough to read, with the reason first."""
+    if _forbidden(exc):
+        return "Canvas refused it: your role can't replace files in this course"
+    return "%s: %s" % (type(exc).__name__, str(exc).split("\n")[0][:300])
 
 
 def _slot(app, cid, row) -> dict | None:
@@ -1158,7 +1386,10 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
         if cancel_flag(cid).is_set():
             break
         row = {**r, "name": r["name"], "dir": r["dir"]}
-        offers.append((row, _slot_original(app, cid, row)))
+        try:
+            offers.append((row, _slot_original(app, cid, row)))
+        except NotAllowed as exc:
+            raise Refused(str(exc)) from exc
     lock = threading.Lock()
     done = [0]
     log("putting %s back" % _plural(p["count"], "original"), 0, p["count"])
@@ -1166,6 +1397,8 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
     def send(pair):
         r, offer = pair
         path = Path(r["dir"]) / "original.pdf"
+        if cancel_flag(cid).is_set():
+            return
         try:
             resp = _finish(app, cid, r, offer, path)
             info = Path(r["dir"]) / "file.json"
@@ -1175,7 +1408,7 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
         except Exception as exc:  # noqa: BLE001
             with lock:
                 failed.append({"file_id": r["file_id"], "name": r["name"],
-                               "error": "%s: %s" % (type(exc).__name__, exc)})
+                               "error": _why(exc)})
         with lock:
             done[0] += 1
             log("restored %d of %d" % (done[0], p["count"]), done[0], p["count"])
@@ -1192,7 +1425,12 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
         files.pop(r["file_id"], None)
     if record:
         write_json(wd / "push.json", {**record, "files": files, "restored_at": now_iso()})
-    return {**p, "dry_run": False, "restored": restored, "failed": failed}
+    answered = {r["file_id"] for r in restored + failed}
+    skipped = [r["name"] for r in p["rows"] if r["file_id"] not in answered]
+    if skipped:
+        log("stopped: %s not put back: %s"
+            % (_plural(len(skipped), "original"), ", ".join(skipped[:10])))
+    return {**p, "dry_run": False, "restored": restored, "failed": failed, "skipped": skipped}
 
 
 def _slot_original(app, cid, row) -> dict | None:
@@ -1237,10 +1475,32 @@ def verify_ticks(result: dict | None) -> dict | None:
             "render_match": v.get("render_match")}
 
 
+_SEALS: dict = {}
+
+
+def _same_file(sub: Path, row: dict) -> bool:
+    """Is this fixed.pdf still the one veraPDF looked at?"""
+    path = Path(sub) / "fixed.pdf"
+    try:
+        st = path.stat()
+    except OSError:
+        return False
+    if not row.get("sha"):
+        return False                # checked before results were tied to a file
+    key = (str(path), st.st_mtime_ns, st.st_size)
+    if key not in _SEALS:
+        if len(_SEALS) > 2000:
+            _SEALS.clear()
+        _SEALS[key] = _sha_file(path)
+    return _SEALS[key] == row["sha"]
+
+
 def _compliance_map(wd: Path) -> dict:
     data = read_json(wd / "validation.json", {}) or {}
     out = {}
     for row in data.get("per_file") or []:
+        if row.get("compliant") is None or not _same_file(wd / str(row.get("dir")), row):
+            continue            # no verdict, or the file has changed since
         out[str(row.get("dir"))] = {
             "verdict": "pass" if row.get("compliant") else "fail",
             "rules": list(row.get("failed_rules") or []),
@@ -1265,8 +1525,10 @@ def alt_items(app, cid) -> list[dict]:
     _per_dir, todo = _alt_map(wd)
     alt = load_alt(wd)
     sources = load_alt_sources(wd)
+    held = _held_words(wd)
     rows = []
-    for digest, entry in todo.items():
+    # Waiting ones, and those already written, so they can be read and changed.
+    for digest, entry in {**_applied(wd), **todo}.items():
         use = (entry.get("used_by") or [{}])[0]
         text = alt.get(str(digest))
         rows.append({
@@ -1275,6 +1537,7 @@ def alt_items(app, cid) -> list[dict]:
             "picture": "/api/pdf/%s/picture?hash=%s" % (cid, digest),
             "alt": text if isinstance(text, str) else "",
             "decorative": isinstance(text, str) and not text.strip(),
+            "written": str(digest) in held and str(digest) not in todo,
             "source": sources.get(str(digest)) or ("placeholder" if text is None else "claude"),
             "context": describe_context(entry),
             "file": use.get("file") or "",
@@ -1282,7 +1545,7 @@ def alt_items(app, cid) -> list[dict]:
             "used_by": len(entry.get("used_by") or []),
             "width": entry.get("width"), "height": entry.get("height"),
         })
-    rows.sort(key=lambda r: (r["file"], r["page"] or 0))
+    rows.sort(key=lambda r: (r["written"], r["file"], r["page"] or 0))
     return rows
 
 
@@ -1296,7 +1559,7 @@ def queue_groups(wd: Path) -> list[dict]:
         # "encrypted PDF - needs the password" and "...- needs re-sourcing" are
         # one defect with two tails. Group on the head, before the first dash,
         # colon or bracket, so a repeated cause reads as one thing.
-        key = re.split(r"\s+-\s+|:\s|\s\(", reason, 1)[0][:90] or reason[:90]
+        key = re.split(r"\s+-\s+|:\s|\s\(", reason, maxsplit=1)[0][:90] or reason[:90]
         g = groups.setdefault(key, {"reason": key, "severity": r.get("severity") or "review",
                                     "hint": r.get("hint") or "", "items": []})
         if r.get("severity") == "error":
@@ -1362,7 +1625,7 @@ def state(app, cid) -> dict:
     no_picture_of = _no_picture_names(alt_summary)
 
     rows = []
-    for m in (ls.get("files") or []):
+    for m in _with_homes(wd, ls.get("files") or []):
         sub = wd / str(m["id"])
         res = read_json(sub / "result.json", None)
         fixed = sub / "fixed.pdf"
@@ -1375,7 +1638,7 @@ def state(app, cid) -> dict:
             file_state = "backed up"
         elif not fixed.is_file():
             file_state = "needs a person"
-        elif push_rec:
+        elif push_rec and _is_uploaded(fixed, push_rec):
             file_state = "uploaded"
         else:
             file_state = "fixed, not uploaded"
@@ -1412,12 +1675,14 @@ def state(app, cid) -> dict:
         "fixed": sum(1 for r in rows if r["fixed_size"] is not None),
         "verified": sum(1 for r in rows if r["verify"] and r["verify"]["ok"]),
         "compliant": sum(1 for r in rows if r["compliance"]["verdict"] == "pass"),
+        "checked": sum(1 for r in rows if r["compliance"]["verdict"] != "unknown"),
         "queued": sum(1 for r in rows if r["lane"] in ("queued", "refused", "review")),
         "not_uploaded": sum(1 for r in rows if r["state"] == "fixed, not uploaded"),
         "uploaded": sum(1 for r in rows if r["state"] == "uploaded"),
         "alt_waiting": sum(r["alt"]["waiting"] for r in rows),
     }
     missing = needs(app)
+    validation = read_json(wd / "validation.json", {}) or {}
     return {
         "course_id": str(cid), "course_label": course_name(app, cid),
         "base_url": base_url(app), "kind": "pdf",
@@ -1425,7 +1690,7 @@ def state(app, cid) -> dict:
         "files": rows, "counts": counts,
         "queue": queue_groups(wd),
         "alt_summary": alt_summary, "alt_items": alt_items(app, cid),
-        "census": summarise_validation(read_json(wd / "validation.json", {}) or {}, wd),
+        "census": summarise_validation(validation, wd),
         "needs": missing,
         "can_prove": not [n for n in ("verapdf", "java") if n in missing],
         "can_ocr": "tesseract" not in missing,
@@ -1436,8 +1701,16 @@ def state(app, cid) -> dict:
                   ("files", "processed_now", "cached", "wall_seconds",
                    "per_file_avg_seconds", "jobs", "status_counts", "cancelled")},
         "busy": False,
-        "summary": _summary_sentence(counts, ls, alt_summary),
+        "summary": _summary_sentence(counts, ls, alt_summary, standard_of(validation)),
     }
+
+
+def _is_uploaded(fixed: Path, rec: dict) -> bool:
+    """Is what Canvas got from us the fixed copy as it is now? Words added to
+    it afterwards still have to go up."""
+    if rec.get("sha"):
+        return _same_file(fixed.parent, rec)
+    return rec.get("size") in (None, fixed.stat().st_size)
 
 
 def _no_picture_names(alt_summary: dict) -> dict:
@@ -1449,7 +1722,7 @@ def _no_picture_names(alt_summary: dict) -> dict:
     return out
 
 
-def _summary_sentence(counts: dict, ls: dict, alt_summary: dict) -> str:
+def _summary_sentence(counts: dict, ls: dict, alt_summary: dict, standard: str = "") -> str:
     if not ls.get("at"):
         return ("No PDFs listed yet. Refresh file list reads the course's file list; "
                 "Back up and fix downloads a copy of every PDF and repairs it here. "
@@ -1461,7 +1734,7 @@ def _summary_sentence(counts: dict, ls: dict, alt_summary: dict) -> str:
     bits = ["%s" % _plural(counts["files"], "PDF"),
             "%d fixed and verified" % counts["verified"]]
     if counts["compliant"]:
-        bits.append("%d pass PDF/UA-1" % counts["compliant"])
+        bits.append("%d pass %s" % (counts["compliant"], standard or "PDF/UA-1"))
     if counts["queued"]:
         bits.append("%d for a person" % counts["queued"])
     if counts["not_uploaded"]:
@@ -1487,7 +1760,7 @@ def hub_status(app, cid) -> dict:
     n = len(ls["files"])
     fixed = verified = queued = not_pushed = 0
     pushed = ((read_json(wd / "push.json", {}) or {}).get("files") or {})
-    for m in ls["files"]:
+    for m in _with_homes(wd, ls["files"]):
         sub = wd / str(m["id"])
         res = read_json(sub / "result.json", None)
         if not res:
@@ -1501,12 +1774,13 @@ def hub_status(app, cid) -> dict:
         if lane_of(res) in ("queued", "refused", "review"):
             queued += 1
     validation = read_json(wd / "validation.json", {}) or {}
+    passed = sum(1 for v in _compliance_map(wd).values() if v["verdict"] == "pass")
     alt = read_json(wd / "alt-summary.json", {}) or {}
     bits = ["%s" % _plural(n, "PDF")]
     if fixed:
         bits.append("%d fixed and verified" % verified)
     if validation.get("files"):
-        bits.append("%d pass PDF/UA-1" % validation.get("compliant", 0))
+        bits.append("%d pass %s" % (passed, standard_of(validation)))
     if queued:
         bits.append("%d queued for a person" % queued)
     if not_pushed:

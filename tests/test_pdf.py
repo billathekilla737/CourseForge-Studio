@@ -25,6 +25,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -307,14 +308,22 @@ class PushTest(unittest.TestCase):
             self.assertIn("originals are kept on this computer", p["sentence"])
             self.assertEqual(p["pending_alt"], [])
 
-    def test_push_refuses_while_a_prealt_remains(self):
-        """A .prealt means the post-description re-check never finished, so the
-        last thing that touched that PDF was never verified."""
+    def test_a_copy_that_was_never_re_checked_is_not_uploaded(self):
+        """A .prealt means the check after the descriptions never finished.
+        Upload finishes it first, and a file that fails goes back to its last
+        checked copy."""
         with tempfile.TemporaryDirectory() as td:
             app, wd = self._course(td, prealt=True)
-            p = core.plan(app, "101")
-            self.assertEqual(p["pending_alt"], ["week one.pdf"])
-            with self.assertRaises(core.Refused) as caught:
+            self.assertEqual(core.plan(app, "101")["pending_alt"], ["week one.pdf"])
+            core.push(app, "101", apply=True, gate=lambda *a: None)
+            self.assertEqual((wd / "11" / "fixed.pdf").read_bytes(), b"%PDF-1.4 before alt\n")
+            self.assertFalse((wd / "11" / "fixed.pdf.prealt").exists())
+
+    def test_push_refuses_when_that_check_cannot_run(self):
+        with tempfile.TemporaryDirectory() as td:
+            app, wd = self._course(td, prealt=True)
+            with mock.patch.object(core, "verify_after_alt", lambda *a: []), \
+                    self.assertRaises(core.Refused) as caught:
                 core.push(app, "101", apply=True, gate=lambda *a: None)
             self.assertIn("mid-description", str(caught.exception))
             self.assertEqual(app.content.uploads, [], "something was uploaded anyway")

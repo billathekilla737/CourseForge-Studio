@@ -108,7 +108,7 @@ def run(args, cfg) -> int:
             print("Install %s first; the PDF fixer cannot read a PDF without it."
                   % ", ".join(missing), file=sys.stderr)
             return 1
-        out = core.fix(ctx, cid, log, jobs=args.jobs, force=args.force)
+        out = core.fix(ctx, cid, log, jobs=args.jobs, force=args.force, file_ids=ids)
         st = core.state(ctx, cid)
         _print_files(st)
         _print_queue(st)
@@ -164,11 +164,11 @@ def run(args, cfg) -> int:
 
         def gate(payload, sentence, detail):
             if not cli.confirm_apply(sentence):
-                raise core.Refused(sentence)
+                raise core.Refused("Not applied.")
         try:
             out = core.push(ctx, cid, ids, apply=True, gate=gate, log=log)
         except core.Refused as exc:
-            print(str(exc) if "mid-description" in str(exc) else "Not applied.")
+            print(exc)
             return 3
         if out.get("uploaded"):
             ledger.record(ctx.course_dir(cid), "pdf", out["sentence_done"],
@@ -202,11 +202,11 @@ def run(args, cfg) -> int:
 
         def gate(payload, sentence, detail):
             if not cli.confirm_apply(sentence):
-                raise core.Refused(sentence)
+                raise core.Refused("Not applied.")
         try:
             out = core.rollback(ctx, cid, ids, apply=True, gate=gate, log=log)
-        except core.Refused:
-            print("Not applied.")
+        except core.Refused as exc:
+            print(exc)
             return 3
         if out.get("restored"):
             n = len(out["restored"])

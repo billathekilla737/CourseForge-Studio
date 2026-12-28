@@ -2,7 +2,9 @@
   "_comment": [
     "Brand palette and display font for generated course markup.",
     "restyle_html.py and courseforge_gui.py read this; override the path with",
-    "the CF_BRAND environment variable, or edit these values in place.",
+    "the CF_BRAND environment variable, or put your own copy in the per-user",
+    "folder (%APPDATA%/CourseForge-Studio/brand.json). Do not edit this one: the next",
+    "update replaces it.",
     "",
     "This controls what CourseForge WRITES. It deliberately does not control",
     "the component DETECTOR in restyle_html.classify(): that matches the",

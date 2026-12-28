@@ -108,7 +108,7 @@ class WhatItRefusesToOverwrite(Base):
         self.assertFalse(update._unsafe("top/courseforge/server.py", "top"))
 
     def test_an_archive_with_several_top_level_folders(self):
-        self.serve(archive(extra={"other/thing.py": "x\n"}))
+        self.serve(archive(extra={"other/thing.py": "x = 1\n"}))
         out = update.apply(self.cfg, self.ready(), root=self.tmp)
         self.assertFalse(out["ok"])
         self.assertFalse(out["restart"])
@@ -156,8 +156,8 @@ class WhatSurvivesAnUpdate(Base):
     def test_the_token_file_is_not_replaced(self):
         (self.tmp / "canvas.token").write_text("mine", encoding="utf-8")
         self.serve(archive(files={
-            "courseforge/__init__.py": "x\n", "courseforge/server.py": "x\n",
-            "courseforge/launcher.py": "x\n", "canvas.token": "theirs"}))
+            "courseforge/__init__.py": "x = 1\n", "courseforge/server.py": "x = 1\n",
+            "courseforge/launcher.py": "x = 1\n", "canvas.token": "theirs"}))
         out = update.apply(self.cfg, self.ready(), root=self.tmp)
         self.assertTrue(out["ok"], out["message"])
         self.assertEqual((self.tmp / "canvas.token").read_text(), "mine")
@@ -165,8 +165,8 @@ class WhatSurvivesAnUpdate(Base):
     def test_the_config_is_not_replaced(self):
         (self.tmp / "config.json").write_text('{"port": 8900}', encoding="utf-8")
         self.serve(archive(files={
-            "courseforge/__init__.py": "x\n", "courseforge/server.py": "x\n",
-            "courseforge/launcher.py": "x\n", "config.json": '{"port": 1}'}))
+            "courseforge/__init__.py": "x = 1\n", "courseforge/server.py": "x = 1\n",
+            "courseforge/launcher.py": "x = 1\n", "config.json": '{"port": 1}'}))
         out = update.apply(self.cfg, self.ready(), root=self.tmp)
         self.assertTrue(out["ok"], out["message"])
         self.assertEqual(json.loads((self.tmp / "config.json").read_text())["port"], 8900)
@@ -175,8 +175,8 @@ class WhatSurvivesAnUpdate(Base):
         (self.tmp / "data" / "734975").mkdir(parents=True)
         (self.tmp / "data" / "734975" / "draft.json").write_text("mine", encoding="utf-8")
         self.serve(archive(files={
-            "courseforge/__init__.py": "x\n", "courseforge/server.py": "x\n",
-            "courseforge/launcher.py": "x\n", "data/734975/draft.json": "theirs"}))
+            "courseforge/__init__.py": "x = 1\n", "courseforge/server.py": "x = 1\n",
+            "courseforge/launcher.py": "x = 1\n", "data/734975/draft.json": "theirs"}))
         out = update.apply(self.cfg, self.ready(), root=self.tmp)
         self.assertTrue(out["ok"], out["message"])
         self.assertEqual((self.tmp / "data" / "734975" / "draft.json").read_text(), "mine")
@@ -185,8 +185,8 @@ class WhatSurvivesAnUpdate(Base):
         (self.tmp / ".git").mkdir()
         (self.tmp / ".git" / "HEAD").write_text("ref: refs/heads/main", encoding="utf-8")
         self.serve(archive(files={
-            "courseforge/__init__.py": "x\n", "courseforge/server.py": "x\n",
-            "courseforge/launcher.py": "x\n", ".git/HEAD": "clobbered"}))
+            "courseforge/__init__.py": "x = 1\n", "courseforge/server.py": "x = 1\n",
+            "courseforge/launcher.py": "x = 1\n", ".git/HEAD": "clobbered"}))
         update.apply(self.cfg, self.ready(), root=self.tmp)
         self.assertEqual((self.tmp / ".git" / "HEAD").read_text(), "ref: refs/heads/main")
 

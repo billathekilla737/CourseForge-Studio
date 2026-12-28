@@ -1229,39 +1229,19 @@ is the one the push plan showed. The plan marks students whose rubric total
 differs from their score ("+ rubric rows (34 as graded)") and adds a note
 explaining the difference.
 
-A push writes scores into the gradebook. Whether students **see** them is a
-separate question, and Canvas answers it with the course's *posting policy*:
-
-- **Automatic** — a student sees a grade the moment it is written.
-- **Manual** — grades sit in the gradebook hidden until you press Post.
-
-The plan tells you which applies ("LANDS: hidden until you make them live"),
-and if the assignment is automatic the push dialog offers to switch it to manual
-first. That switch is the difference between "push" meaning *save* and "push"
-meaning *publish*.
+A push writes scores into the gradebook, and **students see them at once**. If
+the assignment was set in Canvas to hold new grades, the push turns that hold off.
+A grade that is already in Canvas but hidden is listed in the plan and written
+again, so it shows too. A student held back for review is not written, and
+anything Canvas already has for them stays hidden.
 
 ---
 
 ## Two machines, one gradebook
 
-Set the course to **manual posting** and Canvas becomes a save point. Push what
-you have from the home PC — half a class graded, sliders still to check — and it
-lands in the gradebook where no student can see it. Open the same assignment on
-the work PC and it is waiting for you.
-
-**Grade posting toggle.** On a course's assignment list, the header shows the
-course posting policy with a dropdown to change it. Canvas applies a course
-policy to every assignment in the course. Inside an assignment, a pill in the
-header shows the *effective* policy for that assignment (an assignment can
-override its course); click it to change just that one.
-
-Switching **to automatic** releases every hidden grade at once. The
-confirmation says so in those words before anything moves.
-
-**Make live…** is Canvas's own Post button, from here. It lists who has a grade
-in the gradebook, split into hidden and visible, and posts the hidden ones —
-for the whole assignment, or for a selection from the roster bar. **Hide again**
-is the reverse. Neither changes a score.
+Do not push half-graded work to move it to another computer: a pushed grade is
+visible to the student. Unfinished work travels through your own Canvas files
+instead (see [STATESYNC.md](STATESYNC.md)), where no student can see it.
 
 In the roster, `◌` beside a score means it is in Canvas but hidden; `●` means
 the student can see it.

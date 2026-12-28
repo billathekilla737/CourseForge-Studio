@@ -193,7 +193,7 @@ class Config:
         path = Path(path) if path else DEFAULT_CONFIG
         raw: dict = {}
         if path.is_file():
-            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
 
         cfg = cls()
         cfg._path = path
@@ -315,9 +315,13 @@ class Config:
         raw: dict = {}
         if self._path.is_file():
             try:
-                raw = json.loads(self._path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                raw = {}
+                raw = json.loads(self._path.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError) as exc:
+                # Writing now would replace the whole file with this one setting,
+                # and a lock such as "allow_canvas_writes": false would go with it.
+                raise ValueError(f"{self._path.name} could not be read ({exc}), so the setting "
+                                 "applies until you close the app and was not saved. Fix the "
+                                 "file, then set it again.") from exc
         raw.update(changes)
         raw.pop("update_token", None)
         tmp = self._path.with_suffix(".json.tmp")

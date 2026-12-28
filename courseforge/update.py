@@ -43,6 +43,8 @@ import json
 import os
 import shutil
 import subprocess
+import time
+import sys
 import tempfile
 import urllib.error
 import urllib.request
@@ -280,6 +282,13 @@ def check(cfg, root: Path | None = None) -> Status:
 
 def _guard_local_edits(status: Status, root: Path) -> bool:
     """Refuse to overwrite a checkout somebody is working in. True if safe."""
+    if is_git_checkout(root) and not head_sha(root):
+        status.can_apply = False
+        status.why_not = (
+            "This folder is a git checkout and git could not be asked whether anything "
+            "in it was changed, so it is left alone. Install git (or fix its message in "
+            "a terminal: git status), then update again.")
+        return False
     bad = dirty_files(root)
     if not bad:
         return True
@@ -547,13 +556,17 @@ def apply(cfg, status: Status, root: Path | None = None,
                     "restart": False}
 
         staged = tmpdir / top
+        log("checking that the new version starts…")
+        problem = _will_not_start(staged)
+        if problem:
+            return {"ok": False, "restart": False,
+                    "message": f"The new version does not start on this computer "
+                               f"({problem}), so nothing was changed."}
         log("putting the new files in place…")
         try:
-            count = _copy_over(staged, root, log)
-        except OSError as exc:
-            return {"ok": False, "restart": False,
-                    "message": f"Could not write the new files: {exc}. The app "
-                               f"may be half-updated; re-run the update."}
+            count = _copy_over(staged, root, log, tmpdir / "before")
+        except Rolledback as exc:
+            return {"ok": False, "restart": False, "message": str(exc)}
 
     write_stamp(root, shown)
     return {"ok": True, "restart": True,
@@ -681,23 +694,80 @@ KEEP = {"config.json", "config.local.json", "secrets.json", STAMP,
 KEEP_DIRS = {".git", "data", "__pycache__", ".venv", "venv"}
 
 
-def _copy_over(src: Path, dst: Path, log) -> int:
-    """Copy the staged tree over the install, leaving the user's own files."""
-    written = 0
-    for path in sorted(src.rglob("*")):
-        if path.is_dir():
-            continue
-        rel = path.relative_to(src)
-        if set(rel.parts) & KEEP_DIRS or rel.name in KEEP:
-            continue
-        target = dst / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Written beside the target and moved into place, so a file is never
-        # left half-written if this stops midway.
-        tmp = target.with_suffix(target.suffix + ".new")
-        shutil.copy2(path, tmp)
+class Rolledback(OSError):
+    """The copy failed; the message says what state the folder is in now."""
+
+
+def _will_not_start(staged: Path) -> str:
+    """Why the downloaded copy cannot be imported here, or "" when it can."""
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env.pop("PYTHONPATH", None)
+    try:
+        out = subprocess.run(
+            [sys.executable, "-c", "import courseforge.server"], cwd=str(staged), env=env,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc)[:200]
+    return "" if out.returncode == 0 else _last_line(out.stderr)[:200]
+
+
+def _place(src: Path, target: Path) -> None:
+    """Written beside the target and moved into place, so a file is never left
+    half-written."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_suffix(target.suffix + ".new")
+    try:
+        shutil.copy2(src, tmp)
+        for wait in (0.1, 0.3, 0.6):
+            try:
+                os.replace(tmp, target)
+                return
+            except PermissionError:         # held open for a moment
+                time.sleep(wait)
         os.replace(tmp, target)
-        written += 1
-        if written % 40 == 0:
-            log(f"{written} files…")
-    return written
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _copy_over(src: Path, dst: Path, log, before: Path) -> int:
+    """Copy the staged tree over the install, leaving the user's own files.
+
+    All or nothing: every file about to change is copied to `before` first,
+    and one that cannot be written puts all of them back. A mix of old and new
+    modules may not import, and then not even the updater opens.
+    """
+    todo = []
+    for path in sorted(src.rglob("*")):
+        rel = path.relative_to(src)
+        if path.is_dir() or set(rel.parts) & KEEP_DIRS or rel.name in KEEP:
+            continue
+        todo.append(rel)
+    touched: list = []
+    try:
+        for rel in todo:
+            if (dst / rel).exists():
+                (before / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst / rel, before / rel)
+        for rel in todo:
+            touched.append(rel)
+            _place(src / rel, dst / rel)
+            if len(touched) % 40 == 0:
+                log(f"{len(touched)} files…")
+    except OSError as exc:
+        stuck = []
+        for rel in reversed(touched):
+            try:
+                if (before / rel).exists():
+                    _place(before / rel, dst / rel)
+                else:
+                    (dst / rel).unlink(missing_ok=True)
+            except OSError:
+                stuck.append(str(rel))
+        if stuck:
+            raise Rolledback(f"The new files could not be written ({exc}), and these could "
+                             f"not be put back: {_shown(stuck)}. Re-run the update before "
+                             "closing this window.") from exc
+        raise Rolledback(f"The new files could not be written ({exc}). The version you had "
+                         "is back in place and nothing changed.") from exc
+    return len(todo)

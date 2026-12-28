@@ -105,7 +105,7 @@ class TheApp(unittest.TestCase):
     def make(self, details, broken=()):
         reads = []
 
-        def schedule_item(course_id, assignment_id):
+        def schedule_item(course_id, assignment_id, fresh=False):
             reads.append((course_id, assignment_id))
             if (course_id, assignment_id) in broken:
                 raise RuntimeError("Canvas said 404")

@@ -57,7 +57,8 @@ def brand_palette(path: str | Path | None = None) -> set[str]:
     """Every colour in brand.json, plus the style guide's fixed accents that are
     not brand choices (the pill fill, the alert border, the safe link blue)."""
     import os
-    candidates = [path, os.environ.get("CF_BRAND"),
+    from ..config import user_dir
+    candidates = [path, os.environ.get("CF_BRAND"), user_dir() / "brand.json",
                   Path(__file__).resolve().parent.parent / "brand.json"]
     hexes: set[str] = set()
     for cand in candidates:

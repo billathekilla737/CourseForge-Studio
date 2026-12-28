@@ -27,6 +27,7 @@ import json
 import re
 import shutil
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,27 @@ def safe_id(value) -> str:
     if not _ID.match(text):
         raise ValueError(f"{text!r} is not a course or assignment id")
     return text
+
+
+class Unreadable(RuntimeError):
+    """A saved file is there and cannot be read. Never the same as "empty":
+    saving over it would erase what it holds."""
+
+
+# OneDrive, antivirus and a reader on another thread each hold a file for a
+# moment on Windows. Half a second in all, then it is a real failure.
+_WAITS = (0.02, 0.05, 0.1, 0.15, 0.2)
+
+
+def _patiently(act):
+    for wait in _WAITS:
+        try:
+            return act()
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+            raise
+        except OSError:
+            time.sleep(wait)
+    return act()
 
 
 class Store:
@@ -120,17 +142,48 @@ class Store:
         return path
 
     # ------------------------------------------------------------ primitives
-    def read(self, path: Path, default: Any = None) -> Any:
-        try:
-            return json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return default
+    def read(self, path: Path, default: Any = None, strict: bool = False) -> Any:
+        """The saved value, or `default` when there is no such file.
 
-    def write(self, path: Path, payload: Any) -> Path:
+        `strict` is for anything that is read, changed and saved again. A file
+        that is locked or damaged then raises instead of reading as empty; a
+        damaged one is first looked for in the copy kept beside it.
+        """
+        try:
+            return json.loads(_patiently(lambda: path.read_text(encoding="utf-8")))
+        except (FileNotFoundError, NotADirectoryError):
+            return default
+        except OSError as exc:
+            if not strict:
+                return default
+            raise Unreadable(f"{path.name} is in use by another program, so nothing "
+                             "was changed. Try again in a moment.") from exc
+        except ValueError as exc:
+            if not strict:
+                return default
+            try:
+                return json.loads(path.with_suffix(path.suffix + ".bak").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                raise Unreadable(f"{path.name} is damaged and there is no good copy of "
+                                 f"it, so nothing was changed. It is in {path.parent.name}.") from exc
+
+    def write(self, path: Path, payload: Any, keep: bool = False) -> Path:
+        """Save, never leaving a half-written file. `keep` leaves the version
+        before this one beside it as .bak."""
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-        tmp.replace(path)          # atomic-ish: never leave a half-written draft
+        tmp = path.with_name(f"{path.name}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+            if keep and path.is_file():
+                try:
+                    old = path.read_bytes()
+                    json.loads(old)
+                    path.with_suffix(path.suffix + ".bak").write_bytes(old)
+                except (OSError, ValueError):
+                    pass            # not worth failing the save over
+            _patiently(lambda: tmp.replace(path))
+        finally:
+            tmp.unlink(missing_ok=True)
         return path
 
     def read_text(self, path: Path, default: str = "") -> str:
@@ -176,22 +229,22 @@ class Store:
     def extracted(self, course_id, assignment_id) -> dict:
         """extracted.json, its saved paths pointed at where the folders are now."""
         adir = self.assignment_dir(course_id, assignment_id)
-        raw = self.read(adir / "extracted.json", {}) or {}
+        raw = self.read(adir / "extracted.json", {}, strict=True) or {}
         return folders.rebase(raw, adir, course_id, assignment_id,
                               folders.student_dirs(adir / "files"))
 
     def save_extracted(self, course_id, assignment_id, extracted: dict) -> None:
         with self._lock:
-            self.write(self.assignment_dir(course_id, assignment_id) / "extracted.json", extracted)
+            self.write(self.assignment_dir(course_id, assignment_id) / "extracted.json", extracted, keep=True)
 
     # --------------------------------------------------------------- drafts
     def draft(self, course_id, assignment_id) -> dict:
-        return self.read(self.assignment_dir(course_id, assignment_id) / "draft.json", {}) or {}
+        return self.read(self.assignment_dir(course_id, assignment_id) / "draft.json", {}, strict=True) or {}
 
     def save_draft(self, course_id, assignment_id, draft: dict) -> dict:
         with self._lock:
             draft["updated_at"] = datetime.now().isoformat(timespec="seconds")
-            self.write(self.assignment_dir(course_id, assignment_id) / "draft.json", draft)
+            self.write(self.assignment_dir(course_id, assignment_id) / "draft.json", draft, keep=True)
             return draft
 
     def update_student(self, course_id, assignment_id, user_id, **changes) -> dict:

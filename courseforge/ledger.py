@@ -74,9 +74,7 @@ def read(course_dir: Path, limit: int = 50, area: str | None = None) -> list[dic
 def today_counts(course_dir: Path) -> dict:
     """{"writes": n} for the current local day, for the hub's stat strip."""
     today = datetime.now().date().isoformat()
-    n = sum(1 for r in read(course_dir, limit=10_000)
-            if str(r.get("at", "")).startswith(today) or
-            _local_day(r.get("at")) == today)
+    n = sum(1 for r in read(course_dir, limit=10_000) if _local_day(r.get("at")) == today)
     return {"writes": n}
 
 

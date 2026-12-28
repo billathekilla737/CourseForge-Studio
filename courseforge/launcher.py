@@ -8,20 +8,54 @@ Run with pythonw.exe (or the bundled .vbs) so no console appears.
 """
 from __future__ import annotations
 
+import os
 import queue
 import socket
 import sys
 import threading
-import tkinter as tk
+import traceback
 import webbrowser
 from pathlib import Path
-from tkinter import font as tkfont
-from tkinter import messagebox
 
-from . import __version__, blender, llm, update
-from .canvas import CanvasClient
-from .config import APP_DIR, Config
-from .server import build_server
+
+def startup_failed(exc: BaseException) -> Path | None:
+    """Say why the window never came. Under pythonw a traceback goes nowhere,
+    so a missing package looked like a double-click that did nothing."""
+    base = Path(os.environ.get("APPDATA") or Path.home() / ".config") / "CourseForge-Studio"
+    log: Path | None = base / "startup-error.log"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+        log.write_text("".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+                       encoding="utf-8")
+    except OSError:
+        log = None
+    text = f"CourseForge Studio could not start.\n\n{type(exc).__name__}: {exc}"
+    if isinstance(exc, ImportError):
+        text += "\n\nA package may be missing. In the app's folder, run:\n    pip install -e .[pdf]"
+    if log:
+        text += f"\n\nDetails: {log}"
+    try:
+        import ctypes
+        ctypes.windll.user32.MessageBoxW(None, text, "CourseForge Studio", 0x10)
+    except (ImportError, AttributeError, OSError):
+        print(text, file=sys.stderr) if sys.stderr else None
+    return log
+
+
+try:
+    import tkinter as tk
+    from tkinter import font as tkfont
+    from tkinter import messagebox
+
+    from . import __version__, blender, llm, update
+    from .canvas import CanvasClient
+    from .config import APP_DIR, Config
+    from .server import build_server
+except Exception as exc:  # noqa: BLE001
+    if __name__ == "__main__":
+        startup_failed(exc)
+        sys.exit(1)
+    raise
 
 BG = "#1c2026"
 CARD = "#232830"
@@ -46,6 +80,8 @@ class Launcher:
         self.thread: threading.Thread | None = None
         self.events: queue.Queue = queue.Queue()
         self.quitting = False
+        self.updating = False
+        self.app = None
         self.update_status = update.Status()
 
         self.root = tk.Tk()
@@ -174,6 +210,7 @@ class Launcher:
             return
         try:
             self.server, _app = build_server(self.cfg)
+            self.app = _app
         except OSError as exc:
             self._set_state(BAD, "Could not start")
             self.canvas_lbl.config(text=f"Port {self.cfg.port} is unavailable: {exc}", fg=BAD)
@@ -338,11 +375,15 @@ class Launcher:
             go.config(state="disabled", text="Updating\u2026")
             close.config(state="disabled")
 
+            self.updating = True
+
             def work() -> None:
                 try:
                     out = update.apply(self.cfg, status, log=say)
                 except Exception as exc:  # noqa: BLE001
                     out = {"ok": False, "message": f"The update failed: {exc}"}
+                finally:
+                    self.updating = False
                 self.root.after(0, lambda: (close.config(state="normal"), finish(out)))
             threading.Thread(target=work, daemon=True).start()
 
@@ -355,6 +396,11 @@ class Launcher:
         old ones because Python read them at import. Only a new process picks
         the update up, so the button that says restart has to actually do it.
         """
+        self.on_close(then=self._start_again)
+
+    def _start_again(self) -> None:
+        """Runs once this copy has let go of the port. Started any earlier, the
+        new copy could find the port taken and settle for no server at all."""
         import subprocess
         try:
             exe = sys.executable
@@ -368,22 +414,23 @@ class Launcher:
             messagebox.showerror(
                 "CourseForge Studio",
                 f"Could not start the new copy automatically:\n\n{exc}\n\n"
-                f"Close this window and open CourseForge Studio again.")
-            return
-        self.on_close()
+                f"Open CourseForge Studio again yourself.")
 
-    def on_close(self) -> None:
+    def on_close(self, then=None) -> None:
+        """Ask first, stop after: Cancel has to leave everything running."""
         if self.quitting:
             return
-        killed = 0
-        try:
-            killed = llm.shutdown_all()
-        except Exception:  # noqa: BLE001
-            pass
-        if killed and not messagebox.askokcancel(
-            "Grading in progress",
-            f"{killed} student{'s' if killed != 1 else ''} still being graded.\n\n"
-            "Quit anyway? Scores already saved are kept; the rest can be re-run.",
+        if self.updating:
+            messagebox.showinfo("Update in progress",
+                                "The new files are being put in place. This window can "
+                                "close as soon as that is done.")
+            return
+        busy = self.app.jobs.active() if self.app is not None else []
+        if busy and not messagebox.askokcancel(
+            "Work in progress",
+            "Still running: " + ", ".join(busy) + ".\n\n"
+            "Quit anyway? Anything being written to Canvas may stop partway. "
+            "Scores already saved are kept; the rest can be run again.",
         ):
             return
 
@@ -405,7 +452,7 @@ class Launcher:
                     mod.shutdown_all()
                 except Exception:  # noqa: BLE001
                     pass
-            self.root.after(0, self.root.destroy)
+            self.root.after(0, lambda: (then() if then else None, self.root.destroy()))
 
         threading.Thread(target=stop, daemon=True).start()
 
@@ -413,9 +460,9 @@ class Launcher:
         self.root.mainloop()
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, cfg: Config | None = None) -> int:
     try:
-        cfg = Config.load()
+        cfg = cfg or Config.load()
     except Exception as exc:  # noqa: BLE001
         root = tk.Tk(); root.withdraw()
         messagebox.showerror("CourseForge Studio", f"Could not load configuration:\n\n{exc}")
@@ -425,4 +472,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        code = main()
+    except Exception as exc:  # noqa: BLE001
+        startup_failed(exc)
+        code = 1
+    sys.exit(code)

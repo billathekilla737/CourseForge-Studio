@@ -53,6 +53,14 @@ LOOKS = ("clean", "hybrid", "rich")
 
 
 def _default_brand_path():
+    # The per-user copy first: an update replaces everything in the app folder.
+    try:
+        from courseforge.config import user_dir
+        mine = str(user_dir() / "brand.json")
+        if os.path.isfile(mine):
+            return mine
+    except ImportError:
+        pass                    # run on its own, outside the app
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                         "brand.json")
 

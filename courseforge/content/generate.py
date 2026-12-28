@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import llm
+from ..config import user_dir
 from ..style import HUMANIZE_RULES
 from . import check_quiz, check_style
 from .paths import BuildDir
@@ -49,7 +50,7 @@ FIXED_ACCENTS = {"pill_fill": "#0E2C54", "alert_border": "#f3c2c8", "link": "#15
 
 
 def load_brand(path: str | os.PathLike | None = None) -> dict:
-    candidates = [path, os.environ.get("CF_BRAND"),
+    candidates = [path, os.environ.get("CF_BRAND"), user_dir() / "brand.json",
                   Path(__file__).resolve().parent.parent / "brand.json"]
     for cand in candidates:
         if not cand:

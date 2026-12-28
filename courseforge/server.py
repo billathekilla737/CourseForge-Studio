@@ -35,6 +35,7 @@ from . import (accommodations, areas, audit, blender, browse, confirm, folders, 
 from .canvas import CanvasClient, CanvasError
 from . import config
 from .config import Config
+from . import store
 from .store import Store, safe_id
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
@@ -52,6 +53,24 @@ def api_host_allowed(host: str, port: int) -> bool:
     """True when Host is exactly this process's loopback address and port."""
     got = (host or "").strip().lower()
     return got in (f"127.0.0.1:{int(port)}", f"localhost:{int(port)}")
+
+
+def raised_by_us(exc: BaseException) -> bool:
+    """Was this written here, for a person, rather than thrown by a library?
+
+    A job that failed with "Nothing was selected to write about." reached the
+    page as "RuntimeError". The message is shown when our own code raised it.
+    """
+    if type(exc).__name__ in PLAIN_ERRORS or isinstance(exc, (PermissionError, CanvasError)):
+        return True
+    if type(exc) not in (RuntimeError, ValueError, TimeoutError) \
+            and not isinstance(exc, (llm.ClaudeError, store.Unreadable)):
+        return False
+    tb = exc.__traceback__
+    while tb is not None and tb.tb_next is not None:
+        tb = tb.tb_next
+    here = str(Path(__file__).resolve().parent)
+    return tb is not None and tb.tb_frame.f_code.co_filename.startswith(here)
 
 
 def student_file_response(name: str, download: bool = False) -> tuple[str, bool]:
@@ -292,7 +311,8 @@ JOB_KEEP_COUNT = 200
 class Jobs:
     """In-memory registry of background jobs."""
 
-    def __init__(self):
+    def __init__(self, data_dir: Path | str | None = None):
+        self.data_dir = data_dir            # where a failure is written down
         self._jobs: dict[str, dict] = {}
         self._lock = threading.Lock()
 
@@ -310,6 +330,18 @@ class Jobs:
                 over -= 1
         for job_id in stale:
             self._jobs.pop(job_id, None)
+
+    # What a person is told is still going when they close the window. A sync or
+    # a pull only reads, and starts again by itself.
+    _QUIET = ("sync", "pull", "list", "refresh", "scan", "fetch", "state", "plan")
+
+    def active(self) -> list[str]:
+        """The running jobs worth asking about before the app closes."""
+        with self._lock:
+            kinds = [str(j.get("kind") or "work") for j in self._jobs.values()
+                     if j.get("state") == "running"]
+        return sorted({k.replace(".", " ").replace("-", " ") for k in kinds
+                       if not any(k.lower().split(".")[-1].startswith(q) for q in self._QUIET)})
 
     def running(self, key: str) -> str | None:
         """The id of the running job started with this key, if there is one."""
@@ -357,12 +389,13 @@ class Jobs:
         leaves things consistent when it does. Most jobs make no such promise:
         a push stopped halfway would leave Canvas and this machine disagreeing.
         """
-        existing = self.running(key)
-        if existing:
-            return existing
         job_id = uuid.uuid4().hex[:12]
         now = time.time()
         with self._lock:
+            # Looked up and added under one lock, or two clicks both start.
+            for job in self._jobs.values() if key else ():
+                if job.get("key") == key and job.get("state") == "running":
+                    return job["id"]
             self._sweep(now)
             self._jobs[job_id] = {"id": job_id, "kind": kind, "state": "running",
                                   "log": [], "items": {}, "updated": now, "key": key,
@@ -396,8 +429,8 @@ class Jobs:
             except Exception as exc:  # noqa: BLE001
                 # A refusal an area wrote for a person to read is shown as
                 # written; the class name is for the log, not the page.
-                traceback.print_exc()
-                plain = type(exc).__name__ in PLAIN_ERRORS or isinstance(exc, PermissionError)
+                log_server_error(exc, self.data_dir)
+                plain = raised_by_us(exc)
                 with self._lock:
                     self._jobs[job_id].update(state="error",
                                               error=str(exc) if plain else type(exc).__name__,
@@ -458,7 +491,7 @@ class App:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.store = Store(cfg.data)
-        self.jobs = Jobs()
+        self.jobs = Jobs(cfg.data_dir)
         # Per-launch key the browser sends as X-Studio-Key. Not the Canvas token
         # and not the Assistant hook secret; it only proves the request came
         # from the page this process served.
@@ -585,7 +618,7 @@ class App:
                 "/users/self/profile", attempts=1, timeout=8))
             out["canvas"] = {"ok": True, "name": me.get("name"), "id": me.get("id")}
         except Exception as exc:  # noqa: BLE001
-            out["canvas"] = {"ok": False, "error": str(exc).splitlines()[0][:300]}
+            out["canvas"] = {"ok": False, "error": _public_error(exc)}
         return out
 
     def check_claude(self) -> dict:
@@ -644,7 +677,7 @@ class App:
         except Exception as exc:  # noqa: BLE001
             # A new computer has no courses.json, so this call is the whole
             # first screen. Say what Canvas did, instead of a bare exception name.
-            line = str(exc).splitlines()[0].strip()[:300]
+            line = _public_error(exc)
             raise RuntimeError(
                 line or "Could not read your courses from Canvas."
             ) from exc
@@ -819,7 +852,9 @@ class App:
                 (entry.get("comment") or "").replace("\n", " "),
             ])
         csv_path = adir / "grades.csv"
-        csv_path.write_text(buf.getvalue(), encoding="utf-8-sig")
+        # Bytes: the csv module already ended each line, and text mode on Windows
+        # would add a second return, which Excel shows as an empty row.
+        csv_path.write_bytes(buf.getvalue().encode("utf-8-sig"))
         json_path = adir / "grades.json"
         json_path.write_text(json.dumps(draft, indent=2, ensure_ascii=False), encoding="utf-8")
         rows = len(draft.get("students", {}))
@@ -865,7 +900,7 @@ class App:
             for uid in (only or list(entries)):
                 if (entries.get(str(uid)) or {}).get("curve"):
                     self.store.update_student(course_id, assignment_id, uid,
-                                              curve=None)
+                                              curve=None, final_total=None)
                     cleared.append((extracted.get(str(uid)) or {}).get("name", uid))
             self._refresh_totals(course_id, assignment_id)
             return {"ok": True, "removed": cleared,
@@ -1317,6 +1352,7 @@ class App:
             self.cfg.base_url = host
 
         # Drop the cached client so the next call uses the new token.
+        self._me_id = None                 # a new token can be a different account
         self._client = None
         self._doctor = None
         return {
@@ -1396,6 +1432,7 @@ class App:
     def schedule_refresh(self, term: str | None = None,
                          log=lambda *_a, **_k: None) -> dict:
         """Refetch every dated assignment for one term, straight from Canvas."""
+        self._item_cache.clear()
         courses = self.store.courses() or self.client.courses(self.cfg.enrollment_types)
         self.store.save_courses(courses)
         term = term or self.default_term()
@@ -1450,7 +1487,7 @@ class App:
     def announce_draft(self, course_id, assignment_id, extra: str = "",
                        log=lambda *_a, **_k: None) -> dict:
         """Draft a reminder announcement for one assignment. Writes nothing."""
-        detail = self.schedule_item(course_id, assignment_id)
+        detail = self.schedule_item(course_id, assignment_id, fresh=True)
         item = dict(detail)
         item["course_label"] = detail.get("course_label")
         text = htmlclean.clean(detail.get("description") or "", self.cfg.base_url)
@@ -1591,7 +1628,8 @@ class App:
 
         def one(index: int, target: dict) -> None:
             try:
-                detail = self.schedule_item(target["course_id"], target["assignment_id"])
+                detail = self.schedule_item(target["course_id"], target["assignment_id"],
+                                            fresh=True)
             except Exception as exc:  # noqa: BLE001
                 # One unreadable assignment must not cost the week; the page
                 # says which ones were left out.
@@ -2524,17 +2562,18 @@ class App:
             cache[key] = policy
         return policy
 
-    def schedule_item(self, course_id, assignment_id) -> dict:
+    def schedule_item(self, course_id, assignment_id, fresh: bool = False) -> dict:
         """One assignment's own page: the description, as Canvas has it now.
 
         Fetched on demand rather than cached with the schedule. A term's
         descriptions run to hundreds of kilobytes of HTML, they are the thing
         most likely to have been edited since the last sync, and this is the
         moment the instructor is actually reading one. The result is kept for
-        the life of the process so flicking between items is instant.
+        the life of the process so flicking between items is instant, until the
+        schedule is refreshed. Anything that writes to students passes `fresh`.
         """
         key = (str(course_id), str(assignment_id))
-        if key in self._item_cache:
+        if key in self._item_cache and not fresh:
             return self._item_cache[key]
 
         raw = self.client.assignment(course_id, assignment_id)
@@ -2835,7 +2874,7 @@ class App:
     @staticmethod
     def push_payload(course_id, assignment_id, planned: list[dict], mode: str,
                      justifications: bool, force: bool) -> dict:
-        """What a push confirmation is bound to: the grades, and the words."""
+        """What a push confirmation is bound to: the grades and the words."""
         return {"course_id": str(course_id),
                 "assignment_id": str(assignment_id),
                 "grades": sorted([str(i["user_id"]), i.get("score")]
@@ -3042,7 +3081,8 @@ class App:
         else:
             self._gate("push", payload,
                        f"Write {len(planned)} grade(s) to Canvas. Students will "
-                       "be able to see them."
+                       "be able to see them, and any hold on new grades for this "
+                       "assignment is turned off."
                        + (" " + self._late_clear_note(planned)[1]
                           if any(i.get("clear_late") for i in planned) else ""),
                        confirm_token, what="posting grades")
@@ -3100,11 +3140,13 @@ class App:
                         n_hidden += 1
             except Exception as exc:  # noqa: BLE001
                 failed.append({**item, "error": str(exc)})
+            # Saved as each one lands, through the store because a timed pull may
+            # have run meanwhile: closing the app halfway used to forget which
+            # grades and comments had already gone.
+            if item["user_id"] in settled:
+                self.store.update_student(course_id, assignment_id, item["user_id"],
+                                          **settled[item["user_id"]])
 
-        # Write through the store rather than saving the snapshot taken before
-        # the network calls: a timed pull may have run in the meantime.
-        for uid, changes in settled.items():
-            self.store.update_student(course_id, assignment_id, uid, **changes)
         with self.store.lock:
             fresh = self.store.extracted(course_id, assignment_id)
             for uid, fields in canvas_side.items():
@@ -3114,21 +3156,10 @@ class App:
 
         log(f"pushed {len(posted)}, failed {len(failed)}")
 
-        # Post anything just written, and any score already in the gradebook
-        # that an older hold kept invisible. One step, the students in this push.
+        # Post what was just written, which is what the plan listed. Nobody
+        # else's: a student held back for review stays unseen.
         shown = 0
         ids = [str(item["user_id"]) for item in posted]
-        scope = {str(u) for u in only} if only else None
-        for uid, info in extracted.items():
-            uid = str(uid)
-            if scope is not None and uid not in scope:
-                continue
-            if not isinstance(info, dict):
-                continue
-            if info.get("canvas_score") is None or info.get("canvas_posted_at"):
-                continue
-            if uid not in ids:
-                ids.append(uid)
         if ids:
             log(f"showing {len(ids)} grade(s) to students")
             try:
@@ -3562,7 +3593,7 @@ class App:
                 if unread is None or scope != "all":
                     raise
                 unread.append({"course_id": cid, "course_label": label,
-                               "error": str(exc).splitlines()[0][:200]})
+                               "error": _public_error(exc)[:200]})
                 log(f"{label}: could not be read")
                 continue
             for quiz in quizzes:
@@ -3713,16 +3744,15 @@ def make_handler(app: App):
             return keys_match(got, expected)
 
         def _allow_api(self, method: str, parts: list, body: dict) -> bool:
-            """Host + key for /api. GET /api/health is open. The Assistant hook
+            """Host + key for /api. GET /api/health needs no key. The Assistant hook
             may skip the browser key when body.secret is this launch's hook secret."""
-            is_health = method == "GET" and parts[1:] == ["health"]
-            if is_health:
-                return True
             if not api_host_allowed(self.headers.get("Host") or "", self._listen_port()):
                 self._json({"error": "This request did not target the CourseForge "
                                      "Studio server on this machine, so it was "
                                      "refused."}, 403)
                 return False
+            if method == "GET" and parts[1:] == ["health"]:
+                return True
             is_permission = method == "POST" and parts[1:] == ["assistant", "permission"]
             if is_permission and self._hook_secret_ok(body):
                 return True
@@ -3812,6 +3842,8 @@ def make_handler(app: App):
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(length))
             self.send_header("Accept-Ranges", "bytes")
+            if ctype != "application/pdf":        # the browser's PDF reader needs scripts
+                self.send_header("Content-Security-Policy", "sandbox")
             if partial:
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             if download:
@@ -3830,12 +3862,18 @@ def make_handler(app: App):
                             break
                         self.wfile.write(chunk)
                         left -= len(chunk)
-            except (BrokenPipeError, ConnectionResetError):
+            except ConnectionError:
                 pass          # the player seeked away mid-send; nothing to do
 
         def _json(self, obj, code: int = 200):
             self._send(code, json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"),
                        "application/json; charset=utf-8")
+
+        def _too_long(self) -> bool:
+            try:
+                return int(self.headers.get("Content-Length") or 0) > MAX_BODY_BYTES
+            except ValueError:
+                return False
 
         def _body(self) -> dict:
             try:
@@ -3845,7 +3883,11 @@ def make_handler(app: App):
             # Nothing the page sends is more than a few hundred kilobytes; a
             # length past this is a mistake or a hostile client, and reading
             # it would pin a thread and the memory it asks for.
-            if length <= 0 or length > MAX_BODY_BYTES:
+            if length > MAX_BODY_BYTES or self.headers.get("Transfer-Encoding"):
+                # Left unread, the rest would be taken for the next request.
+                self.close_connection = True
+                return {}
+            if length <= 0:
                 return {}
             try:
                 return json.loads(self.rfile.read(length).decode("utf-8"))
@@ -3908,6 +3950,11 @@ def make_handler(app: App):
             refresh = query.get("refresh", ["0"])[0] in ("1", "true")
 
             if not parts or parts[0] != "api":
+                # The page carries the key, so it answers to this machine's own
+                # name only: a site can point its name at 127.0.0.1.
+                if not api_host_allowed(self.headers.get("Host") or "", self._listen_port()):
+                    return self._json({"error": "This request did not target the CourseForge "
+                                                "Studio server on this machine."}, 403)
                 if not parts or parts == ["index.html"]:
                     return self._serve_index()
                 return super().do_GET()
@@ -4007,6 +4054,8 @@ def make_handler(app: App):
             url = urlparse(self.path)
             parts = [p for p in url.path.strip("/").split("/") if p]
             body = self._body()
+            if self._too_long():
+                return self._json({"error": "That is more than this app accepts at once."}, 413)
 
             if len(parts) < 2 or parts[0] != "api":
                 return self._json({"error": "unknown endpoint"}, 404)
@@ -4340,7 +4389,7 @@ def _within(seconds: float, fn):
 
 def _public_error(exc: BaseException) -> str:
     """The one line the page can show. The type name alone hid a Canvas failure."""
-    line = str(exc).splitlines()[0].strip()
+    line = (str(exc).strip().splitlines() or [""])[0].strip()
     name = type(exc).__name__
     if not line or line == name:
         return name
@@ -4349,7 +4398,8 @@ def _public_error(exc: BaseException) -> str:
 
 class ThreadedServer(ThreadingMixIn, HTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows this option lets a second copy share the port, not reuse it.
+    allow_reuse_address = os.name != "nt"
 
 
 def build_server(cfg: Config) -> tuple[ThreadedServer, App]:
@@ -4359,7 +4409,11 @@ def build_server(cfg: Config) -> tuple[ThreadedServer, App]:
 
 
 def serve(cfg: Config) -> None:
-    server, _app = build_server(cfg)
+    try:
+        server, _app = build_server(cfg)
+    except OSError as exc:
+        raise SystemExit(f"Port {cfg.port} is in use ({exc}). CourseForge Studio may already "
+                         f"be running: http://127.0.0.1:{cfg.port}") from None
     _app.start_browse_refresh()
 
     # Keeps Canvas current for anything already being carried between machines.

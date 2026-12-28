@@ -632,14 +632,14 @@ def fetch_file(app, conversation_id, key: str):
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", asset.get("name") or "file").strip(".-")[:80] or "file"
     dest = root / ("%s-%s-%s" % (safe_cid, key, stem))
     app.client.download(asset["url"], dest)
-    mime = asset.get("mime") or ""
-    if not mime or mime == "application/octet-stream":
-        mime = _kind_mime(asset.get("name") or "", asset.get("kind") or "file")
-    download = asset.get("kind") == "file"
-    return dest, mime or "application/octet-stream", asset.get("name") or "file", download
+    # The type comes from the name and never from Canvas, which repeats what the
+    # sender declared: "essay.pdf" sent as XML ran its script in this app.
+    mime = _kind_mime(asset.get("name") or "")
+    return dest, mime, asset.get("name") or "file", mime == "application/octet-stream"
 
 
-def _kind_mime(name: str, kind: str) -> str:
+def _kind_mime(name: str) -> str:
+    """What may be shown in the page, by extension. Anything else is a download."""
     ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
     known = {
         "png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
@@ -648,12 +648,7 @@ def _kind_mime(name: str, kind: str) -> str:
         "mov": "video/quicktime", "mp3": "audio/mpeg", "m4a": "audio/mp4",
         "wav": "audio/wav", "ogg": "audio/ogg",
     }
-    if ext in known:
-        return known[ext]
-    return {
-        "image": "image/jpeg", "video": "video/mp4", "audio": "audio/mpeg",
-        "pdf": "application/pdf",
-    }.get(kind, "application/octet-stream")
+    return known.get(ext, "application/octet-stream")
 
 
 def out_people(t: "Thread") -> list[dict]:

@@ -1192,7 +1192,8 @@ def push_all(app, course_id, dry_run: bool = True, comment_mode: str = "selected
     app._gate("push-all",  # noqa: SLF001  the same gate every write goes through
               {"course_id": str(course_id), "assignments": payloads},
               f"Write {n_write} grade(s) across {len(payloads)} assignment(s) to "
-              "Canvas. Students will be able to see them.",
+              "Canvas. Students will be able to see them, and any hold on new grades "
+              "for these assignments is turned off.",
               confirm_token, what="posting grades")
 
     done = []

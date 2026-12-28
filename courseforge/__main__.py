@@ -227,9 +227,9 @@ def cmd_record(cfg: Config, course: str, verify: bool, sync: bool,
     from now may be an administrator with the data folder and no Studio.
     """
     from pathlib import Path
-    from . import audit
+    from . import audit, folders
     root = (Path(cfg.data) if course in ("", "account")
-            else Path(cfg.data) / str(course))
+            else folders.under(Path(cfg.data), course))
     where = "the account-wide record" if course in ("", "account") else f"course {course}"
     print(f"CourseForge Studio record -- {where}\n")
     info = audit.summary(root)
@@ -393,7 +393,7 @@ def main(argv: list[str] | None = None) -> int:
                           args.student, args.limit)
     if args.command == "gui":
         from .launcher import main as gui_main
-        return gui_main()
+        return gui_main(cfg=cfg)
     if args.command in (None, "serve"):
         serve(cfg)
         return 0

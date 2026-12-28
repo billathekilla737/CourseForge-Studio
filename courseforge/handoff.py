@@ -133,12 +133,21 @@ def fingerprint(payload) -> str:
 GRADED_FIELDS = ("scores", "total", "comment", "rationales", "flags", "source",
                  "needs_human", "needs_human_reason", "human_ok", "curve",
                  "confidence", "total_only", "model")
+# The instructor's own choices about a student. Added to the fingerprint only
+# when set, so work that never used them keeps the hash it was sent with.
+CHOICE_FIELDS = ("late_share", "post_comment")
+
+
+def _graded(entry: dict) -> dict:
+    out = {k: entry.get(k) for k in GRADED_FIELDS if k in entry}
+    out.update({k: entry[k] for k in CHOICE_FIELDS if entry.get(k) is not None and entry[k] is not False})
+    return out
 
 
 def grading_fingerprint(draft: dict, instructions: str = "") -> str:
     """A hash of the work itself: scores, comments, rationales, review marks."""
     students = {
-        uid: {k: entry.get(k) for k in GRADED_FIELDS if k in entry}
+        uid: _graded(entry)
         for uid, entry in sorted((draft.get("students") or {}).items())
     }
     return fingerprint({
@@ -152,7 +161,7 @@ def grading_fingerprint(draft: dict, instructions: str = "") -> str:
 def student_prints(draft: dict) -> dict:
     """Each student's own fingerprint, kept beside `sent_hash` so a later look
     can say who changed and not only that something did."""
-    return {uid: fingerprint({k: e.get(k) for k in GRADED_FIELDS if k in e})
+    return {uid: fingerprint(_graded(e))
             for uid, e in (draft.get("students") or {}).items() if isinstance(e, dict)}
 
 

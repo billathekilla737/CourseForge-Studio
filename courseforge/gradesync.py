@@ -75,6 +75,7 @@ def canvas_grade_fields(sub: dict, me_id: str | int | None) -> dict:
         "canvas_posted_at": sub.get("posted_at"),
         "canvas_grade_matches": sub.get("grade_matches_current_submission"),
         "canvas_grader_id": sub.get("grader_id"),
+        "excused": bool(sub.get("excused")),
         "canvas_rubric": rubric,
         "canvas_comment": comment,
     }
@@ -359,6 +360,8 @@ def student_still_open(info: dict, entry: dict | None = None,
     graded. Written answers scored on this computer but not pushed are open
     too: Canvas still holds only the automatic part.
     """
+    if info.get("excused"):
+        return False
     if is_resubmission(info):
         return True
     recorded = (quizgrade.written_scores_recorded(entry, info)
@@ -454,6 +457,49 @@ def open_submissions(extracted, students=None, rubric=None, possible=None) -> li
                                   rubric, possible)]
 
 
+def handed_in_since(sub: dict, info: dict) -> bool:
+    """True when Canvas has work newer than the copy read here.
+
+    A pull refreshes the gradebook side only, so without this a resubmission
+    showed as waiting while the text on this computer was still the old one,
+    and Auto-grade graded that."""
+    sent = str(sub.get("submitted_at") or "")
+    if sent and sent > str((info.get("submitted_at") if not info.get("by_comment") else "") or ""):
+        return True
+    return str(comment_work_at(sub) or "") > str(info.get("comment_work_at") or "")
+
+
+def needs_sync(extracted) -> list[str]:
+    """The students whose work here is older than what Canvas holds."""
+    return [str(uid) for uid, info in (extracted or {}).items()
+            if isinstance(info, dict) and info.get("needs_sync")]
+
+
+def _moment(value) -> datetime | None:
+    """Canvas writes UTC with a Z; this machine writes local time, no zone."""
+    try:
+        when = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return when if when.tzinfo else when.astimezone()
+
+
+def older_than_work(entry: dict | None, info: dict | None) -> bool:
+    """True when the grade here was given before the latest hand-in.
+
+    Pushing it would mark the new attempt as graded, and nobody would look at
+    it again. An approval or a hand edit made since the hand-in settles it.
+    """
+    entry, info = entry or {}, info or {}
+    if entry.get("source") == "canvas" and not entry.get("reviewed_at"):
+        return is_resubmission(info)
+    sent = max((m for m in (_moment(info.get(k)) for k in ("submitted_at", "comment_work_at"))
+                if m), default=None)
+    keys = ["graded_at", "reviewed_at"] + (["edited_at"] if entry.get("source") == "human" else [])
+    stamps = [m for m in (_moment(entry.get(k)) for k in keys) if m]
+    return bool(sent and stamps) and max(stamps) < sent
+
+
 def work_status(sub: dict, assignment: dict | None = None) -> str | None:
     """The `status` an extracted entry carries for one Canvas submission row.
 
@@ -480,15 +526,28 @@ def pull_grades(cfg: Config, client: CanvasClient, store: Store,
     One paged submissions call; no attachments are downloaded, so this is cheap
     enough to run on a timer while the workspace is open.
     """
-    extracted = store.extracted(course_id, assignment_id)
-    if not extracted:
+    if not store.extracted(course_id, assignment_id):
         raise RuntimeError("Nothing synced for this assignment yet -- run Sync first.")
-    for sub in client.submissions(course_id, assignment_id):
-        uid = str(sub.get("user_id"))
-        if uid in extracted:
-            extracted[uid].update(canvas_grade_fields(sub, me_id))
-    store.save_extracted(course_id, assignment_id, extracted)
-    out = merge_canvas_grades(store, course_id, assignment_id, extracted)
+    asked_at = _now()
+    rows = list(client.submissions(course_id, assignment_id))
+    # Read again after the wait on the network, and kept locked until it is
+    # saved: a sync that finished meanwhile was overwritten with the old copy.
+    with store.lock:
+        extracted = store.extracted(course_id, assignment_id)
+        entries = store.draft(course_id, assignment_id).get("students") or {}
+        for sub in rows:
+            uid = str(sub.get("user_id"))
+            info = extracted.get(uid)
+            if info is None:
+                continue
+            if str((entries.get(uid) or {}).get("pushed_at") or "") > asked_at:
+                continue        # pushed since; this row is from before that
+            info.update(canvas_grade_fields(sub, me_id))
+            if handed_in_since(sub, info):
+                info["needs_sync"] = True
+        store.save_extracted(course_id, assignment_id, extracted)
+        out = merge_canvas_grades(store, course_id, assignment_id, extracted)
+    out["needs_sync"] = needs_sync(extracted)
     out.update(posting_state(extracted))
     out["pulled_at"] = _now()
     return out

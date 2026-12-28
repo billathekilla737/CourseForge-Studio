@@ -787,6 +787,9 @@ class App:
             "extracted": extracted,
             # Who Auto-grade grades unless Regrade graded is ticked.
             "to_grade": waiting,
+            # Graded before the latest hand-in; a push holds these.
+            "outdated": [uid for uid, e in (draft.get("students") or {}).items()
+                         if curve.is_scored(e) and gradesync.older_than_work(e, extracted.get(uid))],
             "instructions": self.store.instructions(course_id, assignment_id),
             "late_policy": policy,
             "late_waiver": latepolicy.waives_everyone(
@@ -818,6 +821,22 @@ class App:
         grade, _ready = targets(self.store.extracted(course_id, assignment_id), draft,
                                 self.store.assignment_dir(course_id, assignment_id))
         return grade
+
+    def sync_newer(self, course_id, assignment_id, picked, log) -> bool:
+        """Fetch work handed in since the last sync, before it is graded from
+        the old copy. `picked` limits it to those students; None is anyone.
+        True when it did, so the caller can ask again who is waiting."""
+        newer = gradesync.needs_sync(self.store.extracted(course_id, assignment_id))
+        if not newer or (picked and not set(newer) & {str(u) for u in picked}):
+            return False
+        log(f"{len(newer)} student(s) have handed in work since the last sync; fetching it")
+        kept = self.store.draft(course_id, assignment_id).get("large_downloads")
+        out = grader.sync_assignment(self.cfg, self.client, self.store, course_id, assignment_id,
+                                     log, me_id=self.me_id, large=kept or "ask")
+        if isinstance(out, dict) and out.get("download_check"):
+            raise RuntimeError("The new work is a large download. Press Sync, answer the question "
+                               "there, then grade.")
+        return True
 
     def export(self, course_id, assignment_id) -> dict:
         adir = self.store.assignment_dir(course_id, assignment_id)
@@ -1063,6 +1082,7 @@ class App:
             # A rubric score by hand replaces a breakdown-less total pulled
             # from Canvas.
             changes["total_only"] = False
+            changes["last_error"] = None
         draft = self.store.update_student(course_id, assignment_id, user_id, **changes)
         entry = draft["students"][str(user_id)]
         # The curve and the syllabus late dock sit on top of the earned score.
@@ -1159,7 +1179,10 @@ class App:
         use the course's own rule from the syllabus.
         """
         saved = draft.get("late_policy") or {}
-        if saved and not saved.get("canvas_applies") and saved.get("kind") != "canvas":
+        # "None" is asked again: it can be a syllabus that could not be read on
+        # the day, and a rule read since must not be ignored because of it.
+        if (saved and not saved.get("canvas_applies")
+                and saved.get("kind") not in (None, "none", "canvas")):
             return saved
         return self.course_late_policy(course_id)
 
@@ -1173,6 +1196,7 @@ class App:
         """
         if not policy or policy.get("canvas_applies"):
             return draft
+        policy = latepolicy.for_assignment(policy, draft.get("points_possible"))
         kind = policy.get("kind")
         if kind not in latepolicy.APPLY_KINDS:
             return draft
@@ -1194,7 +1218,8 @@ class App:
                 # A score with no late cut stays as it is. This replaces a
                 # cut Studio applied, or one Canvas was meant to take: Canvas
                 # never deducts now, so without this those rows lose nothing.
-                was_canvas = current.get("kind") == "canvas"
+                unread = current.get("kind") == "unread"
+                was_canvas = current.get("kind") == "canvas" or unread
                 if not current or current.get("waived"):
                     continue
                 if not was_canvas and kind != "percent_per_day":
@@ -1220,6 +1245,12 @@ class App:
                          if not str(f).startswith("late penalty")]
                 flags.extend(f for f in (fresh.get("flags") or [])
                              if str(f).startswith("late penalty"))
+                if unread and entry.get("needs_human"):
+                    # The hold was only about the penalty, unless more was said.
+                    why = str(entry.get("needs_human_reason") or "").replace(
+                        latepolicy.UNREAD_NOTE, "").strip()
+                    entry["needs_human_reason"] = why
+                    entry["needs_human"] = bool(why)
                 want = curve.final_total(
                     {**entry, "late_penalty": new_lp}, rubric, possible)
                 same = (
@@ -2557,8 +2588,9 @@ class App:
         except Exception as exc:  # noqa: BLE001
             # Not cached: a network blip at the first read would otherwise
             # stand for the rest of the session.
-            return latepolicy.empty(f"Could not read the syllabus: {type(exc).__name__}")
-        if policy.get("canvas_late_on") is not None:
+            return {**latepolicy.empty(f"Could not read the syllabus: {type(exc).__name__}"),
+                    "unread": True}
+        if policy.get("canvas_late_on") is not None and not policy.get("unread"):
             cache[key] = policy
         return policy
 
@@ -2900,6 +2932,36 @@ class App:
                    "deduction removed first, so the late penalty is not taken twice: "
                    "the score written is the one shown here.")
 
+    @staticmethod
+    def _hold_split_groups(planned: list[dict], skipped: list[dict], entries: dict,
+                           extracted: dict, rubric: list, possible) -> list[dict]:
+        """Canvas gives one member's grade to the whole group. When the members
+        differ here, the last one sent would decide for everybody, so none go."""
+        group_of = {str(uid): str(info.get("group_id")) for uid, info in extracted.items()
+                    if isinstance(info, dict) and info.get("group_id")}
+        scores: dict[str, set] = {}
+        for uid, entry in entries.items():
+            if group_of.get(str(uid)) and curve.is_scored(entry):
+                scores.setdefault(group_of[str(uid)], set()).add(
+                    round(curve.final_total(entry, rubric, possible), 2))
+        held = {group_of[str(s["user_id"])]: s["name"] for s in skipped
+                if group_of.get(str(s["user_id"]))
+                and curve.is_scored(entries.get(str(s["user_id"])))}
+        keep = []
+        for item in planned:
+            group = group_of.get(str(item["user_id"]))
+            why = ""
+            if group and len(scores.get(group) or ()) > 1:
+                why = ("Canvas gives the whole group one grade, and this group's members have "
+                       "different scores here: make them the same first")
+            elif group in held:
+                why = f"Canvas gives the whole group one grade, and {held[group]} is held back"
+            if why:
+                skipped.append({"user_id": item["user_id"], "name": item["name"], "why": why})
+            else:
+                keep.append(item)
+        return keep
+
     def push(self, course_id, assignment_id, dry_run: bool = True,
              only: list[str] | None = None, include_comments: bool = False,
              show: bool = False, log=lambda _m: None,
@@ -2918,6 +2980,13 @@ class App:
         that one confirmation was given. It never comes from a request body.
         Anything different now is refused, the same as a spent token.
         """
+        # A grade typed in Canvas, or pushed from the other computer, since the
+        # last pull would be overwritten without a word. Reading it first turns
+        # that into a conflict, which is held below.
+        try:
+            self.pull(course_id, assignment_id)
+        except Exception as exc:  # noqa: BLE001  the writes report their own trouble
+            log(f"could not re-read Canvas first ({_public_error(exc)})")
         draft = self.store.draft(course_id, assignment_id)
         justifications = bool(justifications)
         force = bool(force)
@@ -2929,7 +2998,9 @@ class App:
         possible = draft.get("points_possible") or 0
         # Only rows of the rubric Canvas really has get sent; see
         # canvas_criterion_ids for why this is a set and not a string test.
-        canvas_ids = canvas_criterion_ids(self.store.assignment(course_id, assignment_id))
+        assignment = self.store.assignment(course_id, assignment_id) or {}
+        canvas_ids = canvas_criterion_ids(assignment)
+        whole_or_none = assignment.get("grading_type") == "pass_fail"
 
         # Studio takes the late penalty; Canvas's automatic one never sticks.
         # Late work gets its Canvas late status cleared before the grade,
@@ -2967,6 +3038,21 @@ class App:
                 skipped.append({"user_id": uid, "name": name,
                                 "why": f"shares most of its wording with {other}: "
                                        "mark the overlap checked first"})
+            elif entry.get("conflict"):
+                skipped.append({"user_id": uid, "name": name,
+                                "why": f"Canvas holds {entry['conflict'].get('canvas_score')} from "
+                                       "somewhere else: choose Keep mine or Take Canvas first"})
+            elif (extracted.get(uid) or {}).get("excused"):
+                skipped.append({"user_id": uid, "name": name,
+                                "why": "excused in Canvas; a grade would undo that"})
+            elif gradesync.older_than_work(entry, extracted.get(uid)):
+                skipped.append({"user_id": uid, "name": name,
+                                "why": "handed in again after this was graded: re-grade it, or "
+                                       "mark it reviewed to keep this grade"})
+            elif whole_or_none and curve.final_total(entry, rubric, possible) not in (0, possible):
+                skipped.append({"user_id": uid, "name": name,
+                                "why": f"complete/incomplete in Canvas, which takes only 0 or "
+                                       f"{possible}"})
             else:
                 # The curved score is the one that counts, and the dry run has to
                 # show it: posting a number the instructor never saw would be the
@@ -3029,6 +3115,9 @@ class App:
                     item["comment"] = ""
                     item["comment_already"] = True
                 planned.append(item)
+
+        if assignment.get("group_category_id") and not assignment.get("grade_group_students_individually"):
+            planned = self._hold_split_groups(planned, skipped, entries, extracted, rubric, possible)
 
         if dry_run:
             n_curved = sum(1 for p in planned if p.get("curved_by"))
@@ -3107,6 +3196,10 @@ class App:
                 sub = self.client.post_grade(course_id, assignment_id, item["user_id"],
                                              score=item["score"], comment=item["comment"] or None,
                                              rubric=item.get("rubric") or None)
+                kept = (sub or {}).get("entered_score") if isinstance(sub, dict) else None
+                if kept is not None and abs(float(kept) - float(item["score"])) >= 0.01:
+                    raise RuntimeError(f"Canvas kept {kept} instead of {item['score']}. "
+                                       "Check this student in the gradebook.")
                 posted.append(item)
                 now = datetime.now().isoformat(timespec="seconds")
                 # The baseline for the next pull: Canvas and this machine agree
@@ -4211,16 +4304,25 @@ def make_handler(app: App):
                             # finished ones again. Nobody picked this list by
                             # hand, so "this student" notes do not apply to it.
                             only = app.grade_waiting(cid, aid)
-                            if not only:
+                            newer = gradesync.needs_sync(app.store.extracted(cid, aid))
+                            if not only and not newer:
                                 raise ValueError(
                                     "Nobody is waiting for a grade: everyone who turned work "
                                     "in has a grade on Canvas or a draft here. Re-sync to pick "
                                     "up new work, or tick Regrade graded to grade them again.")
                             addressed = False
                         policy = app.course_late_policy(cid)
-                        job = app.jobs.start("grade", lambda log: grader.grade_assignment(
-                            app.cfg, app.store, cid, aid, only=only, progress=log,
-                            late_policy=policy, addressed=addressed), cancellable=True)
+
+                        def grade(log, only=only):
+                            auto = addressed is False
+                            if app.sync_newer(cid, aid, None if auto else only, log) and auto:
+                                only = app.grade_waiting(cid, aid)
+                                if not only:
+                                    raise RuntimeError("Nobody is waiting for a grade.")
+                            return grader.grade_assignment(
+                                app.cfg, app.store, cid, aid, only=only, progress=log,
+                                late_policy=policy, addressed=addressed)
+                        job = app.jobs.start("grade", grade, cancellable=True)
                         return self._json({"job": job})
 
                     if action == "instructions":

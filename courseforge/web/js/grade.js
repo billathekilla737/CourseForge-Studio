@@ -2983,6 +2983,14 @@ function writtenScoresRecorded(s) {
     return v != null && v !== '';
   });
 }
+/* Graded before the latest hand-in (gradesync.older_than_work). The push holds
+   it until it is graded again or marked reviewed. */
+function outdatedGrade(s) {
+  return !!(s && S.ws && (S.ws.outdated || []).includes(String(s.user_id)));
+}
+function reviewStands(s, e) {
+  return !!(e.human_ok && !outdatedGrade(s) && !overlapHeld(s.user_id).length);
+}
 /* A blank answer scored 0 is not a review hold. A real answer the model
    refused to grade still is, and that one stays on the to-grade list. */
 function reviewHold(s) {
@@ -3061,6 +3069,9 @@ function applyPullStatus(r) {
     setStatus(`${c} conflict${c === 1 ? '' : 's'} with Canvas — see the Conflicts filter${tail} · ${liveLine}`, 'err');
   } else if (open) {
     setStatus(`${open} still to grade · written answers are not in the posted score · ${liveLine}`, 'err');
+  } else if ((r.needs_sync || []).length) {
+    const m = r.needs_sync.length;
+    setStatus(`${m} student${m === 1 ? ' has' : 's have'} new work in Canvas · press Sync to read it`, 'err');
   } else if (n) {
     setStatus(`pulled ${n} grade${n === 1 ? '' : 's'} from Canvas · ${liveLine}`, 'ok');
   } else {
@@ -5120,7 +5131,7 @@ function lateShareOf(e) {
   if (raw == null || !isFinite(+raw)) return 100;
   return Math.max(0, Math.min(100, Math.round(+raw / 10) * 10));
 }
-const LATE_KINDS = ['percent_per_day', 'percent_per_hour', 'flat_percent', 'none_accepted'];
+const LATE_KINDS = ['percent_per_day', 'points_per_day', 'percent_per_hour', 'flat_percent', 'none_accepted'];
 /* The late-penalty slider under the score. Only for late work. The rule comes
    from the server first: a draft graded while Canvas took the penalty still
    has "canvas" saved in it, and Studio takes that penalty itself now. */
@@ -5168,17 +5179,16 @@ function wholePoints(n) {
 }
 function finalOf(e) {
   if (!isScored(e)) return null;
-  let value;
-  if (e.final_total != null) value = +e.final_total;
-  else {
-    const off = lateOff(e);
-    value = off ? (+e.total - off) : +e.total;
-  }
+  // Worked out by the server, rounding included.
+  if (e.final_total != null) return +e.final_total;
+  const off = lateOff(e);
+  const value = off ? (+e.total - off) : +e.total;
   const curved = e.curve && (e.curve.flat || (e.curve.by_criterion
     && Object.keys(e.curve.by_criterion).length));
   if (!curved && (e.total_only || (e.source === 'canvas' && !lateOff(e)))) return value;
   const top = +(S.ws.draft || {}).points_possible || 0;
   const whole = wholePoints(value);
+  if (off && whole >= wholePoints(value + off)) return value;    // the cut would round away
   return top && whole > top && value <= top ? top : whole;
 }
 function earnedOf(e) { return isScored(e) ? e.total : null; }
@@ -6074,6 +6084,15 @@ function renderDetail() {
     html += `<div class="callout bad" style="margin-bottom:14px"><b>Claude flagged this for you.</b>
       ${esc(e.needs_human_reason || 'It could not grade this fairly.')}</div>`;
   }
+  if (outdatedGrade(s)) {
+    html += `<div class="callout bad" style="margin-bottom:14px"><b>Handed in again after this was
+      graded.</b> The score below is for the earlier work, so a push leaves it out. Re-grade it, or
+      mark it reviewed to keep this score.</div>`;
+  }
+  if (e.last_error) {
+    html += `<div class="callout" style="margin-bottom:14px"><b>The last re-grade did not finish</b>
+      (${esc(fmtDate(e.last_error.at))}), so the earlier grade was kept. ${esc(e.last_error.why || '')}</div>`;
+  }
   html += overlapBox(s) + watchingBox(s) + notesBox(s);
 
   if (e.conflict) {
@@ -6120,10 +6139,10 @@ function renderDetail() {
       ${overlapLevel(s.user_id) ? `<button class="btn ovBtn ${esc(overlapLevel(s.user_id).level)}" id="btnSide"
         title="Their work beside ${esc(overlapMatchName(overlapLevel(s.user_id)))}'s, matching wording highlighted">Overlap check: ${
         esc(overlapMatchName(overlapLevel(s.user_id)))}</button>` : ''}
-      ${e.needs_human || e.human_ok || overlapHeld(s.user_id).length ? `<button class="btn" id="btnReviewOne"
-        title="${(e.human_ok && !overlapHeld(s.user_id).length) ? 'Put the review flag back'
+      ${e.needs_human || e.human_ok || outdatedGrade(s) || overlapHeld(s.user_id).length ? `<button class="btn" id="btnReviewOne"
+        title="${reviewStands(s, e) ? 'Put the review flag back'
           : 'Clears the review block, and any overlap flag, so this can be pushed'}">${
-        (e.human_ok && !overlapHeld(s.user_id).length) ? 'Un-mark reviewed' : 'Mark reviewed'}</button>` : ''}
+        reviewStands(s, e) ? 'Un-mark reviewed' : 'Mark reviewed'}</button>` : ''}
       ${s.status === 'unsubmitted' ? `<button class="btn" id="btnRemindOne"
         title="Send this student a Canvas message about the missing work">Remind this student</button>` : ''}
       <a class="btn" target="_blank" rel="noopener" href="${sgUrl(s.user_id)}">SpeedGrader ↗</a>
@@ -6240,7 +6259,7 @@ function renderDetail() {
   if (remindOne) remindOne.onclick = () =>
     openRemind(S.ids.courseId, S.ids.assignmentId, [String(s.user_id)]);
   const one = $('#btnReviewOne');
-  if (one) one.onclick = () => doMarkReviewed(!(e.human_ok && !overlapHeld(s.user_id).length), [String(s.user_id)]);
+  if (one) one.onclick = () => doMarkReviewed(!reviewStands(s, e), [String(s.user_id)]);
   $('#btnAsk').onclick = () => openAsk(s);
   $('#btnNote').onclick = () => openNote(s);
   const ovMatches = overlapHeld(s.user_id);

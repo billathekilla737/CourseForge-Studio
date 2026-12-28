@@ -52,6 +52,8 @@ class _App:
     def course_late_policy(self, course_id):
         return None
 
+    sync_newer = server.App.sync_newer
+
 
 class AutoGradeTakesTheWaiting(unittest.TestCase):
     def setUp(self):

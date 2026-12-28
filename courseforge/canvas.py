@@ -296,7 +296,7 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
 
     def submissions(self, course_id: int | str, assignment_id: int | str,
                     history: bool = False) -> list[dict]:
-        include = ["user", "submission_comments", "rubric_assessment"]
+        include = ["user", "submission_comments", "rubric_assessment", "group"]
         # A quiz keeps the chosen answers and the essay on the attempt, not in
         # the assignment body. The history is the only place they come back.
         if history:
@@ -344,6 +344,10 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
 
     def discussion_view(self, course_id: int | str, topic_id: int | str) -> dict:
         return self.get(f"/courses/{course_id}/discussion_topics/{topic_id}/view")
+
+    def group_discussion_view(self, group_id: int | str, topic_id: int | str) -> dict:
+        """One group's own copy of a group discussion, where its posts are."""
+        return self.get(f"/groups/{group_id}/discussion_topics/{topic_id}/view")
 
     # --------------------------------------------------------------- writing
     def post_grade(self, course_id: int | str, assignment_id: int | str, user_id: int | str,

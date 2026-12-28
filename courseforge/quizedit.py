@@ -13,7 +13,7 @@ wall clock into an instant. Nothing here guesses a timezone.
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 # field -> (kind, human label). The kind drives both the check and the wording.
 FIELDS: dict[str, tuple[str, str]] = {
@@ -173,8 +173,8 @@ def _instant(text):
     if not text:
         return None
     try:
-        return datetime.strptime(str(text)[:19].replace("Z", ""),
-                                 "%Y-%m-%dT%H:%M:%S")
+        when = datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
+        return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
     except ValueError:
         return str(text)
 

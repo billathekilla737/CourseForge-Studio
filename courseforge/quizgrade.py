@@ -177,7 +177,12 @@ def review_rows(bank: list[dict], rows: list[dict]) -> list[dict]:
         got = by_q.get(str(q.get("id"))) or {}
         kind = q.get("question_type") or ""
         manual = kind in MANUAL_TYPES
-        if manual:
+        files = [a for a in (got.get("attachment_ids") or []) if a]
+        if manual and files:
+            # It was turned in. Saying "no written answer" had it scored 0.
+            response = (html_to_text(got.get("text") or "") + "\n"
+                        + f"({len(files)} uploaded file(s): open them in SpeedGrader)").strip()
+        elif manual:
             response = html_to_text(got.get("text") or "") or "(no written answer)"
         else:
             response = _choice_text(q, got.get("answer_id")) or "(no choice recorded)"
@@ -192,6 +197,7 @@ def review_rows(bank: list[dict], rows: list[dict]) -> list[dict]:
             "points_possible": q.get("points_possible"),
             "correct": _marked(got.get("correct")),
             "manual": manual,
+            **({"files": len(files)} if manual else {}),
         })
     return [row for row in out if row["id"]]
 
@@ -206,6 +212,8 @@ def answer_is_blank(text, question: dict | None = None) -> bool:
     A file-upload question with no text may still have a file. That is not blank.
     """
     kind = str((question or {}).get("type") or "")
+    if (question or {}).get("files"):
+        return False
     if kind in ("file_upload_question", "file_upload"):
         return False
     return _BLANK_ANSWER.match(str(text or "").strip()) is not None
@@ -305,6 +313,29 @@ def needs_written(quiz_submission: dict | None, questions: list[dict],
     # The score Canvas is holding is no bigger than the automatic part,
     # so the written points are not in it yet.
     return points_possible <= 0 or score <= (points_possible - manual) + 0.05
+
+
+def uploads(entry: dict | None) -> set[str]:
+    """Ids of the questions answered with a file, which nothing here can read."""
+    return {str(q.get("id")) for q in ((entry or {}).get("quiz_review") or [])
+            if isinstance(q, dict) and q.get("manual") and q.get("files")}
+
+
+def auto_part(entry: dict) -> float | None:
+    """What Canvas scored on its own, or None when it cannot be told.
+
+    Before the written answers are marked that is the score it holds. Once they
+    are, its score has them in it, so the automatic questions are added up
+    instead. Asking a model for that row got a guess with no answers to go on.
+    """
+    quiz = entry.get("quiz") or {}
+    if not quiz.get("written_included"):
+        return float(quiz.get("auto_score") or 0)
+    points = [q.get("points") for q in entry.get("quiz_review") or []
+              if isinstance(q, dict) and not q.get("manual")]
+    if any(p is None for p in points):
+        return None
+    return round(sum(float(p) for p in points), 2)
 
 
 def fold_auto(result: dict, quiz: dict) -> dict:

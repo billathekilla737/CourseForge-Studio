@@ -197,6 +197,10 @@ def final_total(entry: dict, rubric: list[dict], possible: float | None = None) 
     if entry.get("total_only") and not curve:
         return round(total, 2)
     whole = float(whole_points(total))
+    # A cut smaller than half a point would round away: 10% off a 5-point
+    # assignment came back to 5 with the page saying a penalty was taken.
+    if dock and whole >= whole_points(min(total + dock, float(possible or total + dock))):
+        return round(total, 2)
     # An assignment worth 11.5 has no 12 to round up to.
     return min(whole, float(possible)) if possible else whole
 

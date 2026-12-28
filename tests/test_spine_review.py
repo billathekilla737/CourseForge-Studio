@@ -436,7 +436,7 @@ class LaunchFilesTests(unittest.TestCase):
         import inspect
         from courseforge import launcher
         self.assertTrue(hasattr(launcher, "Path"))
-        src = inspect.getsource(launcher.Launcher.restart)
+        src = inspect.getsource(launcher.Launcher._start_again)
         self.assertIn("Path(exe)", src)
 
 

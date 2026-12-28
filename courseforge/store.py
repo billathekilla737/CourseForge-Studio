@@ -247,6 +247,14 @@ class Store:
             self.write(self.assignment_dir(course_id, assignment_id) / "draft.json", draft, keep=True)
             return draft
 
+    def update_draft(self, course_id, assignment_id, change) -> dict:
+        """Run `change(draft)` on the draft as it is now, and save it, as one
+        step. A draft read earlier and saved later undoes any edit between."""
+        with self._lock:
+            draft = self.draft(course_id, assignment_id)
+            change(draft)
+            return self.save_draft(course_id, assignment_id, draft)
+
     def update_student(self, course_id, assignment_id, user_id, **changes) -> dict:
         """Merge changes into one student's draft entry and persist.
 
@@ -283,8 +291,24 @@ class Store:
             if keep_human and existing.get("source") in ("human", "canvas") and not quiz_finish:
                 existing.setdefault("ai", entry)
                 entries[str(user_id)] = existing
+            elif entry.get("total") is None and existing.get("total") is not None:
+                # The run failed or had nothing it could read. The grade that
+                # was there, perhaps set by hand, is not something to lose to
+                # a time-out.
+                existing["last_error"] = {
+                    "at": datetime.now().isoformat(timespec="seconds"),
+                    "why": str(entry.get("needs_human_reason") or "no score came back")}
+                entries[str(user_id)] = existing
             else:
                 entry = dict(entry)
+                if existing.get("total") is not None:
+                    entry["previous"] = {k: existing.get(k) for k in (
+                        "scores", "total", "comment", "source", "graded_at", "edited_at")}
+                # What Canvas holds has not changed because the score here did.
+                # Without these the next pull called it a conflict.
+                for key in ("synced_score", "synced_at", "pushed_at", "pushed_comment", "conflict"):
+                    if existing.get(key) is not None:
+                        entry[key] = existing[key]
                 entry["ai"] = {k: entry.get(k) for k in ("scores", "total", "comment")}
                 # A curve is the instructor's decision about the whole class, not
                 # a property of this grading run: re-grading one student must not

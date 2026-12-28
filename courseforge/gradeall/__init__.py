@@ -613,7 +613,7 @@ def drafted_for_this_attempt(entry: dict | None, info: dict | None,
     source = entry.get("source")
     if source not in ("claude", "human") or not curve.is_scored(entry):
         return False
-    if gradesync.is_resubmission(info):
+    if source == "human" and gradesync.is_resubmission(info):
         # Canvas's score belongs to an earlier attempt. If what is here is
         # that same score, it is the earlier attempt's grade too.
         synced = entry.get("synced_score")

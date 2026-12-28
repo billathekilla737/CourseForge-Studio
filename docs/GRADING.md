@@ -1235,6 +1235,12 @@ A grade that is already in Canvas but hidden is listed in the plan and written
 again, so it shows too. A student held back for review is not written, and
 anything Canvas already has for them stays hidden.
 
+The plan re-reads Canvas first and leaves some students out, saying why beside each
+name: a grade in conflict with Canvas, a student excused there, a grade given before
+the student handed in again (re-grade it, or press **Mark reviewed** to keep it),
+partial points on a complete/incomplete assignment, and a group whose members have
+different scores here, since Canvas gives the whole group one grade.
+
 ---
 
 ## Two machines, one gradebook

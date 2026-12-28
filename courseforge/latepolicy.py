@@ -35,7 +35,7 @@ LATE_HINT = re.compile(
 SYLLABUS_TITLE = re.compile(r"\bsyllabus\b|course\s+polic|late\s+work|late\s+polic", re.I)
 
 APPLY_KINDS = frozenset({
-    "percent_per_day", "percent_per_hour", "flat_percent", "none_accepted",
+    "percent_per_day", "percent_per_hour", "flat_percent", "none_accepted", "points_per_day",
 })
 
 # Custom instructions that cancel the syllabus late dock. A named student
@@ -149,15 +149,72 @@ _GRACE = re.compile(
     r"(\d+(?:\.\d+)?)\s*[- ]?(hour|hr|day)s?\s+grace",
     re.I)
 _FLOOR = re.compile(
-    r"(?:not\s+(?:to\s+)?exceed|no\s+more\s+than|maximum(?:\s+deduction)?(?:\s+of)?|"
-    r"minimum(?:\s+(?:score|grade|percent))?(?:\s+of)?)\s*"
-    r"(\d+(?:\.\d+)?)\s*(?:percent|%)",
+    r"minimum(?:\s+(?:score|grade|percent))?(?:\s+(?:of|is))?\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:percent|%)|"
+    r"not\s+(?:go\s+|fall\s+|drop\s+)?below\s+(\d+(?:\.\d+)?)\s*(?:percent|%)",
+    re.I)
+# The most that can come off, which is the other end of the scale: "maximum
+# deduction of 30%" leaves 70, and reading it as a lowest score of 30 took 70.
+_CAP = re.compile(
+    r"(?:not\s+(?:to\s+)?exceed|no\s+more\s+than|up\s+to|"
+    r"max(?:imum)?(?:\s+(?:late\s+)?(?:deduction|penalty|reduction))?(?:\s+(?:of|is))?)\s*"
+    r"(\d+(?:\.\d+)?)\s*(?:percent|%)(?!\s+(?:credit|of\s+the\s+(?:grade|points|credit)))",
     re.I)
 _MAX_DAYS = re.compile(
-    r"(?:up\s+to|after|beyond|more\s+than|longer\s+than|past)\s+"
-    r"(\d+)\s+days?|"
-    r"(?:up\s+to|after)\s+(?:one|1|a)\s+week",
+    r"(?:up\s+to|after|beyond|more\s+than|longer\s+than|past|(?<!graded )(?<!returned )within)\s+(?:the\s+)?(?:first\s+)?"
+    r"(\d+)\s*(?:calendar\s+|school\s+)?(day|week)s?\b|"
+    # "10% a day for two days, then not accepted"
+    r"\bfor\s+(?:up\s+to\s+)?(?:the\s+first\s+)?(\d+)\s*(day|week)s?\b"
+    r"(?=[^.]{0,40}\b(?:then|after\s+that|after\s+which|no\s+longer|not\s+accept|zero)\b)",
     re.I)
+_POINTS_PER_DAY = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:points?|pts?\.?)(?:\s+\w+){0,6}?\s*"
+    r"(?:per|each|every|a|/)\s*(?:calendar\s+)?day\b", re.I)
+
+_WORD_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8,
+    "nine": 9, "ten": 10, "eleven": 11, "twelve": 12, "fourteen": 14, "fifteen": 15,
+    "twenty": 20, "twenty-five": 25, "twenty five": 25, "thirty": 30, "forty": 40,
+    "fifty": 50, "sixty": 60, "seventy": 70, "seventy-five": 75, "eighty": 80}
+_NUMBER_WORD = re.compile(
+    r"\b(" + "|".join(sorted((w.replace(" ", r"\s+") for w in _WORD_NUMBERS), key=len, reverse=True))
+    + r")\b(?:\s*\(\s*\d+\s*%?\s*\))?(?=[\s-]*(?:%|percent|points?\b|pts?\b|"
+      r"(?:calendar\s+|school\s+)?(?:days?|weeks?|hours?)\b))", re.I)
+# A sentence after the late rule can go on with it ("After 3 days it is a
+# zero") or be about something else that has a percent or a day count in it.
+_GOES_ON = re.compile(
+    r"\b(?:accept\w*|zero|penalt\w+|deduct\w*|reduc\w*|credit|percent|points?|grace|"
+    r"lowest|minimum|maximum|day|days|week)\b|%", re.I)
+_OTHER_TOPIC = re.compile(
+    r"\b(?:quiz\w*|exams?|tests?|midterm|final|attendance|absen\w+|miss(?:es|ed|ing)?|"
+    r"tard(?:y|ies|iness)|participation|discussion|extra\s+credit|make-?up|plagiar\w+|"
+    r"worth|weight\w*)\b", re.I)
+
+
+def _digits(text: str) -> str:
+    """Number words written as digits, where a unit follows them."""
+    out = _NUMBER_WORD.sub(
+        lambda m: str(_WORD_NUMBERS[re.sub(r"\s+", " ", m.group(1).lower())]), text)
+    return re.sub(r"\b(after|for|within|up\s+to|beyond|past)\s+(?:a|one)\s+(day|week)\b",
+                  r"\1 1 \2", out, flags=re.I)
+
+
+def _late_sentences(plain: str) -> str:
+    """Only what the syllabus says about late work.
+
+    The rate, the window and the grace period used to be looked for in the
+    whole passage, so "Quizzes are open up to 7 days" became the late window
+    and a rule about missed classes became the late penalty.
+    """
+    kept, about_late = [], False
+    for sentence in re.split(r"(?<=[.!?;])\s+(?=[A-Z0-9(\"'])", plain):
+        if LATE_HINT.search(sentence):
+            about_late = True
+        elif not (about_late and _GOES_ON.search(sentence) and not _OTHER_TOPIC.search(sentence)):
+            about_late = False
+        if about_late:
+            kept.append(sentence)
+    return " ".join(kept)
 
 
 def empty(reason: str = "") -> dict:
@@ -167,6 +224,7 @@ def empty(reason: str = "") -> dict:
         "interval": "day",
         "grace_hours": 0.0,
         "floor_percent": 0.0,
+        "max_percent": None,
         "max_days": None,
         "canvas_applies": False,
         "summary": reason or "No late-work rule found in the syllabus.",
@@ -232,19 +290,20 @@ def _floor_percent(plain: str) -> float:
     match = _FLOOR.search(plain)
     if not match:
         return 0.0
-    return _num(match, 1)
+    return _num(match, 1, 2)
+
+
+def _max_percent(plain: str) -> float | None:
+    match = _CAP.search(plain)
+    return _num(match, 1) if match else None
 
 
 def _max_days(plain: str) -> int | None:
     match = _MAX_DAYS.search(plain)
     if not match:
         return None
-    if match.group(1):
-        try:
-            return int(match.group(1))
-        except ValueError:
-            return None
-    return 7  # "after one week"
+    number, unit = (match.group(1), match.group(2)) if match.group(1) else match.group(3, 4)
+    return int(number) * (7 if unit.lower() == "week" else 1)
 
 
 def _percent_per(plain: str) -> tuple[float, str] | None:
@@ -269,8 +328,10 @@ def parse(text: str) -> dict:
     out = empty()
     out["passage"] = extract_late_passages(plain) or plain[:1500]
     out["source"] = "syllabus"
+    plain = _late_sentences(_digits(plain)) or _digits(plain)
     out["grace_hours"] = _grace_hours(plain)
     out["floor_percent"] = _floor_percent(plain)
+    out["max_percent"] = _max_percent(plain)
     out["max_days"] = _max_days(plain)
 
     if _ACCEPTED_NO_PENALTY.search(plain) and not _percent_per(plain):
@@ -287,11 +348,17 @@ def parse(text: str) -> dict:
         bits = [f"{_fmt(percent)}% per {interval} late"]
         if out["grace_hours"]:
             bits.append(f"{_fmt(out['grace_hours'])} hour grace")
-        if out["max_days"]:
-            bits.append(f"zero after {out['max_days']} days")
-        if out["floor_percent"]:
-            bits.append(f"not below { _fmt(out['floor_percent'])}%")
-        out["summary"] = ", ".join(bits) + ", from the syllabus."
+        out["summary"] = ", ".join(bits + _limits(out)) + ", from the syllabus."
+        return out
+
+    points = _POINTS_PER_DAY.search(plain)
+    if points:
+        out["kind"] = "points_per_day"
+        out["percent"] = _num(points, 1)        # points, until the assignment is known
+        bits = [f"{_fmt(out['percent'])} points per day late"]
+        if out["grace_hours"]:
+            bits.append(f"{_fmt(out['grace_hours'])} hour grace")
+        out["summary"] = ", ".join(bits + _limits(out)) + ", from the syllabus."
         return out
 
     half = _HALF_CREDIT.search(plain)
@@ -306,7 +373,8 @@ def parse(text: str) -> dict:
                 percent = 100.0 - percent
         out["kind"] = "flat_percent"
         out["percent"] = percent
-        out["summary"] = f"{_fmt(percent)}% off if late, from the syllabus."
+        out["max_percent"] = None       # a single cut has nothing to cap
+        out["summary"] = ", ".join([f"{_fmt(percent)}% off if late"] + _limits(out)) + ", from the syllabus."
         return out
 
     if _NONE.search(plain):
@@ -317,6 +385,30 @@ def parse(text: str) -> dict:
     out["kind"] = "unknown"
     out["summary"] = "The syllabus mentions late work, but the rate was not clear."
     return out
+
+
+def _limits(rule: dict) -> list[str]:
+    bits = []
+    if rule.get("max_days"):
+        bits.append(f"zero after {rule['max_days']} day{'' if rule['max_days'] == 1 else 's'}")
+    if rule.get("max_percent"):
+        bits.append(f"at most {_fmt(rule['max_percent'])}% off")
+    if rule.get("floor_percent"):
+        bits.append(f"not below {_fmt(rule['floor_percent'])}%")
+    return bits
+
+
+def for_assignment(policy: dict | None, possible: float | None) -> dict:
+    """The course's rule as it works out on one assignment. "10 points a day"
+    is a different percent of a 20-point assignment than of a 100-point one."""
+    policy = policy or {}
+    if policy.get("kind") != "points_per_day":
+        return policy
+    if not possible:
+        return {**policy, "kind": "unknown",
+                "summary": "The late rule is in points and this assignment has no point total."}
+    return {**policy, "kind": "percent_per_day", "points_each": policy.get("percent"),
+            "percent": round(100.0 * float(policy.get("percent") or 0) / float(possible), 4)}
 
 
 def _fmt(value: float) -> str:
@@ -702,6 +794,8 @@ def full_deduction(entry: dict, earned: float, possible: float | None = None) ->
         if floor and base:
             lowest = base * floor / 100.0
             points = min(points, max(0.0, earned - lowest))
+        if lp.get("max_percent"):
+            points = min(points, base * float(lp["max_percent"]) / 100.0)
         return round(min(max(points, 0.0), earned), 2)
     units = int(lp.get("units") or 0)
     if kind == "flat_percent":
@@ -712,18 +806,35 @@ def full_deduction(entry: dict, earned: float, possible: float | None = None) ->
         return 0.0
     floor = float(lp.get("floor_percent") or 0)
     cap = max(0.0, 100.0 - floor)
+    if lp.get("max_percent"):
+        cap = min(cap, float(lp["max_percent"]))
     pct = min(max(pct, 0.0), cap)
     return round(earned * pct / 100.0, 2)
+
+
+UNREAD_NOTE = ("This work is late and the syllabus could not be read, so no late penalty was "
+               "taken. Reopen the assignment to try again.")
+UNREAD_FLAG = "late penalty not worked out"
 
 
 def attach(graded: dict, submission: dict, policy: dict | None,
            possible: float | None = None) -> dict:
     """Stamp a late_penalty on one auto-grade result. Does not change scores."""
     graded = dict(graded or {})
-    policy = policy or {}
+    policy = for_assignment(policy, possible)
     if not submission or not submission.get("late"):
         return graded
     if graded.get("total") is None:
+        return graded
+    if policy.get("unread"):
+        # Not the same as "no rule". Held, so it cannot go out at full score.
+        graded["late_penalty"] = {"kind": "unread", "applied": False, "points": 0,
+                                  "seconds": int(submission.get("seconds_late") or 0),
+                                  "summary": UNREAD_NOTE}
+        graded["needs_human"] = True
+        graded["needs_human_reason"] = " ".join(
+            t for t in (UNREAD_NOTE, graded.get("needs_human_reason")) if t)
+        graded["flags"] = [*(graded.get("flags") or []), UNREAD_FLAG]
         return graded
     seconds = int(submission.get("seconds_late") or 0)
     kind = policy.get("kind") or "none"
@@ -741,6 +852,7 @@ def attach(graded: dict, submission: dict, policy: dict | None,
         "interval": policy.get("interval") or "day",
         "grace_hours": float(policy.get("grace_hours") or 0),
         "floor_percent": float(policy.get("floor_percent") or 0),
+        "max_percent": policy.get("max_percent"),
         "max_days": policy.get("max_days"),
         "summary": policy.get("summary") or "",
         "source": policy.get("source") or "syllabus",
@@ -761,7 +873,7 @@ def attach(graded: dict, submission: dict, policy: dict | None,
         graded["late_penalty"] = lp
         return graded
     max_days = policy.get("max_days")
-    if kind == "percent_per_day" and max_days is not None:
+    if kind in ("percent_per_day", "flat_percent") and max_days is not None:
         if _after_grace(seconds, policy) / 86400.0 > float(max_days):
             lp["past_window"] = True
             lp["kind"] = "none_accepted"
@@ -801,7 +913,8 @@ def attach(graded: dict, submission: dict, policy: dict | None,
         word = "day" if days == 1 else "days"
         lp["summary"] = (
             f"{_fmt(days)} {word} late (−{_fmt(lp['points'])} pts), "
-            f"{_fmt(lp['percent'])}% of the assignment per day, from the syllabus.")
+            + (f"{_fmt(policy['points_each'])} points per day" if policy.get("points_each")
+               else f"{_fmt(lp['percent'])}% of the assignment per day") + ", from the syllabus.")
     else:
         unit = "hour" if lp["interval"] == "hour" else "day"
         lp["summary"] = (
@@ -833,6 +946,7 @@ def refresh(entry: dict, earned: float, possible: float | None = None) -> dict:
 def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
     """Syllabus (and Canvas, if it already deducts) for one course."""
     chunks: list[str] = []
+    unread = False
     try:
         course = client.course_detail(course_id, include=["syllabus_body"])
         syl = plain_html(course.get("syllabus_body") or "")
@@ -842,11 +956,13 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
         elif LATE_HINT.search(syl or ""):
             chunks.append(syl[:2500])
     except Exception:  # noqa: BLE001
-        pass
+        unread = True
     try:
         pages = client.pages(course_id)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
         pages = []
+        # A course with Pages switched off answers 404. That is an answer.
+        unread = unread or getattr(exc, "status", None) != 404
     for page in pages or []:
         title = str(page.get("title") or "")
         if not SYLLABUS_TITLE.search(title) and not LATE_HINT.search(title):
@@ -855,6 +971,7 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
         try:
             full = client.page(course_id, slug) if slug else page
         except Exception:  # noqa: BLE001
+            unread = True
             continue
         plain = plain_html(full.get("body") or "")
         passage = extract_late_passages(plain) or (
@@ -862,6 +979,10 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
         if passage:
             chunks.append(passage)
     parsed = parse("\n\n".join(chunks))
+    # Half of it unread with a clear rule in the other half is still a rule.
+    # With none, it must not be taken for a course that has none.
+    if unread and parsed.get("kind") in ("none", "unknown"):
+        parsed = {**empty("The syllabus could not be read from Canvas."), "unread": True}
 
     canvas = None
     read_failed = False
@@ -887,7 +1008,8 @@ def load(client, course_id, plain_html: Callable[[str], str]) -> dict:
                                 bool(isinstance(canvas, dict)
                                      and canvas.get("late_submission_deduction_enabled")))
     parsed["canvas_applies"] = False
-    if parsed["canvas_late_on"] and (parsed.get("kind") or "none") == "none":
+    if (parsed["canvas_late_on"] and (parsed.get("kind") or "none") == "none"
+            and not parsed.get("unread")):
         interval = str(canvas.get("late_submission_interval") or "day").lower()
         if interval not in ("day", "hour"):
             interval = "day"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from courseforge import curve, latepolicy
@@ -409,10 +410,12 @@ class OneStudentUsesTheInstructions(unittest.TestCase):
                                    "scores": {}, "total_only": True,
                                    "late_penalty": {"applied": True, "points": 4}}}})
             store.save_instructions(cid, aid, "Wave Jane's late submission.")
-            grade_assignment(Config(), store, cid, aid, only=["9"], late_policy={
-                "kind": "percent_per_day", "percent": 10, "interval": "day",
-                "summary": "10% a day",
-            })
+            with mock.patch("courseforge.grader.grade_one", return_value={
+                    "user_id": "9", "source": "claude", "total": 9, "scores": {}}):
+                grade_assignment(Config(), store, cid, aid, only=["9"], late_policy={
+                    "kind": "percent_per_day", "percent": 10, "interval": "day",
+                    "summary": "10% a day",
+                })
             entry = store.draft(cid, aid)["students"]["9"]
         self.assertNotEqual(entry.get("source"), "canvas")
         self.assertTrue(entry["late_penalty"]["waived"])

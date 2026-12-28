@@ -157,6 +157,29 @@ def _runs(shared: set, b_shingles: list, b_toks: list[str], k: int,
             for begin, end in spans[:limit]]
 
 
+RING_SAME = 0.6         # this much of two texts together is the same
+RING_MAX = 0.6          # of the class; more than this is a template, not a ring
+
+
+def _one_per_ring(masked: dict) -> list:
+    """The keys to count shared wording over: everyone, but one for each group
+    of students who turned in the same text.
+
+    Counted one by one, four copies of a paper in a class of ten made its
+    wording "everyone's", and the more students shared it the safer they were.
+    """
+    sets = {key: {sh for sh in wins if sh is not None} for key, wins in masked.items()}
+    keys, out, done = list(sets), [], set()
+    for i, a in enumerate(keys):
+        if a in done:
+            continue
+        ring = [b for b in keys[i:] if b not in done and sets[a] and (
+            b == a or len(sets[a] & sets[b]) >= RING_SAME * len(sets[a] | sets[b]))] or [a]
+        done.update(ring)
+        out += ring if len(ring) > RING_MAX * len(keys) else ring[:1]
+    return out
+
+
 def _group(wins: dict, boiler: list, k: int) -> tuple[set, dict]:
     """What the group shares, and each submission's windows with it masked out.
 
@@ -171,7 +194,7 @@ def _group(wins: dict, boiler: list, k: int) -> tuple[set, dict]:
     if len(wins) > 2:
         cap = max(2, math.ceil(0.3 * len(wins)))
         frequency: dict[tuple, int] = {}
-        for key in wins:
+        for key in _one_per_ring(masked):
             for sh in set(masked[key]):
                 if sh is not None:
                     frequency[sh] = frequency.get(sh, 0) + 1
@@ -300,6 +323,9 @@ def code_tokens(text: str, ext: str = "") -> list[tuple]:
     return out
 
 
+_FENCED = re.compile(r"\s*```[^\n`]*\n([\s\S]*?)\n?```\s*\Z")
+
+
 def code_tokens_of(entry: dict, code_ext) -> list[tuple]:
     """The code files in a submission as tokens, placed in the text that
     student_prose() returns, so a match can be drawn on it."""
@@ -307,8 +333,12 @@ def code_tokens_of(entry: dict, code_ext) -> list[tuple]:
     for label, text in _chunks(entry):
         ext = os.path.splitext(label)[1].lower()
         if ext in code_ext:
-            out.extend((tok, start + offset, end + offset)
-                       for tok, start, end in code_tokens(text, ext))
+            # Extraction puts a file between ``` lines, and a backtick opens a
+            # string in JavaScript: the whole file read as one.
+            fence = _FENCED.match(text)
+            body, at = (fence.group(1), fence.start(1)) if fence else (text, 0)
+            out.extend((tok, start + offset + at, end + offset + at)
+                       for tok, start, end in code_tokens(body, ext))
         offset += len(text) + 2
     return out
 

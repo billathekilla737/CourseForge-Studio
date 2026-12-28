@@ -13,10 +13,12 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -52,16 +54,36 @@ def owned_by(tag: str | None):
         _OWNER.tag = previous
 
 
+def _kill(proc) -> None:
+    """End a call and everything it started.
+
+    An npm install of `claude` is a script that starts node. Killing the script
+    left node running with the pipes open, so a timeout waited for the answer
+    it had given up on, and Stop stopped nothing.
+    """
+    pid = getattr(proc, "pid", None)
+    if isinstance(pid, int) and proc.poll() is None:
+        try:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], timeout=15,
+                               capture_output=True, creationflags=NO_WINDOW)
+            elif os.getpgid(pid) == pid:        # its own group, set in _invoke
+                os.killpg(pid, signal.SIGKILL)
+        except Exception:  # noqa: BLE001
+            pass
+    try:
+        proc.kill()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def stop_owned(tag: str) -> int:
     """Kill the running calls filed under `tag`, and refuse any new ones."""
     with _ACTIVE_LOCK:
         _STOPPED.add(tag)
         procs = list(_OWNED.pop(tag, ()))
     for proc in procs:
-        try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
+        _kill(proc)
     return len(procs)
 
 
@@ -70,19 +92,14 @@ def shutdown_all() -> int:
     with _ACTIVE_LOCK:
         procs = list(_ACTIVE)
     for proc in procs:
-        try:
-            proc.terminate()
-        except Exception:  # noqa: BLE001
-            pass
+        _kill(proc)
     for proc in procs:
         try:
             proc.wait(timeout=5)
         except Exception:  # noqa: BLE001
-            try:
-                proc.kill()
-            except Exception:  # noqa: BLE001
-                pass
+            pass
     return len(procs)
+
 
 # Inherited variables that make a nested `claude` misbehave.
 STRIP_ENV = (
@@ -202,16 +219,39 @@ def _media_type(start: bytes) -> str:
     return ""
 
 
+# The API refuses the whole message over one picture longer than this.
+MAX_IMAGE_SIDE = 7_900
+
+
 def _goes_as_it_is(path: Path) -> str:
     """The media type of a picture that can be sent unchanged, or "" when it
     has to be converted or shrunk first."""
     try:
-        if 0 < path.stat().st_size <= MAX_IMAGE_BYTES:
+        st = path.stat()
+        if 0 < st.st_size <= MAX_IMAGE_BYTES:
             with path.open("rb") as f:
-                return _media_type(f.read(12))
+                media = _media_type(f.read(12))
+            return media if media and _opens(str(path), st.st_mtime_ns, st.st_size) else ""
     except OSError:
         pass
     return ""
+
+
+@functools.lru_cache(maxsize=512)
+def _opens(path: str, _mtime: int, _size: int) -> bool:
+    """Whole, and small enough across. The first bytes of half a file are fine."""
+    try:
+        from PIL import Image
+    except ImportError:
+        return True
+    try:
+        with Image.open(path) as im:
+            if max(im.size) > MAX_IMAGE_SIDE:
+                return False
+            im.load()
+        return True
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _shrink_image(path: Path) -> tuple[bytes, str] | None:
@@ -307,6 +347,14 @@ def _stream_payload(prompt: str, images: list[Path], numbered: bool = False) -> 
     return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
 
 
+KEEP_NO_SESSION = "--no-session-persistence"
+_REFUSED: set[str] = set()          # flags this CLI turned out not to know
+
+
+class _NoSuchFlag(ClaudeError):
+    """Raised when this CLI build rejects a flag that can be left off."""
+
+
 class _NoPartialSupport(ClaudeError):
     """Raised when this CLI build rejects --include-partial-messages."""
 
@@ -398,17 +446,15 @@ def _consume(proc: subprocess.Popen, stdin_text: str, timeout_s: int,
         except Exception:  # noqa: BLE001  broken pipe if the CLI died early
             pass
 
-    threading.Thread(target=pump_stderr, daemon=True).start()
+    said = threading.Thread(target=pump_stderr, daemon=True)
+    said.start()
     threading.Thread(target=pump_stdin, daemon=True).start()
 
     timed_out = threading.Event()
 
     def give_up() -> None:
         timed_out.set()
-        try:
-            proc.kill()
-        except Exception:  # noqa: BLE001
-            pass
+        _kill(proc)
 
     timer = threading.Timer(timeout_s, give_up)
     timer.start()
@@ -425,6 +471,7 @@ def _consume(proc: subprocess.Popen, stdin_text: str, timeout_s: int,
     proc.wait()
     if timed_out.is_set():
         raise subprocess.TimeoutExpired(proc.args, timeout_s)
+    said.join(timeout=5)
     tracker.emit("parsing")
     return "".join(lines), "".join(stderr_parts), proc.returncode
 
@@ -444,6 +491,13 @@ def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
     # the prompt and nothing else on this disk.
     cmd = [cli_path(), "-p", "--model", model, "--tools", "",
            "--strict-mcp-config", "--setting-sources", "user"]
+    if system and cmd[0].lower().endswith((".cmd", ".bat")):
+        # cmd.exe ends a command at its first line break, which left most of
+        # the grading rules behind. An npm install on Windows is one of these.
+        prompt, system = f"{system}\n\n{prompt}", None
+    if KEEP_NO_SESSION not in _REFUSED:
+        # Or every call leaves a transcript of a student's work under ~/.claude.
+        cmd.append(KEEP_NO_SESSION)
     if images:
         cmd += ["--input-format", "stream-json"]
         stdin_text = _stream_payload(prompt, images, numbered)
@@ -463,14 +517,14 @@ def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
     proc = subprocess.Popen(
         cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", env=child_env(),
-        creationflags=NO_WINDOW,
+        creationflags=NO_WINDOW, start_new_session=os.name != "nt",
     )
     with _ACTIVE_LOCK:
         _ACTIVE.add(proc)
         if tag:
             if tag in _STOPPED:
                 # Stop landed between the check above and the launch.
-                proc.kill()
+                _kill(proc)
             else:
                 _OWNED.setdefault(tag, set()).add(proc)
     try:
@@ -480,9 +534,9 @@ def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
             out, err = proc.communicate(stdin_text, timeout=timeout_s)
             code = proc.returncode
     except subprocess.TimeoutExpired:
-        proc.kill()
+        _kill(proc)
         try:
-            proc.communicate()
+            proc.communicate(timeout=10)
         except Exception:  # noqa: BLE001
             pass
         raise ClaudeError(f"Claude timed out after {timeout_s}s. "
@@ -495,15 +549,18 @@ def _invoke(prompt: str, images: list[Path], model: str, timeout_s: int,
                 if not _OWNED[tag]:
                     _OWNED.pop(tag, None)
 
+    if KEEP_NO_SESSION in cmd and _rejected_flag(out, err, KEEP_NO_SESSION):
+        _REFUSED.add(KEEP_NO_SESSION)
+        raise _NoSuchFlag()
     if partial and on_activity and _rejected_flag(out, err):
         raise _NoPartialSupport()
     return out or "", err or "", code
 
 
-def _rejected_flag(out: str, err: str) -> bool:
-    """True if the CLI refused --include-partial-messages (older build)."""
-    text = f"{out} {err}".lower()
-    return ("include-partial-messages" in text
+def _rejected_flag(out: str, err: str, flag: str = "include-partial-messages") -> bool:
+    """True if the CLI refused a flag it is too old to know."""
+    text = f"{err} {'' if _envelope(out or '') else out}".lower()
+    return (flag.strip("-") in text
             and ("unknown option" in text or "unknown argument" in text
                  or "unrecognized" in text or "unexpected argument" in text))
 
@@ -529,13 +586,16 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
     """
     images = [Path(p) for p in (images or [])]
 
-    try:
-        out, err, code = _invoke(prompt, images, model, timeout_s, system,
-                                 on_activity, partial=True, numbered=numbered)
-    except _NoPartialSupport:
-        # Older CLI: same call, coarser updates (no per-token deltas).
-        out, err, code = _invoke(prompt, images, model, timeout_s, system,
-                                 on_activity, partial=False, numbered=numbered)
+    partial = True
+    while True:
+        try:
+            out, err, code = _invoke(prompt, images, model, timeout_s, system,
+                                     on_activity, partial=partial, numbered=numbered)
+            break
+        except _NoSuchFlag:
+            continue                    # noted in _REFUSED, so left off now
+        except _NoPartialSupport:
+            partial = False             # older CLI: same call, coarser updates
 
     stdout = (out or "").strip()
     stderr = (err or "").strip()
@@ -543,12 +603,19 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
     if code is not None and code < 0:
         raise ClaudeError("Claude was cancelled.")
 
-    if "not logged in" in (stdout + stderr).lower():
+    # Claude's answer is not searched for this: it can quote a student who wrote
+    # a login screen, and that stopped the run for the whole class.
+    envelope = _envelope(stdout)
+    if "not logged in" in (stderr + ("" if envelope else stdout)).lower() and (
+            not envelope or envelope.get("is_error")):
         raise NotLoggedIn()
     if not stdout:
         raise ClaudeError(f"Claude produced no output (exit {code}). {stderr[:400]}")
-
-    envelope = _envelope(stdout)
+    if envelope is None:
+        if code or stdout.lstrip().startswith(('{"type"', '[{"type"')):
+            # Its log up to where it died, which read as the answer.
+            raise ClaudeError(f"Claude stopped before it answered (exit {code}). {stderr[:400]}")
+        envelope = {"result": stdout, "is_error": False}
 
     if envelope.get("is_error"):
         message = str(envelope.get("result") or stderr or "unknown error")
@@ -570,17 +637,24 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
     )
 
 
-def _envelope(stdout: str) -> dict:
+def _envelope(stdout: str) -> dict | None:
     """Pull the result envelope out of either output format.
 
     `--output-format json` prints one object. `--output-format stream-json`
     prints one JSON object per line; the last one with type "result" is the
-    envelope, and it carries the same keys we already read.
+    envelope, and it carries the same keys we already read. None when the call
+    printed no result at all.
     """
     try:
-        return json.loads(stdout)
+        whole = json.loads(stdout)
     except json.JSONDecodeError:
-        pass
+        whole = None
+    if isinstance(whole, list):
+        whole = next((o for o in reversed(whole)
+                      if isinstance(o, dict) and o.get("type") == "result"), None)
+        return whole
+    if isinstance(whole, dict):
+        return whole if whole.get("type", "result") == "result" else None
     envelope = None
     for line in stdout.splitlines():
         line = line.strip()
@@ -592,8 +666,7 @@ def _envelope(stdout: str) -> dict:
             continue
         if isinstance(obj, dict) and obj.get("type") == "result":
             envelope = obj
-    # Nothing parseable: treat the raw text as the answer.
-    return envelope or {"result": stdout, "is_error": False}
+    return envelope
 
 
 def parse_json(text: str) -> dict | None:

@@ -137,7 +137,10 @@ def extract(blend_path: Path, out_dir: Path, configured: str = "",
     exe = find_blender(configured)
     out_dir.mkdir(parents=True, exist_ok=True)
     stats_path = out_dir / "stats.json"
-    before = stats_path.stat().st_mtime_ns if stats_path.is_file() else None
+    # Anything still here when Blender stops was made by this run. Left in
+    # place, the last attempt's report was read back as this one's.
+    for old in ("stats.json", "contact.png", "model.glb", *(f"view_{v}.png" for v in VIEW_ORDER)):
+        (out_dir / old).unlink(missing_ok=True)
 
     cmd = [exe, "-b", str(blend_path), "--factory-startup", "--disable-autoexec",
            "--python", str(SCRIPT), "--", "--out", str(out_dir)]
@@ -158,7 +161,7 @@ def extract(blend_path: Path, out_dir: Path, configured: str = "",
         out, _ = proc.communicate()
         # Motion is measured last, after the report and pictures are saved. If
         # this run got that far, keep them: only the motion is missing.
-        if not stats_path.is_file() or stats_path.stat().st_mtime_ns == before:
+        if not stats_path.is_file():
             raise BlenderError(
                 f"Blender did not finish within {timeout_s}s on {blend_path.name}. "
                 "The scene may be very heavy; raise blend_timeout_s or grade it by hand."
@@ -601,8 +604,6 @@ def scene_report(result: dict, filename: str) -> str:
                 bits.append("no UVs")
             elif mesh.get("uv_outside_0_1"):
                 bits.append(f"{mesh['uv_outside_0_1']} UV loops outside 0-1")
-            if mesh.get("uv_overlap_estimate"):
-                bits.append(f"UV overlap {mesh['uv_overlap_estimate']}")
             if mesh.get("shade_smooth"):
                 bits.append("shade smooth")
             if mesh.get("doubles"):
@@ -612,6 +613,10 @@ def scene_report(result: dict, filename: str) -> str:
             if mesh.get("texel_density_px_per_m") is not None:
                 bits.append(f"texel density {_n(mesh['texel_density_px_per_m'])} px/m "
                             f"({mesh.get('texel_image')})")
+            if obj.get("subdivision_lowered"):
+                low = obj["subdivision_lowered"]
+                bits.append(f"subdivision set to {low[0]} by the student, counted here at "
+                            f"{low[1]}, so its face and triangle counts are too low")
             stack = _modifier_stack(obj.get("modifiers") or [])
             if stack:
                 bits.append("stack: " + stack)
@@ -638,7 +643,8 @@ def scene_report(result: dict, filename: str) -> str:
 def looks_like_blend(path: Path) -> tuple[bool, str]:
     """Cheap header sniff so obvious garbage never launches Blender."""
     try:
-        head = path.open("rb").read(12)
+        with path.open("rb") as fh:
+            head = fh.read(12)
     except OSError as exc:
         return False, f"cannot read the file ({exc})"
     if head[:7] == b"BLENDER":
@@ -658,6 +664,12 @@ def looks_like_blend(path: Path) -> tuple[bool, str]:
 # What loses it is sync_assignment, which rebuilds extracted.json from Canvas and
 # knows nothing about parts a later step filled in. attach_cached puts them back
 # from what is already on disk.
+
+def result_name(path: Path) -> str:
+    """The folder one file's results go in. scene.blend1 is Blender's backup of
+    scene.blend, and the two used to share one."""
+    return path.stem if path.suffix.lower() == ".blend" else path.name
+
 
 def result_dir(adir: Path, uid: str, stem: str) -> Path:
     return adir / "blend" / str(uid) / stem
@@ -710,13 +722,14 @@ def apply_result(part: dict, result: dict, adir: Path, uid: str, stem: str,
     for key, src, suffix in (("sheet", out_dir / "contact.png", "sheet.png"),
                              ("model", out_dir / "model.glb", "preview.glb")):
         dest = home / f"{lead}{stem}.{suffix}"
-        if not dest.is_file() and src.is_file():
+        if src.is_file() and (not dest.is_file()
+                              or src.stat().st_mtime_ns > dest.stat().st_mtime_ns):
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(src.read_bytes())
             except OSError:
                 continue
-        if dest.is_file():
+        if dest.is_file() and src.is_file():
             served[key] = dest.relative_to(files).as_posix()
 
     # Only on animated work, so a modeling part is stored exactly as before.
@@ -748,11 +761,23 @@ def _motion_unread(result: dict) -> bool:
 
 
 def blend_parts(entry: dict):
-    """Every part of one student's submission that is a .blend file."""
-    for part in entry.get("parts") or []:
+    """Every part of one student's submission that is a .blend file, without
+    the backup Blender keeps beside one."""
+    parts = entry.get("parts") or []
+    here = {str(p.get("path") or "").lower() for p in parts}
+    for part in parts:
         path = part.get("path") or ""
+        if path.lower().endswith(".blend1") and path[:-1].lower() in here:
+            continue
         if path.lower().endswith((".blend", ".blend1")):
             yield part, Path(path)
+
+
+def _mtime(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
 
 
 def attach_cached(store, course_id, assignment_id, extracted: dict) -> int:
@@ -767,10 +792,10 @@ def attach_cached(store, course_id, assignment_id, extracted: dict) -> int:
     for uid, entry in (extracted or {}).items():
         touched = False
         for part, path in blend_parts(entry):
-            result = cached_result(result_dir(adir, str(uid), path.stem), path)
+            result = cached_result(result_dir(adir, str(uid), result_name(path)), path)
             if not result:
                 continue
-            apply_result(part, result, adir, str(uid), path.stem, path.name, path.parent)
+            apply_result(part, result, adir, str(uid), result_name(path), path.name, path.parent)
             touched = True
             found += 1
         if touched:
@@ -801,6 +826,7 @@ def process_assignment(cfg, store, course_id, assignment_id,
             continue
         for part, path in blend_parts(entry):
             targets.append((uid, entry, part, path))
+    read_from = {str(path): _mtime(path) for _, _, _, path in targets}
 
     total = len(targets)
     if not total:
@@ -815,13 +841,13 @@ def process_assignment(cfg, store, course_id, assignment_id,
     def one(job):
         uid, entry, part, path = job
         name = path.name
-        out_dir = result_dir(adir, uid, path.stem)
+        out_dir = result_dir(adir, uid, result_name(path))
         if not force:
             # Already rendered and still current: minutes of Blender saved, and
             # the part comes out identical to a freshly rendered one.
             earlier = cached_result(out_dir, path)
             if earlier and not _motion_unread(earlier):
-                apply_result(part, earlier, adir, uid, path.stem, name, path.parent)
+                apply_result(part, earlier, adir, uid, result_name(path), name, path.parent)
                 return True, f"{name}: already read, reused", True
         ok, why = looks_like_blend(path)
         if not ok:
@@ -842,7 +868,7 @@ def process_assignment(cfg, store, course_id, assignment_id,
             part["note"] = str(exc)[:400]
             return False, f"{name}: {exc}", False
 
-        data = apply_result(part, result, adir, uid, path.stem, name, path.parent)
+        data = apply_result(part, result, adir, uid, result_name(path), name, path.parent)
         return True, f"{name}: {data['stats'].get('faces', 0)} faces", False
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
@@ -864,9 +890,25 @@ def process_assignment(cfg, store, course_id, assignment_id,
 
     # Parts changed, so the derived text and the servable artifact lists must be
     # recomputed the same way sync does it.
-    for uid, entry in extracted.items():
-        refresh_entry(entry)
-    store.write(adir / "extracted.json", extracted)
+    # Blender takes minutes, and a sync can land meanwhile. Its extract stands,
+    # and each result goes only onto the very file it was read from.
+    from .grader import sync_lock
+    with sync_lock(course_id, assignment_id):
+        now = store.extracted(course_id, assignment_id) or {}
+        changed = 0
+        for uid, _entry, part, path in targets:
+            if _mtime(path) != read_from[str(path)]:
+                changed += 1
+                continue
+            for theirs in (now.get(uid) or {}).get("parts") or []:
+                if theirs.get("path") == part.get("path"):
+                    theirs.update({k: part[k] for k in ("kind", "note", "text", "data")
+                                   if k in part})
+        for entry in now.values():
+            refresh_entry(entry)
+        store.write(adir / "extracted.json", now)
+    if changed:
+        progress(f"{changed} file(s) were handed in again while Blender ran; run it again for those")
     if reused:
         progress(f"reused {reused} already-rendered file(s); "
                  f"rendered {max(0, total - reused - failed)}")

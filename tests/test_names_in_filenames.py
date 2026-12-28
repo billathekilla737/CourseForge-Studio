@@ -10,6 +10,7 @@ Names come out on the way to the model, not at the sync. That covers extracts
 saved before this, and leaves the page and the files on disk with the names the
 students gave them.
 """
+import importlib.util
 import io
 import json
 import re
@@ -84,11 +85,15 @@ class Fixture(unittest.TestCase):
         self.cfg.humanize = False
         for patch in (mock.patch.object(grader.browse, "refresh_quietly"),
                       mock.patch.object(extract.time, "sleep"),
+                      # The speech library is faked, so it doesn't have to be here.
+                      mock.patch.object(videoread, "installed", return_value=True),
                       mock.patch.object(videoread, "_transcribe", return_value=(SPEECH, "en"))):
             patch.start()
             self.addCleanup(patch.stop)
 
     def video(self):
+        if importlib.util.find_spec("av") is None:
+            self.skipTest("PyAV is not installed")
         return make_video(self.tmp / "made.mp4", seconds=2).read_bytes()
 
     def sync(self, files, comment="", in_comment=None):

@@ -121,9 +121,9 @@ KINDS: dict[str, dict] = {
                        "points and the one thing to do differently. No opening praise, "
                        "no recap of what they submitted, no sign-off. An empty comment "
                        "stays empty.",
-            "rationale": "Two or three sentences for the instructor citing the specific "
-                         "evidence the original cites. Keep every score and every "
-                         "quoted phrase.",
+            "rationale": "For the instructor's record. Keep the tier it was placed in, "
+                         "the Deductions and the Notes, every defect named in them, "
+                         "every score and every quoted phrase. About the same length.",
         },
     },
     KIND_ANSWER: {
@@ -349,6 +349,8 @@ def why_kept(original: str, rewritten, key: str = "") -> str:
     for phrase in _quotes(old):
         if phrase not in squashed:
             return "lost a quoted phrase"
+    if key.startswith("rationale") and len(old) > 160 and len(new) < len(old) * 0.6:
+        return "shrank too much"
     if len(new) > max(int(len(old) * 1.5), len(old) + 80):
         return "grew too much"
     if _DASH.search(new) and not _DASH.search(old):
@@ -618,7 +620,8 @@ def refresh(cfg=None, force: bool = False) -> dict:
     state["url"] = UPSTREAM_URL
     state["error"] = ""
     try:
-        status, body, etag = _get(UPSTREAM_URL, "" if force else str(state.get("etag") or ""))
+        status, body, etag = _get(UPSTREAM_URL, "" if force or not AUTO.is_file()
+                                  else str(state.get("etag") or ""))
         if status == 304:
             state["result"] = "unchanged"
             return state

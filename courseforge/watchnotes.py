@@ -85,10 +85,27 @@ class Book:
 
     def write(self, by_id: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        keep_damaged(self.path)
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps({"by_id": by_id}, indent=2, ensure_ascii=False),
                        encoding="utf-8")
         tmp.replace(self.path)
+
+
+def keep_damaged(path: Path) -> None:
+    """Call before writing over a book. One that is there and can't be read
+    (half synced, cut short) is set aside instead of replaced by what this
+    computer happens to hold; one that is locked stops the save."""
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return
+    except UnicodeDecodeError:
+        raw = ""
+    try:
+        json.loads(raw)
+    except ValueError:
+        path.replace(path.with_name(f"{path.name}.bad-{datetime.now():%Y%m%d-%H%M%S-%f}"))
 
 
 def merge_maps(left: dict, right: dict) -> dict:

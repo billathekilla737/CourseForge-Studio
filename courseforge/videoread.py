@@ -234,8 +234,12 @@ def _has_audio(video: Path) -> bool:
     try:
         with av.open(str(video)) as container:
             return any(s.type == "audio" for s in container.streams)
-    except Exception:                             # noqa: BLE001
-        return False
+    except Exception as exc:                      # noqa: BLE001
+        raise SoundUnread(type(exc).__name__) from exc
+
+
+class SoundUnread(Exception):
+    """There may be speech here, and this computer could not hear it."""
 
 
 def _sound(video: Path):
@@ -281,7 +285,7 @@ def _transcribe(video: Path) -> tuple[list[dict], str]:
     with _whisper_lock:
         model, sound = _model(), _sound(video)
         if not len(sound):
-            return [], ""
+            raise SoundUnread("nothing in the track could be decoded")
         segments, info = model.transcribe(sound, vad_filter=True)
         lines = [{"start": round(s.start, 1), "end": round(s.end, 1),
                   "text": s.text.strip()} for s in segments if s.text.strip()]
@@ -303,10 +307,14 @@ def read(video: Path, root: Path, progress=None) -> dict:
     duration, frames = _frames(video, FRAMES)
     sheets = _sheets(frames, folder)
     say(f"transcribing {_stamp(duration)} of audio from {video.name} on this computer")
-    transcript, language = _transcribe(video)
+    unheard = False
+    try:
+        transcript, language = _transcribe(video)
+    except SoundUnread:
+        transcript, language, unheard = [], "", True
     meta = {"sig": _sig(video), "file": video.name, "duration": round(duration, 1),
             "frames": len(frames), "sheets": sheets, "language": language,
-            "transcript": transcript}
+            "transcript": transcript, **({"sound_unread": True} if unheard else {})}
     (folder / "reading.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     return cached(video, root) or meta
 
@@ -347,7 +355,10 @@ def as_text(label: str, reading: dict, frames: str = "", limit: int = 0) -> str:
     lines, cut = spoken(reading, limit)
     if cut:
         lines.append(f"[transcript cut at {cut} for length; the video goes on]")
-    body = "\n".join(lines) if lines else "(no speech was heard in this video)"
+    body = "\n".join(lines) if lines else (
+        "(this tool could not read the sound track. There may be speech in it: do not take "
+        "points off for what would be said, and set needs_human true)"
+        if reading.get("sound_unread") else "(no speech was heard in this video)")
     return f"{head}\nTranscript of the audio:\n{body}"
 
 

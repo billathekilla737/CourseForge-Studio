@@ -141,8 +141,13 @@ def flags(motion: dict | None) -> list[str]:
 # Each check takes (motion, object row, criterion wording, student's name) and
 # returns (level, sentence), or None when the file does not settle it.
 def _wanted(wording: str, default: int) -> int:
-    found = re.search(r"\b(" + "|".join(_NUMBERS) + r"|\d+)\b", wording)
-    return _NUMBERS.get(found[1]) or int(found[1]) if found else default
+    """How many the row asks for. "Each one smaller than the last" asks for none:
+    a lone "one" counts only in front of what is being counted."""
+    for found in re.finditer(r"\b(" + "|".join(_NUMBERS) + r"|\d+)\b(?=(\s+\w+)?)", wording, re.I):
+        n = _NUMBERS.get(found[1].lower()) or int(found[1])
+        if n > 1 or re.match(r"\s+(bounce|landing|hop|clip|shot|video|time)", found[2] or "", re.I):
+            return n
+    return default
 
 
 def _long_falls(row: dict) -> list[dict]:

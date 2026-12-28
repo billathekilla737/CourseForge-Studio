@@ -43,9 +43,10 @@ def opt(args, name, default=None):
 
 
 def is_default_name(name):
-    """True for names Blender generated: Cube, Cube.001, Material.003."""
-    base = name.split(".")[0].strip().lower()
-    return base in DEFAULT_NAMES
+    """True for names Blender generated: Cube, Cube.001, Material.003. Not for
+    Light.Key, which somebody typed."""
+    base, dot, tail = name.partition(".")
+    return base.strip().lower() in DEFAULT_NAMES and (not dot or tail.isdigit())
 
 
 def rounded(v, n=4):
@@ -158,22 +159,20 @@ def mesh_stats(obj, depsgraph, trouble=None):
 
 
 def uv_stats(me):
-    """UVs outside 0-1, and a coarse overlap estimate by grid bucketing."""
+    """How many UV corners sit outside 0-1.
+
+    There used to be an overlap estimate here. It counted corners that landed
+    in one small cell, which neighbouring faces of a clean unwrap always do.
+    """
     if not me.uv_layers:
-        return {"uv_outside_0_1": 0, "uv_overlap_estimate": 0.0}
+        return {"uv_outside_0_1": 0}
     layer = me.uv_layers.active or me.uv_layers[0]
     outside = 0
-    buckets = {}
     for loop in layer.data:
         u, v = loop.uv
         if u < -1e-6 or u > 1 + 1e-6 or v < -1e-6 or v > 1 + 1e-6:
             outside += 1
-        buckets[(int(u * 64), int(v * 64))] = buckets.get((int(u * 64), int(v * 64)), 0) + 1
-    total = max(1, len(layer.data))
-    # If many loops land in the same small cell, islands are probably stacked.
-    crowded = sum(c - 1 for c in buckets.values() if c > 1)
-    return {"uv_outside_0_1": outside,
-            "uv_overlap_estimate": round(crowded / total, 3)}
+    return {"uv_outside_0_1": outside}
 
 
 # Above this many evaluated vertices the doubles search is skipped (reported as
@@ -339,6 +338,8 @@ def object_report(obj, depsgraph, trouble=None):
         "vertex_groups": len(obj.vertex_groups) if hasattr(obj, "vertex_groups") else 0,
         "materials": [ms.material.name if ms.material else None for ms in obj.material_slots],
     }
+    if obj.name in LOWERED:
+        rec["subdivision_lowered"] = list(LOWERED[obj.name])
     if obj.type == "MESH" and obj.data:
         rec["mesh"] = mesh_stats(obj, depsgraph, trouble)
         try:
@@ -498,6 +499,8 @@ def image_report():
         if img.users == 0 or img.type != "IMAGE":
             continue
         path = ""
+        # The link as the student saved it: blanked, it would look like no link.
+        saved = UNLINKED.get(img.name) or img.filepath
         try:
             path = bpy.path.abspath(img.filepath)
         except Exception:
@@ -505,8 +508,9 @@ def image_report():
         rec = {
             "name": img.name,
             "packed": bool(img.packed_file),
-            "filepath": img.filepath,
-            "missing": bool(img.filepath) and not img.packed_file and not os.path.exists(path),
+            "filepath": saved,
+            "missing": bool(saved) and not img.packed_file
+                       and (img.name in UNLINKED or not os.path.exists(path)),
         }
         # Added fields: what a texture rubric checks without asking the student.
         try:
@@ -975,6 +979,9 @@ def render_views(out_dir):
     # With strips in the video editor Blender renders the edit in place of the
     # scene, and opens every movie file the student's strips point at to do it.
     scene.render.use_sequencer = False
+    # A student's compositor would tint these, and a File Output node in it
+    # writes to whatever path was saved in the file.
+    scene.render.use_compositing = False
     # A student who set their output to video leaves image_settings restricted to
     # ("FFMPEG",), and assigning "PNG" raises TypeError. media_type, new in 5.0, is
     # what puts the still formats back on the menu.
@@ -1086,6 +1093,12 @@ def export_glb(out_dir):
     return path if os.path.exists(path) else None
 
 
+# What the student had before harden_scene changed it: {object: (theirs, ours)}
+# and {image: its saved path}.
+LOWERED = {}
+UNLINKED = {}
+
+
 def harden_scene():
     """Defuse a student file before we evaluate or render it.
 
@@ -1110,6 +1123,7 @@ def harden_scene():
             os.path.abspath(blend_dir).lower())
         if unc or outside:
             notes.append("external reference blocked: %s -> %s" % (img.name, raw))
+            UNLINKED[img.name] = raw
             try:
                 img.filepath = ""
             except Exception:
@@ -1123,6 +1137,9 @@ def harden_scene():
                         if getattr(mod, attr) > cap:
                             notes.append("clamped %s.%s.%s from %d to %d" % (
                                 obj.name, mod.name, attr, getattr(mod, attr), cap))
+                            if attr != "sculpt_levels":
+                                LOWERED[obj.name] = (max(getattr(mod, attr),
+                                                         LOWERED.get(obj.name, (0,))[0]), cap)
                             setattr(mod, attr, cap)
                     except Exception:
                         pass

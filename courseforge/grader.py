@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import threading
+import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol
@@ -18,7 +19,7 @@ from . import (audit, blender, browse, curve, folders, gradesync, humanize, late
 from .canvas import MAX_DOWNLOAD_BYTES, CanvasClient
 from .config import Config
 from .extract import (ARCHIVE_EXT, CODE_EXT, LINKED_KIND, Extracted, Submission,
-                      expand_archive, extract_submission, html_to_text,
+                      expand_archive, extract_submission, html_to_text, left_out_part,
                       rce_file_refs, reread_nameless, with_linked_media)
 from .pseudonym import Pseudonymizer
 from .store import Store
@@ -68,6 +69,12 @@ def unreadable_documents(entry: dict) -> list[str]:
             if str(label).lower().split(" (")[0].strip().endswith(DOCUMENT_EXT):
                 out.append(str(label))
     return out
+
+
+def left_out(entry: dict) -> list[str]:
+    """What a limit of this tool's kept Claude from being given."""
+    return [str(p.get("label") or "") for p in entry.get("parts") or []
+            if isinstance(p, dict) and (p.get("data") or {}).get("left_out")]
 
 
 def _file_name(name: str) -> str:
@@ -721,13 +728,21 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
         # A zipped folder of scripts is one attachment holding the whole
         # submission, so unpack it and grade the contents rather than reporting
         # "no text extractor for .zip".
+        kept_out: list[str] = []
+        zips: set[str] = set()
         for archive in [f for f in list(files) if f.suffix.lower() in ARCHIVE_EXT]:
             try:
                 # Next to the archive: the student's folder, or files/ for a
                 # zip an older sync left there flat.
                 lead = f"{uid}_" if archive.parent == adir / "files" else ""
+                short = archive.stem[:20]
+                if short.lower() in zips:       # two long names can start alike
+                    short = f"{short}{zlib.crc32(archive.stem.encode()):08x}"
+                zips.add(short.lower())
+                missed: list[str] = []
                 members = expand_archive(archive, archive.parent,
-                                         prefix=f"{lead}zip{archive.stem[:20]}_")
+                                         prefix=f"{lead}zip{short}_", left_out=missed)
+                kept_out += [f"In {archive.name}: {what}" for what in missed]
             except Exception as exc:  # noqa: BLE001
                 progress(f"  WARNING could not expand {archive.name}: {exc}")
                 failed.append(f"{archive.name} ({exc})")
@@ -745,6 +760,8 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             if part.label.startswith(f"{uid}_"):
                 part.label = part.label[len(uid) + 1:]
             part.label = re.sub(r"^(rce|comment)\w*?\d+_", "", part.label)
+        for what in kept_out:
+            parsed.add(left_out_part(what))
         for note in failed:
             # Surface download failures as an unreadable part so the UI and the
             # grading prompt both know something is missing, rather than
@@ -1075,8 +1092,30 @@ def _comment_lines(entry: dict, pseud: Pseudonymizer | None) -> list[str]:
     return lines
 
 
+CUT_MARK = "[...truncated for length...]"
+CUT_NOTE = ("NOTE - the work below was cut short by this grading tool because of its length. "
+            "The student handed in more than you can see. Do not take points off for a missing "
+            "ending or for anything the rest could hold, and say in the rationale which "
+            "criteria depend on it.")
+
+
 def _cut(work: str, limit: int = MAX_WORK_CHARS) -> str:
-    return work if len(work) <= limit else work[:limit] + "\n\n[...truncated for length...]"
+    return work if len(work) <= limit else work[:limit] + "\n\n" + CUT_MARK
+
+
+def _was_cut(entry: dict) -> bool:
+    """Did part of the writing stay behind? After read_videos, its own cut shows."""
+    text = _work_text(entry)
+    videos = any(not v["why"] for v in entry.get("videos_sent") or [])
+    return CUT_MARK in text or len(text) > MAX_WORK_CHARS * (2 if videos else 1)
+
+
+def _work_text(entry: dict) -> str:
+    body = entry.get("body_text")
+    if body is None:
+        return entry.get("text") or ""
+    said = _discussion_text(entry["discussion"]) if entry.get("discussion") else ""
+    return "\n\n".join([*_scene_reports(entry), body, said])
 
 
 def _class_pseud(cfg: Config, store: Store, course_id, extracted: dict) -> Pseudonymizer:
@@ -1261,7 +1300,10 @@ def build_prompt(assignment: dict, rubric: list[dict], entry: dict,
             else (entry.get("text") or ""))
     # read_videos has already cut the writing and the transcripts, each to its
     # own length, so neither pushes the other out here.
+    whole = len(work)
     work = _cut(work, MAX_WORK_CHARS * (2 if videos_read else 1))
+    if len(work) < whole or CUT_MARK in work:
+        lines.insert(len(lines) - 2, CUT_NOTE)
     code = _marker(work)
     lines += [f"<<<STUDENT WORK {code}>>>", work if work.strip() else "(nothing submitted)",
               f"<<<END OF STUDENT WORK {code}>>>", ""]
@@ -2127,6 +2169,22 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
         reason = ("Part of this submission could not be read: " + "; ".join(broken)
                   + ". Re-sync the assignment and re-grade before trusting this score."
                   + (" " + reason if reason else ""))
+
+    kept = left_out(entry)
+    if _was_cut(entry):
+        kept = ["the end of the writing, which is longer than one call holds", *kept]
+    if kept:
+        flags.append("not all of the work was sent to Claude")
+        needs_human = True
+        reason = ("Claude did not see all of this submission. Left out: "
+                  + "; ".join(kept[:6]) + (f"; and {len(kept) - 6} more" if len(kept) > 6 else "")
+                  + ". Look at that part before trusting this score."
+                  + (" " + reason if reason else ""))
+    unread = [str(u) for u in entry.get("unreadable") or [] if u not in kept
+              and not any(str(u) in b for b in broken)]
+    if unread:
+        flags.append("not read by Claude: " + ", ".join(unread[:3])
+                     + (f" and {len(unread) - 3} more" if len(unread) > 3 else ""))
 
     top = round(sum(float(c["points"] or 0) for c in rubric), 2)
     earned = round(sum(scores.values()), 2)
@@ -3034,7 +3092,7 @@ def _shared_text(store: Store, course_id, assignment_id, assignment: dict) -> st
 
 # Bumped when the scan records something new, so drafts measured by an
 # older build are measured again the next time they are opened.
-OVERLAP_SCAN = 4
+OVERLAP_SCAN = 5
 _LEVEL_RANK = {"red": 3, "yellow": 2, "green": 1}
 
 

@@ -169,6 +169,8 @@ class Book:
 
     def write(self, by_id: dict) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
+        from .watchnotes import keep_damaged
+        keep_damaged(self.path)
         payload = {"by_id": by_id}
         tmp = self.path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False),

@@ -95,6 +95,10 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         raise ClaudeError(f"The model declined this request. {why}".strip())
 
     text = "".join(block.text for block in response.content if block.type == "text")
+    cut = response.stop_reason == "max_tokens"
+    if cut and not expect_json:
+        raise ClaudeError("The answer ran past the length limit and was cut off. "
+                          "Ask for something shorter, or try again.")
     usage = response.usage
     price_in, price_out = PRICES.get(model_id, (0.0, 0.0))
     cost = ((usage.input_tokens or 0) * price_in + (usage.output_tokens or 0) * price_out) / 1e6
@@ -106,7 +110,7 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         on_activity({"phase": "finishing"})
     return ClaudeResult(text=text, data=data, cost_usd=cost, duration_ms=duration_ms,
                         session_id=getattr(response, "id", "") or "",
-                        repaired=bool(data is not None and how.startswith("repair")),
+                        repaired=bool(data is not None and (cut or how.startswith("repair"))),
                         parse_error=err if data is None and expect_json else "")
 
 

@@ -53,16 +53,16 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import __version__
+from . import __version__, libs
 
 API = "https://api.github.com"
 # The only repository this copy will fetch. A config.json that names anything
 # else is refused, not followed: the updater overwrites the install.
-ALLOWED_REPO = "billathekilla737/CourseForge-Studio-app"
-# The private repo this app replaced. A config.json or an old default that
-# still names it must follow the public one, not the archived repository,
-# or the launcher says "up to date" forever.
-LEGACY_REPOS = {"billathekilla737/courseforge-studio"}
+ALLOWED_REPO = "billathekilla737/CourseForge-Studio"
+# The name this repository had before. A config.json that still says it means
+# this one. Keep the old name reserved: GitHub sends it here only for as long as
+# nobody makes a new repository called that.
+LEGACY_REPOS = {"billathekilla737/courseforge-studio-app"}
 # Written into the install directory whenever an update is applied, so a folder
 # that was never a git checkout still knows which revision it is running.
 STAMP = "installed.json"
@@ -571,7 +571,13 @@ def apply(cfg, status: Status, root: Path | None = None,
     write_stamp(root, shown)
     return {"ok": True, "restart": True,
             "message": f"Updated to {shown or 'the latest version'}. "
-                       f"{count} file(s) written. Restart to run it."}
+                       f"{count} file(s) written. Restart to run it.{_libraries(root)}"}
+
+
+def _libraries(root: Path) -> str:
+    """The new version may be tested against newer libraries than are here."""
+    said = libs.sentence(libs.behind(root))
+    return "\n\n" + said if said else ""
 
 
 def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
@@ -673,7 +679,7 @@ def _apply_git(root: Path, repo: str, branch: str, sha: str, log) -> dict:
     kept = (f" {len(replaced)} file(s) changed here already matched it; a copy "
             f"of each is in {saved}." if replaced and saved else "")
     return {"ok": True, "restart": True,
-            "message": f"Updated to {after[:7]} with git.{kept} Restart to run it."}
+            "message": f"Updated to {after[:7]} with git.{kept} Restart to run it.{_libraries(root)}"}
 
 
 def _last_line(text: str) -> str:

@@ -247,6 +247,14 @@ class AMoveStillAgreesWithItself(Base):
         self.assertIn(("update", "1", "12", 9),
                       [w[:4] for w in self.client.written])
 
+        # Three days on from the date each one really had for her: the class's,
+        # her own extension's, and her section's.
+        self.assertEqual(sorted(self.client.written, key=lambda w: w[2]), [
+            ("create", "1", "10", None, {"due_at": "2026-09-12T04:59:00Z"}),
+            ("create", "1", "11", None, {"due_at": "2026-09-12T04:59:00Z"}),
+            ("update", "1", "12", 9, {"due_at": "2026-09-14T04:59:00Z"}),
+            ("create", "2", "20", None, {"due_at": "2026-09-14T04:59:00Z"})])
+
         # Two courses, three times each, and never one assignment at a time.
         self.assertEqual(len(self.client.asked("assignments_with_overrides")), 3 * 2)
         self.assertEqual(self.client.asked("assignment_overrides"), [])

@@ -320,6 +320,10 @@ class NameMap:
                 value = (row.get(field) or "").strip()
                 if len(value) >= MIN_TOKEN and value.lower() not in ALSO_WORDS:
                     whole.append((value, tag))
+                # An id is often typed without its letter or its prefix.
+                digits = max(re.findall(r"\d+", value) or [""], key=len) if field != "email" else ""
+                if len(digits) >= 7 and digits != value:
+                    whole.append((digits, tag))
             flipped = _flip(row.get("sortable_name", ""))
             if flipped:
                 whole.append((flipped, tag))

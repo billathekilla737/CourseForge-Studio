@@ -73,7 +73,7 @@ until you clear them.
 
 ## Requirements
 
-- **Python 3.10+**
+- **Python 3.11+**
 - **Claude Code CLI**, installed and logged in — <https://claude.com/claude-code>
 - A **Canvas API token** — [step 2](#2-put-your-canvas-token-in-a-file) below
 - `pip install -e .[pdf]` (the only third-party dependency; everything else is stdlib)
@@ -89,8 +89,8 @@ Three steps. The token is the only fiddly one, so it gets its own section.
 ### 1. Get the code and the one dependency
 
 ```bash
-git clone https://github.com/billathekilla737/CourseForge-Studio-app
-cd CourseForge-Studio-app
+git clone https://github.com/billathekilla737/CourseForge-Studio
+cd CourseForge-Studio
 pip install -e .[pdf]
 ```
 

@@ -18,7 +18,7 @@ from . import (audit, blender, browse, curve, folders, gradesync, humanize, late
                llm, nicknames, overlap, quizgrade, teaching, videoread, watchnotes)
 from .canvas import MAX_DOWNLOAD_BYTES, CanvasClient
 from .config import Config
-from .extract import (ARCHIVE_EXT, CODE_EXT, LINKED_KIND, Extracted, Submission,
+from .extract import (ARCHIVE_EXT, CODE_EXT, LINKED_KIND, PICTURE_FORMATS, Extracted, Submission,
                       expand_archive, extract_submission, html_to_text, left_out_part,
                       rce_file_refs, reread_nameless, with_linked_media)
 from .pseudonym import Pseudonymizer
@@ -1812,7 +1812,7 @@ def _measured(path: Path) -> str:
     won't open, or with no Pillow, and then the model looks for itself."""
     try:
         from PIL import Image
-        with Image.open(path) as im:
+        with Image.open(path, formats=PICTURE_FORMATS) as im:
             w, h = im.size
             size = f"{w} x {h} px {im.format or path.suffix.lstrip('.').upper()}"
             if max(w, h) > COUNT_COLOURS_UP_TO:

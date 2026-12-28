@@ -180,6 +180,10 @@ published or unpublished. Then
     content place --course ID --draft DRAFT_ID          # dry run
     content place --course ID --draft DRAFT_ID --apply
 
+A published quiz with no availability dates can be taken the moment it lands,
+by any student in the course. For a test, say so and suggest an "available from"
+date, or leave it unpublished.
+
 `content draft` prints the draft's id and the style check, and `content drafts
 --course ID` lists the ids again. To check an HTML file that isn't a draft:
 `content check-style page.html`. Show the draft before placing it. Prose follows `references/style-guide.md`

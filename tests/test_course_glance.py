@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import tempfile
+import time
 import unittest
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
-from courseforge import audit
+from courseforge import audit, ledger
 from courseforge.hub.routes import build_hub, local_state
 from courseforge.store import Store
 
@@ -147,6 +151,26 @@ class GlanceMatchesTheCoursePage(unittest.TestCase):
                      count=22, course_id="9")
         state = local_state(app, "9")
         self.assertEqual(state["writes_today"], 1)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "the time zone cannot be set here")
+    def test_an_evening_write_counts_today_though_utc_is_already_tomorrow(self):
+        """The ledger keeps UTC. At 11:30 pm Central that is the next date."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, True)
+        with mock.patch.dict(os.environ, TZ="America/Chicago"):
+            time.tzset()
+            self.addCleanup(time.tzset)
+
+            class Evening(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    at = datetime(2026, 9, 6, 4, 30, tzinfo=timezone.utc)
+                    return at.astimezone(tz) if tz else at.astimezone().replace(tzinfo=None)
+
+            with mock.patch.object(ledger, "datetime", Evening):
+                entry = ledger.record(root, "grade", "Pushed a score.")
+                self.assertTrue(entry["at"].startswith("2026-09-06"))
+                self.assertEqual(ledger.today_counts(root), {"writes": 1})
 
     def test_a_course_never_opened_is_not_given_a_folder(self):
         root = Path(tempfile.mkdtemp())

@@ -38,6 +38,8 @@ def register(sub) -> None:
     common(v.add_parser("describe", help="alt text (and slide titles) from Claude"))
     u = v.add_parser("push", help="apply, verify and upload over the originals")
     common(u)
+    u.add_argument("--strip-signature", action="store_true",
+                   help="pdf-text: take the signature out of a signed PDF so its text can be replaced")
     u.add_argument("--apply", action="store_true", help="really upload (dry run without it)")
     t = v.add_parser("triage", help="download every PDF and rank them worst first")
     common(t, kind_required=False)
@@ -116,6 +118,13 @@ def run(args, cfg) -> int:
         if kind.report_only:
             print(f"{kind.label} is report-only; nothing is uploaded.", file=sys.stderr)
             return 2
+        if args.strip_signature:
+            if kind.id != "pdf-text":
+                print("--strip-signature is for --kind pdf-text.", file=sys.stderr)
+                return 2
+            for it in gateway.items(app, cid, kind, ids):
+                if it.original.is_file() and (it.fixes or {}).get("map"):
+                    gateway.save_fixes(app, cid, kind, it.id, {"strip_signature": True})
         p = gateway.plan(app, cid, kind, ids, log=log)
         _print_plan(p)
         if not args.apply:

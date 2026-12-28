@@ -255,7 +255,7 @@ class PdfTextAdapter(_MapAdapter):
             src = filled
         r = mod.apply_map(str(src), fixes.get("map") or [], str(out),
                           set_author=fixes.get("set_author"), set_title=fixes.get("set_title"),
-                          update_toc=bool(fixes.get("update_toc")),
+                          update_toc=fixes.get("update_toc"),
                           allow_signed=bool(fixes.get("allow_signed")),
                           strip_signature=bool(fixes.get("strip_signature")))
         result["replace"] = r
@@ -263,7 +263,8 @@ class PdfTextAdapter(_MapAdapter):
         if r.get("refused"):
             result.update(ok=False, refused=True)
             result["problems"].append("the PDF is digitally signed; editing would invalidate "
-                                      "the signature (choose strip signature or allow signed)")
+                                      "the signature. Tick \"Remove the signature\" on the review step to "
+                                      "replace the text in an unsigned copy")
         elif not r.get("ok"):
             result["ok"] = False
             result["problems"] += r.get("problems", [])
@@ -860,6 +861,10 @@ def save_fixes(app, cid, kind: Kind, file_id, incoming: dict) -> dict:
         raise FileNotFoundError(f"{it.meta.get('display_name')} has not been fetched yet")
     with fixes_lock(it.fixes_path):
         if kind.fixes_name == "map.json":
+            # The page sends the words it changed. What else was chosen for this
+            # file (the signature, form values) stays unless it is sent too.
+            if isinstance(incoming, dict):
+                incoming = {**normalize_map(read_json(it.fixes_path)), **incoming}
             fixes = normalize_map(incoming)
             fixes["saved_at"] = now_iso()
         else:

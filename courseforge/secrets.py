@@ -109,25 +109,57 @@ def write_token(dir_path: Path, token: str) -> Path:
     token = clean(token)
     if not plausible(token):
         raise TokenError("That does not look like a Canvas token.")
-    dir_path.mkdir(parents=True, exist_ok=True)
-    if IS_WINDOWS:
-        path = dir_path / ENC_NAME
-        tmp = path.with_suffix(".enc.part")
-        tmp.write_text(protect_text(token), encoding="ascii", newline="")
-        os.replace(tmp, path)
-        plain = dir_path / PLAIN_NAME
-        if plain.exists():
-            try:
-                plain.unlink()
-            except OSError:
-                pass
-        return path
-    path = dir_path / PLAIN_NAME
-    tmp = path.with_suffix(".token.part")
-    tmp.write_text(token, encoding="utf-8", newline="")
+    return write_token_file(dir_path / PLAIN_NAME, token)
+
+
+def write_token_file(path: Path, token: str) -> Path:
+    """Save the token in the file somebody chose, encrypted on Windows whatever
+    it is called, and read it back before saying so."""
+    token = clean(token)
+    if not plausible(token):
+        raise TokenError("That does not look like a Canvas token.")
+    scrambled = path.name.lower().endswith((".enc", ".bin"))
+    if scrambled and not IS_WINDOWS:
+        raise TokenError(f"{path.name} is the name of a file only Windows can encrypt. "
+                         "Give token_path in config.json another name.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    plain = None
+    if IS_WINDOWS and not scrambled:
+        plain, path = path, path.with_name(path.name + ".enc")
+    if path.name.lower().endswith(".enc"):
+        data = protect_text(token).encode("ascii")
+    elif path.name.lower().endswith(".bin"):
+        data = _dpapi(token.encode("utf-8"), True)
+    else:
+        data = token.encode("utf-8")
+    tmp = path.with_name(path.name + ".part")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+    if read_token_file(path) != token:
+        raise TokenError(f"The token was written to {path} but could not be read back.")
+    if plain is not None and plain.exists():
+        try:
+            plain.unlink()
+        except OSError:
+            pass
     return path
+
+
+def remove_files(paths) -> dict:
+    """Delete saved tokens. {"removed": [...], "failed": [...]}"""
+    removed, failed = [], []
+    for path in paths:
+        try:
+            Path(path).unlink()
+            removed.append(str(path))
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            failed.append({"path": str(path), "error": str(exc)})
+    return {"removed": removed, "failed": failed}
 
 
 def legacy_token_files(host: str = "") -> list[Path]:

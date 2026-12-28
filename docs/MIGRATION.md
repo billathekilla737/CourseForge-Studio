@@ -17,20 +17,25 @@ grader package was merged in. Both originals are now superseded.
 |---|---|
 | `canvasgrader/` package | `courseforge/` (same modules, same behaviour) |
 | `Canvas Grader.vbs`, `run.cmd`, `python -m canvasgrader` | `CourseForge Studio.vbs`, `run.cmd`, `python -m courseforge` |
-| `%APPDATA%\canvas-grader\canvas.token` (plaintext) | `%APPDATA%\CourseForge-Studio\canvas.token.enc` (DPAPI). The old file is still read and migrated the first time you save a token. |
+| `%APPDATA%\canvas-grader\canvas.token` (plaintext) | `%APPDATA%\CourseForge-Studio\canvas.token.enc` (DPAPI). The old file is still read. After you save a token in the Studio, it offers to delete the copies older apps left behind. |
 | `data/<course>/<assignment>/...` | Same layout, under this repo's `data/`. Copy the old `data/` folder here, or set `data_dir` in config.json to the old path, to keep drafts. |
 | Canvas user-files folder `canvas-grader` (cross-machine handoff) | Same folder name, so handoffs from the old tool keep working. |
-| `skill/scripts/*.ps1` (22 verbs) | Python modules under `courseforge/<area>/`, run as `python -m courseforge <area> <verb>`; originals in `legacy/powershell/` |
+| `skill/scripts/*.ps1` (22 verbs) | Python modules under `courseforge/<area>/`, run as `python -m courseforge <area> <verb>` |
 | `skill/scripts/pdf_fastlane.py` | `courseforge/pdf/fastlane.py` (unchanged engine) |
 | `skill/scripts/restyle_html.py`, `remediate_pptx.py`, `remediate_docx.py`, `office_text_tool.py`, `pdf_text_tool.py`, `triage_pdf.py`, `slo_framework_tool.py` | `courseforge/a11y/restyle.py`, `courseforge/docs/*.py`, `courseforge/courseops/slo_framework.py` |
 | `skill/scripts/cf_assistant_hook.py` | `courseforge/assistant/gate.py` (same invariants, Python-verb vocabulary) |
-| `courseforge_pdf.py`, `courseforge_gui.py`, `courseforge_assistant.py`, `cf_theme.py` | The web UI (`#/c/<course>/pdf`, `#/c/<course>/assistant`); sources in `legacy/desktop/` |
+| `courseforge_pdf.py`, `courseforge_gui.py`, `courseforge_assistant.py`, `cf_theme.py` | The web UI (`#/c/<course>/pdf`, `#/c/<course>/assistant`) |
 | `skill/references/*.md` | `courseforge/knowledge/*.md` (served to the Assistant as its skill references) |
 | `skill/brand.json` | `courseforge/brand.json` |
-| `installer/` | `legacy/installer/` (not built for the Studio) |
+| `installer/` | Nothing. The Studio has no installer |
 | `canvas-pii-guard` plugin (removed upstream) | `courseforge/canvas_policy.py`: the content-scoped Canvas client refuses student-data endpoints before sending. Stronger than the old text hook, because it sees the real request. |
 | `Documents\canvas-work\canvas.config.<id>.json` | Not needed. Courses come from your Canvas enrollments in the picker. |
 | `Documents\CourseForge-Assistant\<id>\`, `Documents\CourseForge-PDF\<id>\` | `data/<course>/assistant/` and `data/<course>/pdf/`. Their DPAPI token blobs are read for migration. |
+
+The old scripts and desktop apps are no longer in the folder. They are in the
+git history, in every commit before 29 December 2026. An install that is
+updated keeps its `legacy` folder, because the updater never deletes; delete it
+yourself. Its scripts can still write to Canvas without asking.
 
 ## If you have the old canvas-pii-guard hook installed
 

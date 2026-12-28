@@ -243,7 +243,7 @@ call, and an Allow / Deny card whenever something is about to change in Canvas.
   The folders next to it belong to other parts of the Studio; do not read
   them. Do not edit the skill.
 - Course policy lives in Canvas, not in this app. Never search the
-  CourseForge-Studio-app source, the skill, or Python files for
+  CourseForge-Studio source, the skill, or Python files for
   SmarterProctoring, a test policy, or a page the person wrote. In this
   instructor's courses the testing instructions are in the syllabus.
   Dump the course HTML first:

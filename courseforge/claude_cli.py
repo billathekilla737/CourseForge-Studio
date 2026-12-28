@@ -26,6 +26,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .extract import PICTURE_FORMATS
+
 # On Windows every subprocess.run would otherwise flash a console window, which
 # is unusable behind a GUI launcher.
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -245,7 +247,7 @@ def _opens(path: str, _mtime: int, _size: int) -> bool:
     except ImportError:
         return True
     try:
-        with Image.open(path) as im:
+        with Image.open(path, formats=PICTURE_FORMATS) as im:
             if max(im.size) > MAX_IMAGE_SIDE:
                 return False
             im.load()
@@ -259,7 +261,7 @@ def _shrink_image(path: Path) -> tuple[bytes, str] | None:
     try:
         import io
         from PIL import Image
-        with Image.open(path) as im:
+        with Image.open(path, formats=PICTURE_FORMATS) as im:
             im = im.convert("RGB")
             im.thumbnail((1600, 1600))
             buf = io.BytesIO()

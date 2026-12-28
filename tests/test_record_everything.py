@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 
 from courseforge import audit
+from tests.test_grade_review import bare_app
 
 
 class Client:
@@ -140,25 +141,54 @@ class TheGradingDecisionsAreRecorded(unittest.TestCase):
         self.assertIn('"rubric": [c.get("label") for c in rubric]', s)
         self.assertIn("Nothing was sent to Canvas", s)
 
-    def test_a_curve_is_recorded(self):
-        s = (self.src / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"grade", "curved"', s)
 
-    def test_a_hand_edit_over_the_model_is_recorded(self):
-        s = (self.src / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"grade", "edited"', s)
-        self.assertIn("over what Claude proposed", s)
+class WhatTheInstructorDoesIsRecorded(Base):
+    """A curve, an edit and an export, each run for real and read back."""
 
-    def test_an_export_is_recorded(self):
-        s = (self.src / "server.py").read_text(encoding="utf-8")
-        self.assertIn('"grade", "exported"', s)
+    def setUp(self):
+        super().setUp()
+        self.app = bare_app(self.tmp)
+        self.app.cfg.grade_scale = {"A": 90, "B": 80, "C": 70, "D": 60, "F": 0}
+        store = self.app.store
+        store.save_draft("1", "2", {
+            "rubric": [{"id": "c1", "label": "Form", "points": 20.0, "ratings": []}],
+            "points_possible": 20,
+            "students": {"7": {"user_id": "7", "source": "claude", "scores": {"c1": 12},
+                               "total": 12, "comment": "Fine."}}})
+        store.save_extracted("1", "2", {"7": {"user_id": "7", "name": "Ann Able",
+                                              "status": "submitted"}})
+
+    def rows(self):
+        return audit.read(self.app.course_dir("1"), limit=20)
+
+    def test_a_curve(self):
+        body = {"kind": "flat", "amount": 3}
+        self.app.curve("1", "2", body)
+        self.assertEqual(self.rows(), [], "a preview is not a decision")
+        self.app.curve("1", "2", {**body, "apply": True})
+        row = self.rows()[0]
+        self.assertEqual((row["area"], row["action"], row["count"]), ("grade", "curved", 1))
+        self.assertEqual(row["students"][0]["delta"], 3)
+        self.assertEqual(row["detail"]["amount"], 3)
+
+    def test_an_edit_over_the_model(self):
+        self.app.edit_student("1", "2", "7", {"scores": {"c1": 15}})
+        row = self.rows()[0]
+        self.assertEqual((row["area"], row["action"]), ("grade", "edited"))
+        self.assertIn("the score from 12 to 15", row["sentence"])
+        self.assertEqual(row["detail"]["was_source"], "claude")
 
     def test_an_edit_that_changed_nothing_writes_no_entry(self):
         """Sliders fire on every drag. Only a real change is worth a line."""
-        s = (self.src / "server.py").read_text(encoding="utf-8")
-        self.assertIn("not flag_only", s)
-        self.assertIn('was_total != entry.get("total")', s)
-        self.assertIn('was_comment != (entry.get("comment") or "")', s)
+        self.app.edit_student("1", "2", "7", {"scores": {"c1": 12}})
+        self.app.edit_student("1", "2", "7", {"comment": "Fine."})
+        self.assertEqual(self.rows(), [])
+
+    def test_an_export(self):
+        out = self.app.export("1", "2")
+        row = self.rows()[0]
+        self.assertEqual((row["action"], row["count"]), ("exported", 1))
+        self.assertEqual(row["detail"]["csv"], out["csv"])
 
 
 if __name__ == "__main__":

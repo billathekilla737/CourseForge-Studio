@@ -10,6 +10,7 @@ video_grading is false.
 from __future__ import annotations
 
 import html as htmllib
+import io
 import re
 import shutil
 import time
@@ -24,6 +25,10 @@ from .htmlclean import clean as clean_html
 
 IMAGE_EXT = {".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".gif", ".webp",
              ".heic", ".bmp", ".tif", ".tiff"}
+# The only kinds of picture Pillow is asked to open. Left to itself it goes by
+# what is in the file and not its name, and a student's "photo.png" could reach
+# any of its several dozen decoders.
+PICTURE_FORMATS = ("PNG", "JPEG", "GIF", "WEBP", "BMP", "TIFF")
 # What the grader can hand to Claude without a conversion step.
 VISION_EXT = {".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".webp", ".gif"}
 # Screen recordings and phone video. Nothing here reads these: they are handed to
@@ -323,12 +328,41 @@ def _docx_lines(xml: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------- PDF
-def pdf_to_text(path: Path) -> str:
+class PdfLocked(RuntimeError):
+    """A PDF that wants a password before it will open at all."""
+
+
+def pdf_reader(path: Path):
+    """A pypdf reader for any PDF that opens without a password.
+
+    A PDF restricted against printing or copying opens for anyone, but is
+    encrypted, and pypdf needs another library for the AES kind. PyMuPDF does
+    not, so it hands over a plain copy, in memory.
+    """
     try:
         from pypdf import PdfReader
+        from pypdf.errors import DependencyError
     except ImportError:  # pragma: no cover
         raise RuntimeError("pypdf is not installed -- run: pip install pypdf") from None
-    reader = PdfReader(str(path))
+    try:
+        reader = PdfReader(str(path))
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise PdfLocked("the PDF is password-protected")
+        return reader
+    except DependencyError:
+        try:
+            import pymupdf
+        except ImportError:
+            raise PdfLocked("the PDF is encrypted") from None
+        with pymupdf.open(str(path)) as doc:
+            if doc.needs_pass:
+                raise PdfLocked("the PDF is password-protected") from None
+            plain = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_NONE)
+        return PdfReader(io.BytesIO(plain))
+
+
+def pdf_to_text(path: Path) -> str:
+    reader = pdf_reader(path)
     pages = [(page.extract_text() or "") for page in reader.pages]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(pages)).strip()
 
@@ -611,7 +645,7 @@ def _worth_seeing(raw: bytes) -> bool:
     import io
     try:
         from PIL import Image
-        with Image.open(io.BytesIO(raw)) as im:
+        with Image.open(io.BytesIO(raw), formats=PICTURE_FORMATS) as im:
             return min(im.size) >= 16
     except Exception:  # noqa: BLE001
         return False
@@ -627,14 +661,16 @@ def _vision_copy(dest: Path, raw: bytes) -> Path | None:
     try:
         import io
         from PIL import Image
+        kinds = PICTURE_FORMATS
         if ext == ".heic":
             # Pillow reads an iPhone photo only with this, where it is installed.
             try:
                 import pillow_heif
                 pillow_heif.register_heif_opener()
+                kinds += ("HEIF",)
             except ImportError:
                 return None
-        with Image.open(io.BytesIO(raw)) as im:
+        with Image.open(io.BytesIO(raw), formats=kinds) as im:
             target = dest.with_suffix(".png")
             im.convert("RGB").save(target, "PNG")
         return target
@@ -966,7 +1002,7 @@ def _tall_slices(path: Path, limit: int = 8) -> list[Path]:
     shrunk to a strip nobody can read well before that."""
     try:
         from PIL import Image
-        with Image.open(path) as im:
+        with Image.open(path, formats=PICTURE_FORMATS) as im:
             w, h = im.size
             if h < 4000 or h < 3 * w:
                 return []

@@ -55,7 +55,7 @@ class Names(unittest.TestCase):
         self.assertEqual(folders.student_label({}, 500001), "500001")
 
     def test_room_keeps_paths_under_windows_limit(self):
-        base = Path("C:/") / ("d" * 200)
+        base = Path(Path.cwd().anchor) / ("d" * 203)
         cap = folders.room(base, "16404855", 40, 30)
         self.assertLessEqual(len(str(base.absolute())) + 1 + 8 + 3 + cap + 40, folders.MAX_PATH)
         self.assertEqual(folders.room(Path("C:/data"), "1", 10, 30), 30)

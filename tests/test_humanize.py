@@ -622,8 +622,9 @@ class TheRefresherStaysHomeUnlessToldOtherwise(unittest.TestCase):
                 mock.patch.object(humanize, "refresh",
                                   side_effect=AssertionError("fetched too soon")):
             r = humanize.Refresher(Cfg(), first_wait_s=0)
-            r.stop_event.set()          # the wait returns at once, then run() exits
-            r.run()
+            with mock.patch.object(r.stop_event, "wait", return_value=True) as waited:
+                r.run()
+        waited.assert_called_once_with(86400 - 10.0)
 
 
 if __name__ == "__main__":

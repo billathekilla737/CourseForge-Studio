@@ -1,6 +1,7 @@
 """Student files the auto-grader has to be able to read."""
 from __future__ import annotations
 
+import copy
 import tempfile
 import unittest
 import zipfile
@@ -107,10 +108,10 @@ class OfficeAndImages(unittest.TestCase):
             folder = Path(tmp)
             shot = folder / "9_rce55_chart.png"
             shot.write_bytes(b"\x89PNG\r\n\x1a\n")
-            shown = present_text_entries(
-                {"9": {"parts": [{"label": "Canvas text entry", "text": flat}]}},
-                [{"user_id": 9, "body": body}],
-                folder, "1", "2")
+            stored = {"9": {"parts": [{"label": "Canvas text entry", "text": flat}]}}
+            before = copy.deepcopy(stored)
+            shown = present_text_entries(stored, [{"user_id": 9, "body": body}],
+                                         folder, "1", "2")
         html = shown["9"]["parts"][0]["html"]
         self.assertIn("<h2>", html)
         self.assertIn("<strong>", html)
@@ -123,7 +124,7 @@ class OfficeAndImages(unittest.TestCase):
         self.assertNotIn("school.example", html)
         # The copy handed to the page is not written back onto the extract
         # the grader reads.
-        self.assertNotIn("html", extract_submission(body, []).parts[0].__dict__)
+        self.assertEqual(stored, before)
 
     def test_a_png_submission_is_graded_as_an_image(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,6 +5,7 @@ import io
 import unittest
 import urllib.error
 from email.message import Message
+from unittest import mock
 
 from courseforge import canvas_policy
 from courseforge.canvas import CanvasClient
@@ -81,7 +82,9 @@ class RedirectChain(unittest.TestCase):
 
         client._open_url = open_url
         client.get = lambda *a, **k: {}         # no fresh link either
-        with self.assertRaises(RuntimeError) as caught:
+        # The last try is a plain request that follows redirects. Never a real one here.
+        with mock.patch("urllib.request.urlopen", side_effect=OSError("no network in tests")), \
+                mock.patch("time.sleep"), self.assertRaises(RuntimeError) as caught:
             client._fetch_bytes(CANVAS + "/files/55/download", timeout=5)
         self.assertIn("login", str(caught.exception))
 

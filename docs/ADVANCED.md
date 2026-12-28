@@ -73,7 +73,7 @@ signed in.
 
 ## Requirements
 
-- **Python 3.10+** (3.12 recommended)
+- **Python 3.11+** (3.12 recommended)
 - **Claude Code CLI**, installed and signed in: <https://claude.com/claude-code>
 - A **Canvas API token** for your own account (the setup screen walks you through it)
 - Optional, for the PDF fixer's OCR and compliance proof: **Tesseract**, **veraPDF** and a **Java** runtime.
@@ -93,8 +93,8 @@ signed in.
 ## Setup
 
 ```bash
-git clone https://github.com/billathekilla737/CourseForge-Studio-app
-cd CourseForge-Studio-app
+git clone https://github.com/billathekilla737/CourseForge-Studio
+cd CourseForge-Studio
 pip install -r requirements.lock
 pip install -e .
 ```
@@ -102,7 +102,7 @@ pip install -e .
 `requirements.lock` pins hashes for the libraries that parse student files, except the optional video reader, which needs a different set of versions on each Python. Re-check with `python -m pip_audit -r requirements.lock` when you bump them.
 
 Someone who does not use git can instead take
-[the latest zip](https://github.com/billathekilla737/CourseForge-Studio-app/archive/refs/heads/main.zip),
+[the latest zip](https://github.com/billathekilla737/CourseForge-Studio/archive/refs/heads/main.zip),
 unpack it anywhere, and run `CourseForge Studio.vbs`. Every update after that
 is the button in the launcher window.
 
@@ -221,7 +221,7 @@ carries on. The check never blocks startup and never raises.
 | Key | Default | What it does |
 |---|---|---|
 | `check_updates` | `true` | Whether the launcher looks at all |
-| `update_repo` | `billathekilla737/CourseForge-Studio-app` | Pinned. Any other value is refused |
+| `update_repo` | `billathekilla737/CourseForge-Studio` | Pinned. Any other value is refused |
 | `update_branch` | `main` | Which branch counts as current |
 
 A colleague who was handed a folder needs none of this: the source is public,
@@ -230,7 +230,7 @@ so the button works with no GitHub account, no git, and no terminal.
 ### Publishing a new version
 
 The source is the public repository at
-[billathekilla737/CourseForge-Studio-app](https://github.com/billathekilla737/CourseForge-Studio-app).
+[billathekilla737/CourseForge-Studio](https://github.com/billathekilla737/CourseForge-Studio).
 That is what every install checks. Pushing `main` publishes:
 
 ```bash
@@ -265,7 +265,6 @@ courseforge/             the app
   web/                   the UI (vanilla JS, no build step)
 skill/                   the Claude Code skill the Assistant loads
 docs/                    manuals, contracts, the school deployment plan
-legacy/                  the PowerShell verbs and desktop apps this replaced
 tests/                   python -m unittest discover tests
 data/                    everything downloaded or produced (gitignored)
 ```

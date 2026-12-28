@@ -11,6 +11,7 @@ What a question about a student sends is in test_ask_payload.py, which uses the
 same stand-ins.
 """
 import base64
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,11 @@ from types import SimpleNamespace
 from unittest import mock
 
 from PIL import Image
+
+try:
+    import pikepdf  # noqa: F401  Loaded once here: patch.dict(sys.modules) would drop
+except ImportError:  # it after a test, and its second import ends the process.
+    pass
 
 from courseforge import claude_cli, grader, llm, nicknames, videoread
 from courseforge.pseudonym import Pseudonymizer
@@ -66,7 +72,10 @@ class ClaudeProcess:
         self.commands.append(cmd)
 
     def _line(self):
-        return json.dumps({"type": "result", "result": self.reply, "is_error": False}) + "\n"
+        reply = self.reply
+        if callable(reply):
+            reply = reply(json.loads(self.sent[-1])["message"]["content"])
+        return json.dumps({"type": "result", "result": reply, "is_error": False}) + "\n"
 
     def _answer(self):
         self.stdin.closed.wait(10)
@@ -99,8 +108,9 @@ def anthropic_module(sent, reply=REPLY):
 
         def create(self, **kw):
             sent.append(kw)
+            text = reply(kw["messages"][0]["content"]) if callable(reply) else reply
             return SimpleNamespace(stop_reason="end_turn", id="msg",
-                                   content=[SimpleNamespace(type="text", text=reply)],
+                                   content=[SimpleNamespace(type="text", text=text)],
                                    usage=SimpleNamespace(input_tokens=1, output_tokens=1))
 
     mod.Anthropic = Anthropic
@@ -112,7 +122,8 @@ class ViaTheCli:
     def listen(self, reply=REPLY):
         sent, commands = [], []
         process = type("Process", (ClaudeProcess,),
-                       {"sent": sent, "commands": commands, "reply": reply})
+                       {"sent": sent, "commands": commands,
+                        "reply": staticmethod(reply) if callable(reply) else reply})
         for patch in (mock.patch.object(claude_cli.subprocess, "Popen", process),
                       mock.patch.object(claude_cli, "cli_path", lambda: "claude"),
                       mock.patch.object(llm, "_cfg", SimpleNamespace(llm_backend="cli"))):
@@ -570,7 +581,14 @@ class AltTextSends:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = Path(tmp.name)
-        self.listen(json.dumps({"alts": [{"n": n, "alt": f"alt {n}"} for n in range(1, 11)]}))
+        self.listen(lambda content: json.dumps({"alts": [
+            {"n": n, "alt": self.words_for(data)}
+            for n, data in enumerate(pictures_in(content), 1)]}))
+
+    @staticmethod
+    def words_for(data):
+        """A description only this picture could have been given."""
+        return "a picture known as " + hashlib.sha256(data).hexdigest()[:10]
 
     def listed(self, content):
         prompt = content[-1]["text"]
@@ -596,6 +614,9 @@ class AltTextSends:
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["described"], 12)
         self.check(given)
+        saved = json.loads(item.fixes_path.read_text(encoding="utf-8"))["alts"]
+        self.assertEqual(saved,
+                         {f"k{i}": self.words_for(p.read_bytes()) for i, p in enumerate(given)})
 
     def test_pdf(self):
         from courseforge.pdf import course_pdfs
@@ -614,6 +635,9 @@ class AltTextSends:
         self.assertEqual(out["errors"], [])
         self.assertEqual(out["described"], 12)
         self.check(given)
+        saved = json.loads((wd / "alt.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved,
+                         {f"h{i}": self.words_for(p.read_bytes()) for i, p in enumerate(given)})
 
 
 class AltTextThroughTheCli(ViaTheCli, AltTextSends, unittest.TestCase):

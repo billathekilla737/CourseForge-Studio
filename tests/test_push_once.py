@@ -156,8 +156,7 @@ class AGradeGoesOnce(unittest.TestCase):
         self.save(student(17, needs_human=True, needs_human_reason="check"),
                   canvas_score=15, canvas_posted_at=POSTED)
         out = self.app.push("1", "2", dry_run=True, force=True)
-        if out["would_post"]:
-            self.skipTest("this assignment type does not hold flagged work")
+        self.assertEqual(out["would_post"], [])
         self.assertEqual(len(out["skipped"]), 1)
 
     def test_ticking_force_after_the_preview_asks_again(self):

@@ -30,7 +30,7 @@ class FakeCanvas:
                 return {"id": 999, "name": "Instructor"}
             if name in ("submissions", "assignments", "students", "quiz_submissions", "user_files"):
                 return []
-            raise server.CanvasError("fake: no " + name)
+            raise server.CanvasError(404, "fake: no " + name)
         return call
 
 

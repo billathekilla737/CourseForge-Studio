@@ -32,6 +32,7 @@ import json
 from pathlib import Path
 
 from .. import llm, style
+from ..extract import PICTURE_FORMATS
 from . import gateway
 
 MAX_ALT = 110
@@ -68,7 +69,7 @@ def to_png(src: Path, dest: Path, max_side: int = MAX_SIDE) -> Path | None:
     except Exception:  # noqa: BLE001
         return None
     try:
-        with Image.open(src) as im:
+        with Image.open(src, formats=(*PICTURE_FORMATS, "WMF")) as im:
             im.load()
             if im.mode not in ("RGB", "RGBA", "L"):
                 im = im.convert("RGBA" if "A" in im.getbands() else "RGB")

@@ -1307,6 +1307,7 @@ class App:
             "env_override": env,
             "token_page": self.cfg.base_url.rstrip("/") + "/profile/settings",
             "checked": [str(path) for path in self.cfg.token_candidates()],
+            "saved_copies": [str(path) for path in self.cfg.saved_tokens()],
         }
 
     def save_token(self, token: str, base_url: str | None = None,
@@ -1332,8 +1333,11 @@ class App:
                              "partial copy."}
 
         host = (base_url or self.cfg.base_url or "").strip().rstrip("/")
-        if host and not host.startswith(("http://", "https://")):
-            host = "https://" + host
+        # The token only travels over https, so an address typed without the s
+        # means the same place. Anything after the host is a page, not an address.
+        if host:
+            host = re.sub(r"^https?://", "", host, flags=re.IGNORECASE).split("/")[0]
+            host = "https://" + host if host else ""
         if not host:
             return {"ok": False, "reason": "no_host",
                     "error": "Set your Canvas web address first."}
@@ -1366,14 +1370,9 @@ class App:
         # a second copy on the same machine cannot see it. An explicit
         # token_path in config.json still wins.
         try:
-            if self.cfg.token_path:
-                target = Path(self.cfg.token_path).expanduser()
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(token + "\n", encoding="utf-8")
-            else:
-                # Encrypted at rest on Windows (DPAPI, this account only), a
-                # 0600 file elsewhere. Never echoed, never logged.
-                target = self.cfg.save_token(token)
+            # Encrypted at rest on Windows (DPAPI, this account only), a
+            # 0600 file elsewhere. Never echoed, never logged.
+            target = self.cfg.save_token(token)
         except (OSError, config.tokenstore.TokenError) as exc:
             return {"ok": False, "reason": "write_failed",
                     "error": f"Could not save the token: {exc}"}
@@ -1393,8 +1392,32 @@ class App:
             "verified": bool(who),
             "path": str(target),
             "base_url": host,
+            "old_copies": [str(p) for p in self.cfg.saved_tokens() if p != target],
             "env_override": bool((os.environ.get("CANVAS_TOKEN") or "").strip()),
         }
+
+    def forget_tokens(self, everything: bool) -> dict:
+        """Delete saved tokens from this computer: every one of them (signing
+        out), or every one but the copy in use."""
+        saved = self.cfg.saved_tokens()
+        if not everything:
+            for path in saved:
+                try:
+                    if config.tokenstore.read_token_file(path):
+                        saved = [p for p in saved if p != path]
+                        break
+                except Exception:  # noqa: BLE001  not the one that is read, then
+                    continue
+            else:
+                saved = []
+        out = config.tokenstore.remove_files(saved)
+        if everything:
+            self._me_id = None
+            self._client = None
+            self._doctor = None
+        out["env_override"] = bool((os.environ.get("CANVAS_TOKEN") or "").strip())
+        out["token_page"] = self.cfg.base_url.rstrip("/") + "/profile/settings"
+        return out
 
     # ------------------------------------------------------------- schedule
     SCHEDULE_FILE = "schedule.json"
@@ -4195,6 +4218,10 @@ def make_handler(app: App):
                         body.get("token") or "",
                         body.get("base_url"),
                         bool(body.get("force"))))
+
+                # /api/setup/signout  {everything}
+                if parts[1:] == ["setup", "signout"]:
+                    return self._json(app.forget_tokens(bool(body.get("everything"))))
 
                 # /api/quiz/<cid>/<qid>/settings  {changes, confirm}
                 if len(parts) == 5 and parts[1] == "quiz" and parts[4] == "settings":

@@ -14,7 +14,7 @@ properties that gate is actually claiming, each as a test that fails loudly:
   8. verify records a digest per file, so a stale report is detectable
   9. an empty body is skipped, never wrapped into a fake page
 
-Run:  python test_restyle_html.py          (exit 0 = all good)
+Run:  python -m unittest tests.test_restyle
 No pytest dependency on purpose: this has to run on a school machine with
 nothing installed but Python.
 
@@ -336,6 +336,44 @@ class RestyleHarness(unittest.TestCase):
     def test_harness_passes(self):
         del FAILURES[:]
         self.assertEqual(main(), 0, FAILURES)
+
+
+class OldFillsAndStaleReports(unittest.TestCase):
+    FILLED = (
+        '<div style="background-color: #061E3F; padding: 20px;">'
+        '<h2 style="color: #ffffff;">Week 2</h2>'
+        '<p style="color:#fff">Read <a href="https://example.edu/a" style="color:#ffffff;">'
+        'chapter two</a> first.</p></div>'
+        '<p style="background: #fff8dc; margin: 0;">Bring a pencil.</p>')
+
+    def setUp(self):
+        self.wd = build_workdir([("page", "Week 2", self.FILLED)], look="clean")
+        self.addCleanup(shutil.rmtree, self.wd, True)
+
+    def styled(self):
+        R.transform(self.wd, "clean")
+        self.item = read_manifest(self.wd)["items"][0]
+        with open(self.item["styled_file"], encoding="utf-8") as f:
+            return f.read()
+
+    def test_a_navy_header_leaves_no_fill_and_no_white_words(self):
+        """Taking the fill out from under white text leaves text nobody can see."""
+        new = self.styled()
+        self.assertNotRegex(new.lower(), r"background(-color)?\s*:")
+        self.assertNotRegex(new.lower(), r"(?<![-\w])color\s*:\s*(#fff\b|#ffffff|white)")
+        self.assertIn(R.visible_text(self.FILLED), R.visible_text(new))
+        self.assertIn('href="https://example.edu/a"', new)
+
+    def test_a_page_changed_after_its_check_is_not_pushed(self):
+        from courseforge.a11y import push
+        self.styled()
+        R.verify(self.wd)
+        self.assertEqual(push.plan(self.wd)["count"], 1)
+        with open(self.item["styled_file"], "a", encoding="utf-8") as f:
+            f.write("<!-- touched -->")
+        with self.assertRaises(push.PushRefused) as caught:
+            push.plan(self.wd)
+        self.assertIn("changed since verify", str(caught.exception))
 
 
 if __name__ == "__main__":

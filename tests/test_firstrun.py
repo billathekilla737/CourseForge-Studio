@@ -114,8 +114,8 @@ class SetupWindowLayout(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tk = __import__("tkinter")
         try:
+            self.tk = __import__("tkinter")
             probe = self.tk.Tk()
             probe.destroy()
         except Exception as exc:  # noqa: BLE001
@@ -245,8 +245,7 @@ class ClosingIsNotAnswering(unittest.TestCase):
     def test_the_close_box_writes_nothing_down(self):
         win = self._window()
         # exactly what the window manager calls when the X is clicked
-        win.root.protocol("WM_DELETE_WINDOW")
-        win._dismiss()
+        win.root.tk.call(win.root.protocol("WM_DELETE_WINDOW"))
         self.assertEqual(tools.setup_state(), {}, "closing the window recorded an answer")
         self.assertEqual(win.answer, "dismissed")
 

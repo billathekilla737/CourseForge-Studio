@@ -7,7 +7,7 @@ name = "courseforge-studio"
 version = "2.0.0a1"
 description = "CourseForge Studio: one local web app for Canvas instructors. Grading, ADA remediation, content building and course tools, driven by the Claude CLI."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Zachary Garris" }]
 keywords = ["canvas", "lms", "grading", "accessibility", "ada", "pdf/ua", "claude", "education"]
@@ -23,11 +23,11 @@ classifiers = [
 # library only. The document tools need the libraries below; each area
 # degrades to an "install X to enable" card when its library is missing.
 dependencies = [
-  "pypdf>=4.0",          # reading PDF submissions; PDF triage; verify gate
+  "pypdf>=7.2",          # reading PDF submissions; PDF triage; verify gate
   "python-docx>=1.1",    # Word remediation
   "python-pptx>=1.0",    # PowerPoint remediation
   "lxml>=5.0",           # python-pptx XML edits
-  "pillow>=10.0",        # contact sheets, figure thumbnails
+  "pillow>=13.0",        # contact sheets, figure thumbnails
   "tzdata; sys_platform == 'win32'",  # zoneinfo has no zone database on Windows
 ]
 
@@ -47,8 +47,8 @@ dev = ["pytest>=8.0"]
 courseforge = "courseforge.__main__:main"
 
 [project.urls]
-Homepage = "https://github.com/billathekilla737/CourseForge-Studio-app"
-Issues = "https://github.com/billathekilla737/CourseForge-Studio-app/issues"
+Homepage = "https://github.com/billathekilla737/CourseForge-Studio"
+Issues = "https://github.com/billathekilla737/CourseForge-Studio/issues"
 
 [tool.setuptools.packages.find]
 include = ["courseforge*"]

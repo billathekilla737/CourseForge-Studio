@@ -68,16 +68,12 @@ batch-remediation/
 startup-error.txt
 
 # --- build output ------------------------------------------------------------
-legacy/installer/dist*/
-legacy/installer/build*/
-legacy/installer/Output/
-legacy/installer/python-embed/
-legacy/installer/cache/
-legacy/installer/_tools-keep/
 *.exe
 *.msi
 build/
 dist/
+# The Word viewer the page loads is somebody else's finished build, not ours.
+!courseforge/web/vendor/*/dist/
 
 # --- python ------------------------------------------------------------------
 __pycache__/

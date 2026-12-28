@@ -465,7 +465,7 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
         self.assertIn("Text only", self.src)
         self.assertIn("wireDocx(host)", body)
         page = (WEB / "index.html").read_text(encoding="utf-8")
-        self.assertIn("js/docview.js?v=docx-1", page)
+        self.assertIn("js/docview.js?v=", page)
         self.assertIn("js/pdfview.js?v=pdf-1", page)
         self.assertRegex(page, r'"style\.css\?v=[\w.-]+"')
         self.assertIn("function pdfCard(", self.src)

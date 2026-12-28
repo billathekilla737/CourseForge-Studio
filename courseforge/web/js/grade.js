@@ -3324,6 +3324,8 @@ async function openSetup(afterwards) {
       <div id="suResult"></div>
 
       <div class="foot">
+        ${(state.saved_copies || []).length
+          ? '<button class="btn" type="button" id="suOut">Sign out of Canvas…</button>' : ''}
         <span class="spacer"></span>
         <button class="btn" id="suCancel">Cancel</button>
         <button class="btn ai" id="suSave">Check and save</button>
@@ -3355,6 +3357,34 @@ async function openSetup(afterwards) {
   };
   $('#suCancel').onclick = () => { host.innerHTML = ''; };
 
+  /* Every saved copy goes, the ones older apps left behind included: with one
+     left, the Studio would find it and carry on as if nothing had happened. */
+  const forget = async everything => {
+    const out = await api('/setup/signout', { body: { everything } });
+    if ((out.failed || []).length) {
+      throw new Error('could not delete ' + out.failed.map(f => f.path).join(', '));
+    }
+    return out;
+  };
+  const signOut = $('#suOut');
+  if (signOut) signOut.onclick = () => askConfirm({
+    summary: 'Delete the saved Canvas token from this computer.',
+    detail: (state.saved_copies || []).join('\n') },
+  async () => {
+    try {
+      const out = await forget(true);
+      host.innerHTML = '';
+      try { S.health = await api('/health'); } catch (_) { /* banner covers it */ }
+      renderBanners();
+      banner('warn', '<b>Signed out on this computer.</b> The token still works anywhere it was '
+        + 'copied to until you delete it in <a target="_blank" rel="noopener" href="'
+        + esc(out.token_page) + '">your Canvas settings</a>, under Approved Integrations.'
+        + (out.env_override ? ' This computer also has a CANVAS_TOKEN environment variable, which '
+          + 'the Studio goes on using until you clear it.' : ''));
+    } catch (err) { setStatus('Not signed out: ' + firstLine(err.message), 'err'); }
+  }, { title: 'Sign out of Canvas?', verb: 'Yes, sign out',
+    note: 'Your grades, drafts and settings stay. You paste a token again to come back.' });
+
   const save = async (force) => {
     const token = $('#suToken').value;
     const base_url = $('#suHost').value;
@@ -3382,13 +3412,29 @@ async function openSetup(afterwards) {
       ${r.env_override ? '<br><b>Note:</b> a CANVAS_TOKEN environment variable is '
         + 'set on this machine and takes priority over this file, so the app will '
         + 'keep using that one until you clear it.' : ''}</div>`;
-    // Let them read the confirmation, then carry on into the app.
-    setTimeout(async () => {
+    const onward = async () => {
       host.innerHTML = '';
       try { S.health = await api('/health'); } catch (err) { /* banner covers it */ }
       renderBanners();
       if (afterwards) afterwards(); else openCourses(true);
-    }, 1200);
+    };
+    const old = r.old_copies || [];
+    if (!old.length) {
+      setTimeout(onward, 1200);        // let them read the confirmation first
+      return;
+    }
+    $('#suResult').insertAdjacentHTML('beforeend', `<div class="callout">
+      <b>${old.length === 1 ? 'An older copy' : old.length + ' older copies'} of a token
+        ${old.length === 1 ? 'is' : 'are'} still on this computer.</b> Nothing reads
+      ${old.length === 1 ? 'it' : 'them'} now, and anyone who can open the file can use it.
+      <ul>${old.map(p => `<li><code>${esc(p)}</code></li>`).join('')}</ul>
+      <button class="btn sm" type="button" id="suOldGo">Delete ${old.length === 1 ? 'it' : 'them'}</button>
+      <button class="btn sm" type="button" id="suOldKeep">Leave ${old.length === 1 ? 'it' : 'them'}</button></div>`);
+    $('#suOldKeep').onclick = onward;
+    $('#suOldGo').onclick = async () => {
+      try { await forget(false); setStatus('the old token copies are deleted', 'ok'); onward(); }
+      catch (err) { setStatus(firstLine(err.message), 'err'); }
+    };
   };
   $('#suSave').onclick = () => save(false);
   $('#suToken').onkeydown = ev => { if (ev.key === 'Enter') save(false); };

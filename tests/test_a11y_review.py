@@ -67,6 +67,9 @@ class HtmlDryRunCarriesThePlan(ReviewBase):
                               path="/api/a11y/999/html/push", params={"cid": self.cid},
                               body={"apply": False, "keys": [], "kind": "html"})
         out = a11y_routes.push_(req)
+        self.assertEqual(out["planned"], [], "nothing ticked means nothing planned")
+        req.body = {"apply": False, "kind": "html"}
+        out = a11y_routes.push_(req)
         self.assertTrue(out["dry_run"])
         self.assertIsInstance(out["planned"], list)
         self.assertIsInstance(out["skipped"], list)

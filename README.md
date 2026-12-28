@@ -19,12 +19,12 @@ to help you grade, make your course accessible, and build course content.
 ## Is it safe?
 
 - **You approve every change.** Nothing changes in your Canvas course until you confirm it.
-- **Student names stay private.** Names are swapped for codes like `Student-1` before anything goes to the AI. The list of who's who never leaves your computer.
+- **Student names stay private.** Names are swapped for codes like `Student-1` before anything goes to the AI. The list of who's who never leaves your computer. A name inside a picture, a video or a handwritten page can't be swapped, so the AI can see those.
 
 ## What you need
 
 - A Windows PC
-- [Python 3.10 or newer](https://www.python.org/downloads/). When installing, check **Add Python to PATH**.
+- [Python 3.11 or newer](https://www.python.org/downloads/). When installing, check **Add Python to PATH**.
 - [Claude Code](https://claude.com/claude-code), installed and signed in
 - A Canvas access token (the app shows you how to get one)
 

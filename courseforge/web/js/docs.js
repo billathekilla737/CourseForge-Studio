@@ -441,13 +441,16 @@
       byTerm.set(term, seen);
     });
     const terms = [...byTerm.values()];
+    const signed = kind.id === 'pdf-text' && hazards.some(h => /signed/i.test(h));
+    let strip = !!fixes.strip_signature;
     const replacementFor = term => {
       const found = map.find(m => m.find === term);
       return found ? (found.replace || '') : '';
     };
 
     const save = docsDebounce(() => {
-      api(docsBase(courseId, kind.id) + '/fixes', { body: { file_id: fid, fixes: { map } } })
+      api(docsBase(courseId, kind.id) + '/fixes', { body: { file_id: fid,
+        fixes: signed ? { map, strip_signature: strip } : { map } } })
         .then(() => setStatus('saved here; nothing is uploaded', 'ok'))
         .catch(err => setStatus('could not save: ' + firstLine(err.message), 'err'));
     }, 450);
@@ -459,6 +462,10 @@
         <ul class="docsHaz">${hazards.map(h => `<li>${esc(h)}</li>`).join('')}
         ${legacy ? '<li>This is a legacy .doc/.ppt/.xls file. It cannot be edited here: save it '
           + 'as .docx, .pptx or .xlsx in Office first, then scan again.</li>' : ''}</ul></div>` : ''}
+      ${signed ? `<label class="docsStrip"><input type="checkbox" id="docsStrip"${strip ? ' checked' : ''}>
+        Remove the signature from this PDF. Changing the words breaks it either way, and a broken
+        signature reads as tampering. The new copy is unsigned, so it needs signing again if the
+        signature matters.</label>` : ''}
       ${terms.length ? `<div class="gwTableWrap"><table class="gwTable">
         <caption class="srOnly">Every match in this file, and what to put in its place</caption>
         <thead><tr><th scope="col">Found</th><th scope="col">Where</th>
@@ -478,6 +485,8 @@
       <p class="muted gwNote">A replacement is saved on this computer as you type. The file in
         Canvas is untouched until the last step, and that step asks first.</p>`;
 
+    const stripBox = host.querySelector('#docsStrip');
+    if (stripBox) stripBox.onchange = () => { strip = stripBox.checked; save(); };
     host.querySelectorAll('[data-find]').forEach(input => {
       input.oninput = () => {
         const find = input.dataset.find;

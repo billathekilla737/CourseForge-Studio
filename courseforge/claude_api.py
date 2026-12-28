@@ -57,9 +57,9 @@ def run(prompt: str, model: str = "opus", timeout_s: int = 600,
         images: list | None = None,
         on_activity: Callable[[dict], None] | None = None, cfg=None,
         numbered: bool = False) -> ClaudeResult:
+    client = _client(cfg)       # says what to install when the package is missing
     import anthropic
 
-    client = _client(cfg)
     model_id = resolve_model(model, cfg)
     # The same blocks the CLI backend sends, so a prompt that says which
     # pictures are attached is right on either one.

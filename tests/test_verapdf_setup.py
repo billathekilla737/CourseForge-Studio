@@ -21,7 +21,12 @@ class AutoInstallScript(unittest.TestCase):
     def test_every_panel_of_the_wizard_is_answered(self):
         """A script that misses a screen is where the installer stops and says
         the automated installation failed."""
-        for klass, panel_id in V.PANELS:
+        wizard = [("htmlhello.HTMLHelloPanel", "welcome"), ("target.TargetPanel", "install_dir"),
+                  ("packs.PacksPanel", "sdk_pack_select"), ("install.InstallPanel", "install"),
+                  ("finish.FinishPanel", "finish")]
+        self.assertEqual(len(V.PANELS), len(wizard))
+        for klass, panel_id in wizard:
+            klass = "com.izforge.izpack.panels." + klass
             self.assertIn(klass, self.xml, f"{klass} is not in the script")
             self.assertIn(f'id="{panel_id}"', self.xml)
 

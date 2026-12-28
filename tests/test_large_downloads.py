@@ -9,10 +9,11 @@ import io
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from courseforge import grader
-from courseforge.canvas import MAX_DOWNLOAD_BYTES, CanvasClient
+from courseforge.canvas import CanvasClient
 from courseforge.config import Config
 from courseforge.store import Store
 
@@ -166,18 +167,17 @@ class Streaming(unittest.TestCase):
         old = canvas.MAX_DOWNLOAD_BYTES
         canvas.MAX_DOWNLOAD_BYTES = 1000
         self.addCleanup(setattr, canvas, "MAX_DOWNLOAD_BYTES", old)
-        client = self.client(b"v" * 5000)
         with self.assertRaises(RuntimeError):
-            client._fetch_bytes("https://canvas.example.edu/files/1/download", 5,
-                                limit=1000, sink=self.tmp / "x.part")
-        self.assertFalse(dest.exists())
+            self.client(b"v" * 5000).download("https://canvas.example.edu/files/1/download", dest)
+        self.assertEqual([p.name for p in dest.parent.iterdir()], [])
 
     def test_a_raised_limit_lets_a_big_file_through(self):
+        import courseforge.canvas as canvas
         dest = self.tmp / "files" / "big.mp4"
-        size = MAX_DOWNLOAD_BYTES // 1000      # stand-in: the limit is passed through
-        self.client(b"v" * size).download("https://canvas.example.edu/files/1/download",
-                                          dest, max_bytes=MAX_DOWNLOAD_BYTES * 2)
-        self.assertEqual(dest.stat().st_size, size)
+        with mock.patch.object(canvas, "MAX_DOWNLOAD_BYTES", 1000):
+            self.client(b"v" * 5000).download("https://canvas.example.edu/files/1/download",
+                                              dest, max_bytes=6000)
+        self.assertEqual(dest.stat().st_size, 5000)
 
 
 if __name__ == "__main__":

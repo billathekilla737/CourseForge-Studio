@@ -27,7 +27,31 @@ PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\b\d{3}\.[A-Za-z]\d{8,9}\b"), "[SISID]"),
     (re.compile(r"\b[A-Za-z]\d{8,9}\b"), "[USERID]"),
     (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[SSN]"),
+    # A number somebody labelled as their id: "Student ID: 12345678", "ID# 12345678".
+    # A bare number is left, because code and arithmetic are full of them; the
+    # ids on the class list go whether they are labelled or not (see _ids_of).
+    (re.compile(r"(?:\b(?i:(?:student|college|school|banner|sis|user|login)[ _\-]*(?:id|number|no\.?|#))"
+                r"|\bID)(?i:[ _]*(?:number|no\.?|#))?\s*[:=\-]?\s*\d{7,10}\b"), "[STUDENTID]"),
 ]
+_MIN_ID = 7
+
+
+def _ids_of(users) -> re.Pattern | None:
+    """The login and SIS ids on a class list, and the digits in one by themselves,
+    which is how a student types it."""
+    out = set()
+    for user in users:
+        for field in ("login_id", "sis_user_id", "sis_login_id", "integration_id"):
+            value = str(user.get(field) or "").strip()
+            digits = max(re.findall(r"\d+", value) or [""], key=len)
+            if len(digits) >= _MIN_ID:
+                out |= {value, digits}
+            elif len(value) >= _MIN_ID and re.search(r"\d", value):
+                out.add(value)
+    if not out:
+        return None
+    return re.compile(r"(?<![^\W_])(?:" + "|".join(re.escape(v) for v in sorted(out, key=len, reverse=True))
+                      + r")(?![^\W_])", re.IGNORECASE)
 
 # Where a filename sits in a text: the line above each file's own text
 # (extract.Submission.text), and any path with a file's ending, which is how a
@@ -72,6 +96,8 @@ class Pseudonymizer:
 
     def __init__(self, users: list[dict], enabled: bool = True):
         self.enabled = enabled
+        users = list(users)
+        self.ids = _ids_of(users)
         self.by_user: dict[str, str] = {}
         self.identities: dict[str, dict] = {}
         for index, user in enumerate(sorted(users, key=lambda u: int(u.get("id", 0))), start=1):
@@ -101,6 +127,8 @@ class Pseudonymizer:
         out = text
         for pattern, repl in PATTERNS:
             out = pattern.sub(repl, out)
+        if self.ids:
+            out = self.ids.sub("[STUDENTID]", out)
         if self.enabled and own_name:
             out = _strip_name(out, own_name)
         return out
@@ -122,6 +150,8 @@ class Pseudonymizer:
         """A filename, or a label with one in it, as a model may see it."""
         if not self.enabled:
             return self.scrub(name)
+        if self.ids:
+            name = self.ids.sub("[STUDENTID]", name)
         return _filename(name, partial(_part, people=self._people(own_name), own_name=own_name))
 
     def _people(self, own_name: str = "") -> list[tuple[str, str, str]]:

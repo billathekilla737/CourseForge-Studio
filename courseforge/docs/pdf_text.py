@@ -56,7 +56,7 @@ USAGE
 
 Library surface (what the Studio's gateway calls; nothing here prints):
   scan_file(path, pattern) -> dict
-  apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=False,
+  apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=None,
             allow_signed=False, strip_signature=False) -> dict
   fill_map(path, items, out, dry_run=False, allow_signed=False, strip_signature=False,
            preview=None) -> dict
@@ -69,6 +69,7 @@ import json
 import os
 import re
 import sys
+from xml.sax.saxutils import escape
 
 import pymupdf
 
@@ -162,10 +163,10 @@ def hazard_lines(h):
                      "text replacement cannot reach content there (use `fill`)."
                      % ", ".join(map(str, h["low_text_pages"])))
     if h["toc_entries"]:
-        lines.append("  NOTE   outline/TOC   : %d entr(ies); replacing heading text does NOT "
-                     "update these (use --update-toc)." % h["toc_entries"])
+        lines.append("  NOTE   outline/TOC   : %d entr(ies); a replacement changes "
+                     "these too." % h["toc_entries"])
         if h["stale_toc"]:
-            lines.append("  HAZARD stale TOC     : %s" % "; ".join(repr(s) for s in h["stale_toc"]))
+            lines.append("  NOTE   in the TOC     : %s" % "; ".join(repr(s) for s in h["stale_toc"]))
     return lines
 
 
@@ -329,7 +330,7 @@ def _put_links_back(page, links, mappings):
             pass
 
 
-def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=False,
+def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=None,
               allow_signed=False, strip_signature=False):
     """Replace every mapping in place via redactions, write `out`, verify it."""
     mappings = _normalize(mappings)
@@ -388,27 +389,51 @@ def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=F
     if inside:
         notes.append("%d match(es) inside a longer word were left alone" % inside)
 
+    # The Author, the Title and the bookmarks are words in the file too, and the
+    # check reads them. A replacement meant for some of the matches only is for
+    # the pages.
+    everywhere = [m for m in mappings if m.get("limit") is None]
     toc_changed = 0
-    if update_toc:
+    if update_toc is None or update_toc:
         toc = doc.get_toc()
         if toc:
             new_toc = []
             for lvl, title, pg in toc:
                 nt = title
-                for m in mappings:
+                for m in everywhere:
                     nt = finder(m).sub(lambda _h, m=m: m["replace"], nt)
                 if nt != title:
                     toc_changed += 1
                 new_toc.append([lvl, nt, pg])
-            doc.set_toc(new_toc)
-            notes.append("TOC rewritten: %d of %d entr(ies) changed" % (toc_changed, len(toc)))
+            if toc_changed:
+                doc.set_toc(new_toc)
+                notes.append("TOC rewritten: %d of %d entr(ies) changed" % (toc_changed, len(toc)))
 
-    meta = doc.metadata or {}
+    meta = dict(doc.metadata or {})
+    props = []
+    for name in ("author", "title", "subject", "keywords"):
+        new = meta.get(name) or ""
+        for m in everywhere:
+            new, n = finder(m).subn(lambda _h, m=m: m["replace"], new)
+            if n:
+                replaced[m["find"]] += n
+        if new != (meta.get(name) or ""):
+            meta[name] = new
+            props.append(name)
+    xmp = doc.get_xml_metadata() or ""
+    fresh = xmp
+    for m in everywhere:
+        said = {"find": escape(m["find"]), "partial": m.get("partial")}
+        fresh = finder(said).sub(lambda _h, m=m: escape(m["replace"]), fresh)
+    if props:
+        notes.append("document properties changed: " + ", ".join(props))
     if set_author is not None:
         meta["author"] = set_author
     if set_title is not None:
         meta["title"] = set_title
     doc.set_metadata(meta)
+    if fresh != xmp:
+        doc.set_xml_metadata(fresh)
     doc.save(out, garbage=3, deflate=True)
     doc.close()
 

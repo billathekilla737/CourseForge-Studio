@@ -2,3 +2,5 @@
 https://github.com/yukiyokotani/office-open-xml-viewer
 MIT
 Docx files only. useGoogleFonts stays off; nothing is fetched off this machine.
+From the npm package, sha512 dhMs1/U5fB5bh/Hv8BNTgCsHVNOl+qkquohsROblku7jghsmd1BZAE//LR6omB7aCVLGJ3sp4IqzqdkgT5wicQ==
+dist/ holds docx.mjs and only the files it loads, unchanged.

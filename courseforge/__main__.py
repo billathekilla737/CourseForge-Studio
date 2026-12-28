@@ -13,7 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import blender, humanize, llm
+from . import blender, humanize, libs, llm, update
 from .canvas import CanvasClient
 from .config import Config
 from .server import serve
@@ -59,6 +59,10 @@ def cmd_doctor(cfg: Config) -> int:
                   "                 has something extra in it, or the token was "
                   "revoked;\n"
                   "                 generate a new one under Account -> Settings.")
+
+    print()
+    old = libs.behind(update.install_dir())
+    print("Libraries      : " + ("OK" if not old else "OUT OF DATE\n" + _indent(libs.sentence(old))))
 
     print()
     info = llm.doctor()

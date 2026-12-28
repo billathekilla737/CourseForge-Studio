@@ -663,7 +663,7 @@ class CheckerTests(unittest.TestCase):
         pairs = contrast.check_pairs(["# comment", "#2c3a4d #ffffff 4.5 body text", ""])
         self.assertEqual(len(pairs), 1)
         self.assertTrue(all(p["ok"] for p in contrast.brand_pairs()
-                            if p["label"] != "gold eyebrow (bold, large) on navy") or True)
+                            if p["label"] != "gold eyebrow (bold, large) on navy"))
 
 
 class StateAndHubTests(A11yBase):
@@ -861,11 +861,6 @@ class BatchFilesDescribes(unittest.TestCase):
         self.assertIn("alt_todo", inspect.getsource(batch_files._docs_row))
 
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class BatchFilesTests(unittest.TestCase):
     """ADA file compliance across courses.
 
@@ -933,3 +928,7 @@ class BatchFilesTests(unittest.TestCase):
         t = self.bf.totals(rows, ["pdf"])
         self.assertEqual(t["pdf"]["files"], 7)
         self.assertEqual(t["pdf"]["needs_person"], 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

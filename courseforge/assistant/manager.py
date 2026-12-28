@@ -283,6 +283,7 @@ class Manager:
         self.lock = threading.RLock()
         self._skill_dir: Path | None = None
         self._gate_checked: str | None = None     # None = not yet; "" = fine; else the problem
+        self._gate_stamp: tuple = ()
 
     # ---- plumbing
     @property
@@ -337,9 +338,15 @@ class Manager:
         return self._skill_dir
 
     def check_gate(self) -> str | None:
-        """The canary, once per server run. A failing gate means no session."""
-        if self._gate_checked is None:
+        """The canary. A failing gate means no session. A pass is kept only for
+        the files that passed: an update can replace the hook under a server
+        that is still running."""
+        here = Path(__file__).parent
+        stamp = tuple(sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size)
+                             for p in here.glob("*.py")))
+        if self._gate_checked is None or self._gate_stamp != stamp:
             self._gate_checked = S.verify_hook_gate() or ""
+            self._gate_stamp = stamp
         return self._gate_checked or None
 
     def _replicate(self, course_id, force: bool = False) -> dict:

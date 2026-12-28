@@ -19,7 +19,7 @@ from courseforge import update
 
 
 class Cfg:
-    update_repo = "billathekilla737/CourseForge-Studio-app"
+    update_repo = "billathekilla737/CourseForge-Studio"
     update_branch = "main"
     update_token = ""
     check_updates = True
@@ -290,8 +290,8 @@ class TheSourceIsPinned(Base):
         self.assertIn("pinned", out["message"].lower())
         self.assertEqual((self.tmp / "courseforge" / "server.py").read_text(), "# old\n")
 
-    def test_the_old_private_repo_name_follows_the_public_one(self):
-        self.cfg.update_repo = "billathekilla737/CourseForge-Studio"
+    def test_a_config_with_the_old_repo_name_asks_the_current_one(self):
+        self.cfg.update_repo = "billathekilla737/CourseForge-Studio-app"
         called = []
 
         def fake(url, token="", accept=""):
@@ -302,9 +302,9 @@ class TheSourceIsPinned(Base):
         update._get = fake
         status = update.check(self.cfg, root=self.tmp)
         self.assertTrue(status.checked)
-        self.assertTrue(any("CourseForge-Studio-app" in url for url in called))
-        self.assertFalse(any(url.rstrip("/").endswith("CourseForge-Studio/commits/main")
-                             for url in called))
+        self.assertTrue(called)
+        for url in called:
+            self.assertIn("/billathekilla737/CourseForge-Studio/", url)
         self.assertTrue(status.available)
 
     def test_a_copy_that_does_not_know_its_version_offers_an_update(self):
@@ -632,7 +632,7 @@ class AGitCheckout(unittest.TestCase):
 class TheFetchUrl(unittest.TestCase):
     def test_it_is_the_public_repo(self):
         self.assertEqual(update._fetch_url(update.ALLOWED_REPO),
-                         "https://github.com/billathekilla737/CourseForge-Studio-app.git")
+                         "https://github.com/billathekilla737/CourseForge-Studio.git")
 
 
 class TheLauncherShowsIt(unittest.TestCase):

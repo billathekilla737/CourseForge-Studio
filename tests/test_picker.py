@@ -84,6 +84,13 @@ class LocalState(unittest.TestCase):
         self.assertEqual(state["graded"], 0)
         self.assertEqual(state["last_assignment"], {"id": "8", "name": "Project 3"})
 
+    def test_a_draft_with_scores_in_it_is_counted(self):
+        cdir = self.course(101, assignments=[{"id": "7", "name": "Project 2"},
+                                             {"id": "8", "name": "Project 3"}], drafts=[7, 8])
+        (cdir / "7" / "draft.json").write_text(
+            json.dumps({"students": {"5": {"total": 18}}}), encoding="utf-8")
+        self.assertEqual(hub.local_state(self.app, 101)["graded"], 1)
+
     def test_a_synced_course_is_touched_but_not_worked(self):
         """Opening a course writes its assignment list. That is not the same as
         having graded in it, and only the second is worth carrying on with."""

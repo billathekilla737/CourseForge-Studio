@@ -172,7 +172,7 @@ class Config:
     # all. The updater refuses any update_repo other than the public app
     # source. A GitHub token is never stored here; the public source needs none.
     check_updates: bool = True
-    update_repo: str = "billathekilla737/CourseForge-Studio-app"
+    update_repo: str = "billathekilla737/CourseForge-Studio"
     update_branch: str = "main"
     update_token: str = ""
     # The Assistant: a Claude Code session per course with an Allow/Deny gate.
@@ -222,7 +222,9 @@ class Config:
         """Every file the token is looked for in, in order."""
         found = []
         if self.token_path:
-            found.append(Path(self.token_path).expanduser())
+            chosen = Path(self.token_path).expanduser()
+            # Where Windows puts the encrypted copy of a plain name.
+            found += [chosen.with_name(chosen.name + ".enc"), chosen]
         return found + [
             # Per-user first: any copy of the app on this machine finds it, so
             # a re-download or a second folder does not have to be set up again.
@@ -298,8 +300,22 @@ class Config:
         return (urlparse(self.base_url).hostname or "").lower()
 
     def save_token(self, token: str) -> Path:
-        """Store the token under the per-user folder, encrypted where possible."""
+        """Store the token, encrypted where possible: in the file `token_path`
+        names, or under the per-user folder when it names none."""
+        if self.token_path:
+            return tokenstore.write_token_file(Path(self.token_path).expanduser(), token)
         return tokenstore.write_token(user_dir(), token)
+
+    def saved_tokens(self) -> list[Path]:
+        """Every token file on this computer that this app knows how to find."""
+        out: list[Path] = []
+        for path in self.token_candidates():
+            try:
+                if path.is_file() and path not in out:
+                    out.append(path)
+            except OSError:
+                continue
+        return out
 
     def persist(self, **changes) -> None:
         """Write changed settings back to config.json, preserving everything else.

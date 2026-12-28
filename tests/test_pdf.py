@@ -217,6 +217,7 @@ class EngineTest(unittest.TestCase):
                 engine.run_batch(str(wd), 2)
                 summary = core.read_json(wd / "summary.json", {})
                 self.assertTrue(summary.get("cancelled"))
+                self.assertEqual(list(wd.rglob("fixed.pdf")), [], "a cancelled batch went on")
             finally:
                 engine.clear_cancel()
 

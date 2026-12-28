@@ -20,6 +20,7 @@ import threading
 from pathlib import Path
 
 from . import motion
+from .extract import PICTURE_FORMATS
 
 SCRIPT = Path(__file__).resolve().parent / "scripts" / "blend_extract.py"
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -199,7 +200,7 @@ def _contact_sheet(out_dir: Path) -> str | None:
         return None
 
     try:
-        images = [(n, Image.open(p).convert("RGB")) for n, p in tiles]
+        images = [(n, Image.open(p, formats=PICTURE_FORMATS).convert("RGB")) for n, p in tiles]
         w, h = images[0][1].size
         cols = 3 if len(images) > 2 else len(images)
         rows = (len(images) + cols - 1) // cols

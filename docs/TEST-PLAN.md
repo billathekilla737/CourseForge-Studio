@@ -42,7 +42,7 @@ on the command line.
 here is a failure even if the page looks fine. Copy the exact text you saw.
 Do not mark a step passed that you did not do.
 
-**What you need:** Python 3.10+, the Claude Code CLI signed in, a Canvas token
+**What you need:** Python 3.11+, the Claude Code CLI signed in, a Canvas token
 saved (the setup screen), at least one course of your own in the current term.
 The examples below use course `734975` and assignment `15977675`; substitute
 your own ids from `/api/picker`.
@@ -91,19 +91,20 @@ These prove the doors are locked before you touch the rooms. PowerShell shown;
 
 | # | Do | Expect |
 |---|---|---|
+| 3.0 | Open `http://127.0.0.1:8900/`, view source and copy the value of `cf-secret`. Then `$h = @{"X-Studio-Key"="<secret>"; Origin="http://127.0.0.1:8900"}` | Every later step that says "with `$h`" sends these. The key changes each time the server starts. |
 | 3.1 | `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/api/setup` | `403` (no `X-Studio-Key`) |
 | 3.1b | `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/api/courses` | `403` |
 | 3.1c | `curl.exe -s -o NUL -w "%{http_code}" -H "Host: evil.example" http://127.0.0.1:8900/api/courses` | `403` |
 | 3.1d | `curl.exe -s -D - -o NUL http://127.0.0.1:8900/api/health` | `200`; headers include `X-App-Build`, `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. Health is the only open API. |
 | 3.2 | `curl.exe -s -o NUL -w "%{http_code}" http://127.0.0.1:8900/api/settings` | `403` without the key (settings are POST only even with it) |
-| 3.3 | Open `http://127.0.0.1:8900/`, view source, copy `cf-secret`; `Invoke-RestMethod http://127.0.0.1:8900/api/setup -Headers @{"X-Studio-Key"="<secret>"}` | `token_len` is a number; no token value in the output |
+| 3.3 | `Invoke-RestMethod http://127.0.0.1:8900/api/setup -Headers $h` | `token_len` is a number; no token value in the output |
 | 3.4 | `curl.exe -s -o NUL -w "%{http_code}" --path-as-is http://127.0.0.1:8900/../config.json` and again with `/..%2f..%2fconfig.json` | `404` both times |
 | 3.5 | `curl.exe -s -w " %{http_code}" --path-as-is "http://127.0.0.1:8900/api/a/../probe/file?name=x"` | `403` (no key) or `400`/`404` with the key; no folder named `probe` appears beside `data\` |
 | 3.6 | `curl.exe -s -o NUL -w "%{http_code}" -X OPTIONS http://127.0.0.1:8900/api/health` | `501` |
 | 3.7 | `Invoke-WebRequest -Method POST -Uri http://127.0.0.1:8900/api/settings -Headers @{Origin="https://evil.example"} -ContentType application/json -Body '{}' -SkipHttpErrorCheck` | `403` (a foreign origin cannot POST) |
 | 3.8 | Same POST with `-ContentType application/x-www-form-urlencoded` and `Origin=http://127.0.0.1:8900` | `403` (form posts are refused) |
-| 3.9 | `$j = Invoke-RestMethod -Method POST http://127.0.0.1:8900/api/tools/734975/nav -ContentType application/json -Body '{"apply":true}'` then poll `Invoke-RestMethod http://127.0.0.1:8900/api/jobs/$($j.job)` until `state` is not `running` | `state = error`, `needs_confirm = true`, a `summary` sentence and a `confirm` token. **Do not send that token anywhere.** With the hard lock on, the error instead says writes are locked off in config.json. |
-| 3.10 | Repeat 3.9 with body `{"apply":true,"confirm":"0000000000000000"}` | the job ends in error saying the confirmation is not valid or has expired; `GET /api/tools/734975/nav` shows the same plan as before |
+| 3.9 | `$j = Invoke-RestMethod -Method POST http://127.0.0.1:8900/api/tools/734975/nav -Headers $h -ContentType application/json -Body '{"apply":true}'` then poll `Invoke-RestMethod http://127.0.0.1:8900/api/jobs/$($j.job) -Headers $h` until `state` is not `running` | `state = error`, `needs_confirm = true`, a `summary` sentence and a `confirm` token. **Do not send that token anywhere.** With the hard lock on, the error instead says writes are locked off in config.json. |
+| 3.10 | Repeat 3.9 with body `{"apply":true,"confirm":"0000000000000000"}` | the job ends in error saying the confirmation is not valid or has expired; `GET /api/tools/734975/nav` with `$h` shows the same plan as before |
 | 3.11 | `python -c "from courseforge import canvas_policy as p; p.check_scope('content','GET','/api/v1/courses/1/enrollments')"` | raises `PolicyDenied` |
 | 3.12 | Same with `/api/v1/courses/1/sections?include[]=students`, `/api/v1/courses/1/discussion_topics/2/view`, `/api/v1/users/self/activity_stream`, `/api/v1/courses/1/%75sers` | each raises `PolicyDenied` |
 | 3.13 | Same with `/api/v1/courses/1/pages/welcome`, `/api/v1/courses/1/tabs/home`, `/api/v1/users/self/files` | each returns without raising |
@@ -125,7 +126,7 @@ failure to report.
 | 4.2 | Look at the page | a "Where you left off" band (if you have graded before), the course list for the current term with a term dropdown, and an "Across your courses" list on the right ending with **Reports** |
 | 4.3 | Change the term dropdown to another term and back | the list re-filters each time; no console error |
 | 4.4 | Click **Canvas token…** | a dialog with the Canvas address filled in and an empty password field; a line saying a token is already saved with its length. The token itself is never shown. Cancel. |
-| 4.5 | Click a course | `#/c/<cid>`; the tab title becomes the course name; an area bar with Grade, Accessibility, Build, Tools, Assistant, Record; a stat strip; six cards; "What changed in this course" |
+| 4.5 | Click a course | `#/c/<cid>`; the tab title becomes the course name; an area bar with Grade, Accessibility, Build, Tools, Assistant, Attendance, Record; a stat strip; six cards; "What changed in this course" |
 | 4.6 | Compare the Grade badge in the area bar with the "Waiting to grade" stat | equal |
 | 4.7 | Look at the Tools tab in the area bar | no badge (a due-date forecast is not work waiting) |
 | 4.8 | Click **Refresh from Canvas** on the hub | a progress dialog, then it closes itself and the stats repaint |
@@ -159,7 +160,7 @@ Use an assignment that has submissions and a rubric.
 | 5.15 | Schedule: click an item title | a reader with the description and rubric; **Announcement…** opens a dialog. Close without drafting. |
 | 5.16 | Schedule: **Tell it what to change…** | a dialog with a text box. Type `move everything in week 3 one day later` and run the plan. A plan appears; **WRITE**: applying it asks first. Cancel. |
 | 5.17 | Schedule: **Accommodations: apply all…** | the standing roster appears with what would be applied. **WRITE**: applying asks first. Cancel. |
-| 5.18 | Verify nothing reached Canvas | `GET /api/a/<cid>/<aid>` shows no new `pushed_at` on any student compared with before 5.2; `GET /api/courses/<cid>/ledger` has no new row |
+| 5.18 | Verify nothing reached Canvas | With `$h`, `GET /api/a/<cid>/<aid>` shows no new `pushed_at` on any student compared with before 5.2; `GET /api/courses/<cid>/ledger` has no new row |
 
 ---
 
@@ -192,7 +193,7 @@ slow but harmless.
 | 6.19 | From `#/`, **Batch Course Restyle** | term select, course cards, look cards with **Example** buttons; Dry run with nothing picked says pick a course first |
 | 6.20 | From `#/`, **ADA file compliance** | course cards, three file-kind cards, verbs Survey, Scan and repair, Describe, Upload. Pick one course and PDFs, **Survey**: the table shows real counts and a "ready" pill where files are fixed. |
 | 6.21 | **Upload the fixed files** when a file still has a placeholder description | the Studio's own dialog "Some pictures are still on a placeholder" with Go back. Go back. If you continue once instead, **WRITE**: the server confirmation appears. **Cancel.** |
-| 6.22 | `GET /api/courses/<cid>/ledger` | unchanged from before section 6 |
+| 6.22 | `GET /api/courses/<cid>/ledger` with `$h` (step 3.0) | unchanged from before section 6 |
 
 ---
 
@@ -224,7 +225,7 @@ slow but harmless.
 | 7.22 | **Trim nav** | a sentence of visible tabs starting with Home; a table with the Settings row marked never touched; Apply shows the change count and is disabled at zero. **WRITE**: Apply asks first. Cancel. |
 | 7.23 | **Back up a quiz** | quizzes listed with question counts and published state; none named BACKUP. **WRITE**: Back it up asks first. Cancel. |
 | 7.24 | **Outcomes** | four step chips; program radios or a resolved program; Fetch reads the framework (read); Judge costs a model call; **WRITE** Add it to the course asks first. |
-| 7.25 | `GET /api/courses/<cid>/ledger` | unchanged from before section 7 |
+| 7.25 | `GET /api/courses/<cid>/ledger` with `$h` (step 3.0) | unchanged from before section 7 |
 
 ---
 
@@ -264,7 +265,7 @@ slow but harmless.
 
 At the end, for every course you touched:
 
-1. `GET /api/courses/<cid>/ledger` shows the same rows it did before you began.
+1. `GET /api/courses/<cid>/ledger` with `$h` (step 3.0) shows the same rows it did before you began.
 2. `python -m courseforge record --course <cid> --verify` says `UNBROKEN` and lists no entry from today that you did not expect (with the hard lock on, none).
 3. In Canvas itself: the gradebook history for the assignment in section 5 has nothing from today; the pages you restyled still have their old bodies; no new export, import or announcement exists.
 
@@ -287,7 +288,8 @@ afterwards, so the report describes one version of the code.
 
 ## Appendix: read-only routes for a terminal-only check
 
-Every one of these is a GET that changes nothing and should answer 200 in
+Every one of these is a GET that changes nothing. Sent with `$h` from step 3.0 (all
+but `/api/health` need it), each should answer 200 in
 under three seconds (the docs `state` routes take under a second; the due-date
 plan can take a few seconds the first time).
 

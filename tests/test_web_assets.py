@@ -68,10 +68,6 @@ class RegexStrings(unittest.TestCase):
                     self.assertEqual(stray, [], f"single-escaped {stray} in {path.name}")
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
-
-
 class TheShellNamesWhereYouAre(unittest.TestCase):
     """Three small things the review found missing from the shell."""
 
@@ -222,3 +218,7 @@ class ButtonsThatStartWorkExplainThemselves(unittest.TestCase):
         src = (WEB / "js" / "a11y.js").read_text(encoding="utf-8")
         self.assertIn("Reading every body in the course to find bordered boxes", src)
         self.assertIn("Reading every body in the course to find bold used as structure", src)
+
+
+if __name__ == "__main__":
+    unittest.main()

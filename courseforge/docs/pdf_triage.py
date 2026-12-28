@@ -30,7 +30,7 @@ import json
 import os
 import sys
 
-from pypdf import PdfReader
+from courseforge.extract import PdfLocked, pdf_reader
 
 SEVERITY = {"scanned-image": 3, "encrypted": 2, "text-untagged": 2,
             "empty/odd": 1, "tagged": 0}
@@ -46,15 +46,13 @@ CLASS_HELP = {
 def triage_one(path):
     r = {"file": os.path.basename(path), "path": str(path)}
     try:
-        reader = PdfReader(path)
-        if reader.is_encrypted:
-            try:
-                reader.decrypt("")
-            except Exception:
-                r.update(cls="encrypted", pages=None,
-                         note="password-protected; cannot inspect")
-                r["severity"] = SEVERITY["encrypted"]
-                return r
+        try:
+            reader = pdf_reader(path)
+        except PdfLocked:
+            r.update(cls="encrypted", pages=None,
+                     note="password-protected; cannot inspect")
+            r["severity"] = SEVERITY["encrypted"]
+            return r
         n = len(reader.pages)
         text_pages = img_pages = 0
         for pg in reader.pages:

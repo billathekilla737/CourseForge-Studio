@@ -14,10 +14,10 @@ Give Claude both files and say which course to build or change. Claude should re
 
 - Canvas host: `mgccc.instructure.com`. The cloud environment injects the API token; no key is needed in commands.
 - State curriculum source: `https://www.mccb.edu/curriculum/50.0411` (Mississippi Community College Board framework, Simulation and Animation Design, current year 2025). The host `www.mccb.edu` is on the environment's allowed list. Each course block has the description, hours and nested Student Learning Outcomes.
-- CourseForge Studio repo: `billathekilla737/CourseForge-Studio-app`. Useful parts: `courseforge/content/check_style.py`, `check_quiz.py`, `courseforge/knowledge/academic-calendar.md`, `canvas-api-gotchas.md`.
+- CourseForge Studio repo: `billathekilla737/CourseForge-Studio`. Useful parts: `courseforge/content/check_style.py`, `check_quiz.py`, `courseforge/knowledge/academic-calendar.md`, `canvas-api-gotchas.md`.
 - Humanizer rules: `https://github.com/blader/humanizer` (`SKILL.md`), reachable through `raw.githubusercontent.com`.
 
-Lab (room O109): every station has a high-end gaming laptop, two monitors and headphones. No licensed DAWs. Recording uses the laptop's built-in microphone. Meta Quest headsets and Unity are used for XR.
+Lab: every station has a high-end gaming laptop, two monitors and headphones. No licensed DAWs. Recording uses the laptop's built-in microphone. Meta Quest headsets and Unity are used for XR.
 
 ## 3. Dates: always look them up
 
@@ -160,10 +160,10 @@ Spring 2027 grades are due Fri Apr 30 at noon for Game Theory and Fri May 7 at n
 | Course | Canvas id | CRN | Format | Term | Meets |
 |---|---|---|---|---|---|
 | IMT 1213 Game Theory and Mechanics | 751974 | 24087 | Online | Jan 19 to Apr 29 (15-week online) | none |
-| IMT 2743 Immersive Design Principles | 752575 | 24012 | Hybrid | Jan 13 to May 7 (full term) | Tue 11:00 to 12:20, O109 |
-| IMT 1113 Intro to Animation and Sim Design | 752651 | 24016 | Hybrid | Jan 13 to May 7 | Mon 10:00 to 11:53, O109 |
-| IMT 1523 Intermediate 3D Modeling | 751468 | 24010 | Choice | Feb 1 to May 7 (13-week) | Tue 9:30 to 10:50, O109 |
-| IMT 2783 Audio for Simulation and Games | 752655 | 24011 | Choice | Feb 1 to May 7 (13-week) | Wed 10:00 to 11:53, O109 |
+| IMT 2743 Immersive Design Principles | 752575 | 24012 | Hybrid | Jan 13 to May 7 (full term) | once a week |
+| IMT 1113 Intro to Animation and Sim Design | 752651 | 24016 | Hybrid | Jan 13 to May 7 | once a week |
+| IMT 1523 Intermediate 3D Modeling | 751468 | 24010 | Choice | Feb 1 to May 7 (13-week) | once a week |
+| IMT 2783 Audio for Simulation and Games | 752655 | 24011 | Choice | Feb 1 to May 7 (13-week) | once a week |
 | IST 2594 Advanced C# (online) | 751079 | 22302 | Online | Jan 19 to Apr 29 | not built |
 | CSC 1123 Computer Applications I (online) | 752858 | unknown | Online | unknown | not built |
 

@@ -732,6 +732,29 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
             f"/courses/{course_id}/users", enrollment_type=["student"],
             enrollment_state=["active"], include=["enrollments"]))
 
+    def active_enrollments(self, course_id: int | str) -> list[dict]:
+        """Every active student with their section, last activity and totals."""
+        return list(self.paged(f"/courses/{course_id}/enrollments",
+                               type=["StudentEnrollment"], state=["active"]))
+
+    def quiz_statistics(self, course_id: int | str, quiz_id: int | str) -> dict:
+        """How the class answered each question of a classic quiz. Counts only."""
+        raw = self.get(f"/courses/{course_id}/quizzes/{quiz_id}/statistics") or {}
+        rows = raw.get("quiz_statistics") or []
+        return rows[0] if rows else {}
+
+    def excuse(self, course_id: int | str, assignment_id: int | str,
+               user_id: int | str) -> dict:
+        """Excuse one student from one assignment. Callers must gate this."""
+        return self._form("PUT", f"/courses/{course_id}/assignments/{assignment_id}"
+                                 f"/submissions/{user_id}", [("submission[excuse]", "true")])
+
+    def clear_grade(self, course_id: int | str, assignment_id: int | str,
+                    user_id: int | str) -> dict:
+        """Take a grade off, leaving the cell blank. Callers must gate this."""
+        return self._form("PUT", f"/courses/{course_id}/assignments/{assignment_id}"
+                                 f"/submissions/{user_id}", [("submission[posted_grade]", "")])
+
     def student_submissions(self, course_id: int | str, user_id) -> list[dict]:
         """One student's submissions in one course, assignment included.
 

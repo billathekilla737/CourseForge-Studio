@@ -149,6 +149,54 @@ def grading_fingerprint(draft: dict, instructions: str = "") -> str:
     })
 
 
+def student_prints(draft: dict) -> dict:
+    """Each student's own fingerprint, kept beside `sent_hash` so a later look
+    can say who changed and not only that something did."""
+    return {uid: fingerprint({k: e.get(k) for k in GRADED_FIELDS if k in e})
+            for uid, e in (draft.get("students") or {}).items() if isinstance(e, dict)}
+
+
+def unsent_work(state: dict, draft: dict, instructions: str = "") -> bool:
+    """Is there work here that Canvas's copy has never seen?
+
+    A grade the timed pull copied in from the gradebook is not work done here:
+    Canvas already has it. Counting it made a computer nobody was sitting at
+    look as if it had been graded on.
+    """
+    if not state.get("sent_hash"):
+        return False
+    if state["sent_hash"] == grading_fingerprint(draft, instructions):
+        return False
+    before = state.get("sent_students")
+    if not isinstance(before, dict) or state.get("sent_frame") != _frame_print(draft, instructions):
+        return True
+    students = draft.get("students") or {}
+    for uid, now in student_prints(draft).items():
+        entry = students[uid]
+        if before.get(uid) != now and (entry.get("source") != "canvas"
+                                       or entry.get("comment_by") == "human"
+                                       or entry.get("human_ok") or entry.get("curve")):
+            return True
+    return False
+
+
+def _frame_print(draft: dict, instructions: str = "") -> str:
+    return fingerprint({"rubric": draft.get("rubric"),
+                        "points_possible": draft.get("points_possible"),
+                        "instructions": instructions or ""})
+
+
+def sent_marks(draft: dict, instructions: str = "") -> dict:
+    """What to remember about a draft both sides now hold."""
+    return {"sent_hash": grading_fingerprint(draft, instructions),
+            "sent_students": student_prints(draft),
+            "sent_frame": _frame_print(draft, instructions)}
+
+
+class NewerElsewhere(RuntimeError):
+    """Canvas holds a later revision than this computer has seen."""
+
+
 # ----------------------------------------------------------------- the draft
 def build_envelope(draft: dict, instructions: str, rev: int, who: dict,
                    course_id, assignment_id) -> bytes:

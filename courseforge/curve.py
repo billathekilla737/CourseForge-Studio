@@ -119,6 +119,22 @@ def whole_points(value: float) -> int:
     return int(math.floor(float(value) + 0.5))
 
 
+def row_points(points: float, crit: dict) -> float:
+    """One rubric row's score, kept inside the row.
+
+    A row whose worth and ratings are all whole numbers gets a whole score. A
+    row worth 2.5, or with a half-credit rating, keeps the value it was given:
+    rounding there turned every 0.5 into full credit. Only the total rounds.
+    """
+    top = float(crit.get("points") or 0)
+    value = max(0.0, min(float(points), top))
+    marks = [top] + [float(r.get("points") or 0) for r in (crit.get("ratings") or [])
+                     if isinstance(r, dict)]
+    if all(float(m).is_integer() for m in marks):
+        return float(whole_points(value))
+    return round(value, 2)
+
+
 def criterion_max(rubric: list[dict], cid: str) -> float:
     for crit in rubric:
         if str(crit.get("id")) == str(cid):
@@ -144,6 +160,10 @@ def final_total(entry: dict, rubric: list[dict], possible: float | None = None) 
     whole thing at the assignment's points possible, so a curve cannot invent a
     score above full marks. A syllabus late penalty is taken off the earned
     score; the rubric cells themselves stay as graded.
+
+    A grade the instructor entered in Canvas (extra credit past full marks, or
+    a 17.5) is returned as it stands. Capping or rounding it here made it look
+    like unpushed work, and the next push lowered the student.
     """
     curve = entry.get("curve") or {}
     by_criterion = curve.get("by_criterion") or {}
@@ -165,14 +185,20 @@ def final_total(entry: dict, rubric: list[dict], possible: float | None = None) 
         else:
             total = float(entry.get("total") or 0)
         total += flat
-    total = max(0.0, total - latepolicy.deduction(entry, earned))
+    dock = latepolicy.deduction(entry, earned)
+    typed = bool(entry.get("total_only")) or str(entry.get("source") or "") == "canvas"
+    if typed and not curve and not dock:
+        return round(earned, 2)
+    total = max(0.0, total - dock)
     if possible:
         total = min(total, float(possible))
     # A grade pulled straight from the gradebook keeps its decimal. Anything
     # this app graded or curved becomes a whole number.
     if entry.get("total_only") and not curve:
         return round(total, 2)
-    return float(whole_points(total))
+    whole = float(whole_points(total))
+    # An assignment worth 11.5 has no 12 to round up to.
+    return min(whole, float(possible)) if possible else whole
 
 
 def _stats(values: list[float], possible: float, scale: dict | None) -> dict:

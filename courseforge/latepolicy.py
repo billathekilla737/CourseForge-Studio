@@ -56,6 +56,8 @@ _WAIVE_ALL = re.compile(
     # How people actually type it into a box before a run.
     r"(?:do not|don't|never)\s+take\s+(?:any\s+)?(?:points?\s+|marks?\s+)?off\b[^.!\n]{0,40}\blate\b|"
     r"no\s+late\s+(?:penalty|penalties|deductions?|docks?)\b|"
+    r"(?:do not|don't|never)\s+(?:apply|enforce|charge|use)\s+(?:the\s+|a\s+|any\s+)?late\s+"
+    r"(?:penalty|penalties|deductions?|docks?)\b|"
     r"(?:as\s+if|as\s+though)\s+(?:it|they|everything|all\s+of\s+(?:it|them))\s+(?:was|were)\s+"
     r"(?:turned\s+in\s+|submitted\s+|handed\s+in\s+)?on\s+time|"
     r"treat\s+(?:all\s+|any\s+)?late\s+(?:work|submissions?)\s+as\s+(?:if\s+it\s+(?:was|were)\s+)?on\s+time"
@@ -64,9 +66,42 @@ _WAIVE_ALL = re.compile(
 # "Don't take points off for Jane Doe's late work" is about Jane. A capitalised
 # possessive inside the match names a person, so it is not the whole class.
 _NAMES_SOMEONE = re.compile(r"\b[A-Z][a-z]+(?:'s|’s)\b")
-_DONT_WAIVE = re.compile(
-    r"(?:do not|don't|never)\s+(?:ignore|waive|forgive)\s+(?:the\s+)?late",
-    re.I)
+# What a sentence has to say, about lateness, to lift a penalty.
+_LIFT = re.compile(
+    r"\b(?:ignor(?:e|ed|ing)|waiv(?:e|ed|er|ing)|wave[ds]?|forgiv(?:e|en|ing)|skip|"
+    r"disregard|excus(?:e|ed|ing)|exempt|exceptions?|extensions?)\b|"
+    r"\b(?:no|without(?:\s+an?|\s+any)?)\s+(?:late\s+)?(?:penalty|penalties|deductions?|docks?)\b|"
+    r"\b(?:do\s+not|don['’]?t|never|not|shouldn['’]?t)\s+(?:be\s+)?"
+    r"(?:dock|penali[sz]e|deduct|count)|"
+    r"\b(?:do\s+not|don['’]?t|never)\s+take\s+(?:any(?:thing)?\s+)?(?:points?\s+|marks?\s+)?off\b|"
+    r"\b(?:do\s+not|don['’]?t|never)\s+(?:apply|enforce|charge|use|give)\b|"
+    r"\b(?:no\s+points?|nothing)\s+off\b|"
+    r"\bas\s+(?:if\s+|though\s+)?(?:it\s+|they\s+)?(?:was\s+|were\s+)?on\s+time\b", re.I)
+# "Do not waive", "no extension", and "apply the full late penalty" keep it.
+_KEEP = re.compile(
+    r"\b(?:do\s+not|don['’]?t|never|not|won['’]?t|can['’]?t|cannot|shouldn['’]?t)\s+"
+    r"(?:\w+\s+){0,2}?(?:ignor|waiv|wave|forgiv|disregard|excus|exempt)\w*|"
+    r"\b(?:do\s+not|don['’]?t|never|not)\s+(?:give|grant|get|have|allow)\b[^.!?\n]{0,30}"
+    r"\b(?:extension|exception|waiver)|"
+    r"\bno\s+(?:late\s+)?(?:exceptions?|extensions?|waivers?)\b|"
+    r"(?<!not )(?<!n['’]t )(?<!never )\b(?:apply|keep|enforce|charge|leave|use)\s+"
+    r"(?:(?:the|a|any|his|her|their)\s+)?(?:(?:full|usual|normal|syllabus)\s+)?"
+    r"(?:late\s+)?(?:penalty|penalties|docks?|deductions?)\b|"
+    r"\bstill\b[^.!?\n]{0,40}\b(?:late|penalty|dock\w*|deduct\w*|appl(?:y|ies))\b", re.I)
+_EXCEPT = re.compile(
+    r"\b(?:except(?:\s+for)?|excluding|other\s+than|apart\s+from)\b|"
+    r"(?:\bbut|,|;)\s+not\b", re.I)
+_PRONOUN = re.compile(r"\b(?:he|she|him|her|his|hers|they|them|their|it|that\s+student)\b", re.I)
+# "for Jane Doe" with nobody by that name on the list handed in. The words
+# after it that are not people are named so "for Quiz 3" still means the class.
+_FOR_SOMEONE = re.compile(r"\b(?:for|from|of|with|on)\s+([A-Z][a-z’'-]+)")
+_NOT_A_PERSON = frozenset(
+    "this these that those the any all every everyone everybody anyone anybody each both late "
+    "module unit week quiz lab project assignment assignments homework chapter part midterm final "
+    "exam test essay discussion canvas activity exercise lesson spring summer fall winter "
+    "thanksgiving christmas easter january february march april may june july august september "
+    "october november december monday tuesday wednesday thursday friday saturday sunday "
+    "blender unity unreal word excel powerpoint studio claude".split())
 _LATE_WORD = re.compile(r"late|tardy|tardin|waiv|wave|exception|dock|penal|extension", re.I)
 _THIS_STUDENT = re.compile(r"this\s+student(?:'s|’s)?", re.I)
 _WAIVE_VERB = re.compile(
@@ -408,53 +443,27 @@ def _named(names: list, student: dict) -> bool:
     return bool(wanted & have)
 
 
-def waives_everyone(instructions: str) -> bool:
-    text, reading = _claude_reading(instructions)
-    if reading and reading["scope"] == "all":
-        return True
-    if _DONT_WAIVE.search(text):
-        return False
-    for match in _WAIVE_ALL.finditer(text):
-        window = text[max(0, match.start() - 40):match.end() + 40]
-        # "wave the late penalty" in "wave this student's late penalty" is
-        # about one person, not the class.
-        if _THIS_STUDENT.search(window) or _NAMES_SOMEONE.search(match.group(0)):
+def _sentences(text: str) -> list[str]:
+    """The instructions one statement at a time. Lines under "no late penalty
+    for:" belong to that statement."""
+    joined, heading = [], False
+    for line in (text or "").splitlines():
+        bare = line.strip()
+        if heading and bare:
+            joined[-1] += " " + bare.lstrip("-*• ") + ","
             continue
-        return True
-    return False
+        heading = False
+        if bare:
+            joined.append(bare)
+            heading = bare.endswith(":") and bool(_LIFT.search(bare) or _KEEP.search(bare))
+    out = []
+    for line in joined:
+        out.extend(s.strip() for s in re.split(r"(?<=[.!?])\s+|;\s+(?!not\b)", line) if s.strip())
+    return out
 
 
-def waives_addressed_student(instructions: str) -> bool:
-    """True when the note says "this student" and waives lateness.
-
-    The box is for the whole assignment, so this does not lift the class.
-    It only means something when the instructor is grading students they picked.
-    """
-    text = instructions or ""
-    if not text.strip() or _DONT_WAIVE.search(text):
-        return False
-    for match in _THIS_STUDENT.finditer(text):
-        window = text[max(0, match.start() - 60):match.end() + 60]
-        if _WAIVE_VERB.search(window) and _LATE_WORD.search(window):
-            return True
-    return False
-
-
-def waiver(instructions: str, student: dict | None, *, addressed: bool = False) -> str:
-    """Why this student's late dock is lifted, or empty if it still applies.
-
-    A name in the instructions ("ignore Jane Doe's tardy submission") lifts
-    only that person. A sentence with no name lifts the whole assignment.
-    A Grade all block Claude has read goes by that reading (_claude_reading).
-    """
-    text, reading = _claude_reading(instructions)
-    student = student or {}
-    if reading and reading["scope"] == "all":
-        return "Late penalty waived for this run by your instructions."
-    if reading and reading["scope"] == "some" and _named(reading["names"], student):
-        return "Late penalty waived for this student by your instructions."
-    if not text.strip():
-        return ""
+def _needles(student: dict) -> list[str]:
+    """Every way this student could be written in an instruction."""
     needles = list(_name_variants(student))
     nick = _nick(student)
     # A one-word nickname is not a full name, so it is not in the list above.
@@ -467,16 +476,166 @@ def waiver(instructions: str, student: dict | None, *, addressed: bool = False) 
             ALSO_WORDS = set()
         if nick.lower() not in ALSO_WORDS:
             needles.append(nick)
-    for name in needles:
-        pattern = re.compile(
-            r"(?<!\w)" + re.escape(name) + r"(?:'s|’s)?(?!\s+[A-Z])", re.I)
-        for match in pattern.finditer(text):
-            start = max(0, match.start() - 40)
-            end = min(len(text), match.end() + 40)
-            if _LATE_WORD.search(text[start:end]):
-                return "Late penalty waived for this student by your instructions."
-    if waives_everyone(text):
-        return "Late penalty waived for this assignment by your instructions."
+    return needles
+
+
+class Rules:
+    """What typed instructions say about late penalties, person by person.
+
+    Read a sentence at a time. A sentence that names somebody is about them and
+    nobody else, whichever way it goes: "waive it for Jane Doe" does not lift
+    the class, and "do not waive it for Jane Doe" does not lift Jane. What is
+    said about a person beats what is said about the class, and the last word
+    on either stands.
+
+    `roster` is everyone the words could be naming. Without it a name is only
+    recognised by its capital letter.
+    """
+
+    def __init__(self, text: str, roster=()):
+        self.everyone: bool | None = None      # True lifted, False kept
+        self.people: dict[int, bool] = {}
+        self.excepted = False
+        self._roster = [s for s in roster or () if s]
+        self._patterns = [
+            (i, " " in name, re.compile(
+                r"(?<!\w)" + re.escape(name) + r"(?:'s|’s|s['’])?(?!\w)", re.I))
+            for i, s in enumerate(self._roster) for name in _needles(s)]
+        last: set[int] = set()
+        last_stranger = False
+        for sentence in _sentences(text):
+            parts = _EXCEPT.split(sentence, maxsplit=1)
+            head, tail = parts[0], parts[1] if len(parts) > 1 else ""
+            named, others = self._named(head), self._named(tail)
+            stranger = self._stranger(head)
+            verdict = self._verdict(head)
+            if not named and not stranger and _PRONOUN.search(head):
+                # "Jane Doe was in the hospital. Waive it for her."
+                named, stranger = set(last), last_stranger
+            if named or stranger or others:
+                last, last_stranger = named or others, stranger
+            if verdict is None:
+                continue
+            for i in named:
+                self.people[i] = verdict
+            for i in others:
+                self.people[i] = not verdict
+            if named or stranger:
+                continue
+            if verdict is False:
+                self.everyone = False
+            elif self._class_wide(head):
+                self.everyone = True
+                self.excepted = self.excepted or bool(tail)
+
+    @staticmethod
+    def _verdict(words: str) -> bool | None:
+        if not _LATE_WORD.search(words) and not _WAIVE_ALL.search(words):
+            return None
+        if _KEEP.search(words):
+            return False
+        return True if _LIFT.search(words) or _WAIVE_ALL.search(words) else None
+
+    @staticmethod
+    def _class_wide(words: str) -> bool:
+        return bool(_WAIVE_ALL.search(words)) and not _THIS_STUDENT.search(words)
+
+    @staticmethod
+    def _stranger(words: str) -> bool:
+        if _NAMES_SOMEONE.search(words):
+            return True
+        return any(m.group(1).lower() not in _NOT_A_PERSON
+                   for m in _FOR_SOMEONE.finditer(words))
+
+    def _named(self, words: str) -> set[int]:
+        hits = []
+        for i, full, pattern in self._patterns:
+            for m in pattern.finditer(words):
+                # "Jane Smith" is not Jane Doe.
+                if not full and re.match(r"\s+[A-Z]", words[m.end():]):
+                    continue
+                hits.append((m.start(), m.end(), i, full))
+        # A longer name covers a shorter one inside it ("jane smith").
+        kept = [h for h in hits if not any(
+            o[2] != h[2] and o[0] <= h[0] and o[1] >= h[1] and o[1] - o[0] > h[1] - h[0]
+            for o in hits)]
+        # One first name, two students: it cannot be told which, so neither.
+        # A full name settles it for that student.
+        return {h[2] for h in kept if h[3] or not any(
+            o[2] != h[2] and o[:2] == h[:2] for o in kept)}
+
+    def reason(self, student: dict | None) -> str:
+        """Why this student's penalty is lifted, or empty."""
+        for i, person in enumerate(self._roster):
+            if person is student or person == student or (student and person.get("user_id") is not None
+                                     and str(person.get("user_id")) == str(student.get("user_id"))):
+                if i in self.people:
+                    return ("Late penalty waived for this student by your instructions."
+                            if self.people[i] else "")
+                break
+        if self.everyone:
+            return "Late penalty waived for this assignment by your instructions."
+        return ""
+
+
+def waives_everyone(instructions: str, roster=()) -> bool:
+    """True when the note lifts the penalty for the whole class, no exceptions."""
+    text, reading = _claude_reading(instructions)
+    if reading and reading["scope"] == "all":
+        return True
+    rules = Rules(text, roster)
+    return bool(rules.everyone) and not rules.excepted
+
+
+def rules_for(instructions: str, roster) -> Rules:
+    """One reading of the instructions to use for a whole class."""
+    return Rules(_claude_reading(instructions)[0], roster)
+
+
+def waives_addressed_student(instructions: str) -> bool:
+    """True when the note says "this student" and waives lateness.
+
+    The box is for the whole assignment, so this does not lift the class.
+    It only means something when the instructor is grading students they picked.
+    """
+    text = instructions or ""
+    if not text.strip() or _KEEP.search(text):
+        return False
+    for match in _THIS_STUDENT.finditer(text):
+        window = text[max(0, match.start() - 60):match.end() + 60]
+        if _WAIVE_VERB.search(window) and _LATE_WORD.search(window):
+            return True
+    return False
+
+
+def waiver(instructions: str, student: dict | None, *, addressed: bool = False,
+           roster=None) -> str:
+    """Why this student's late dock is lifted, or empty if it still applies.
+
+    A name in the instructions ("ignore Jane Doe's tardy submission") lifts
+    only that person. A sentence with no name lifts the whole assignment.
+    A Grade all block Claude has read goes by that reading (_claude_reading).
+    `roster` is the class (or a Rules already built from it), so a sentence
+    about someone else is known to be about someone else.
+    """
+    text, reading = _claude_reading(instructions)
+    student = student or {}
+    if reading and reading["scope"] == "all":
+        return "Late penalty waived for this run by your instructions."
+    if reading and reading["scope"] == "some" and _named(reading["names"], student):
+        return "Late penalty waived for this student by your instructions."
+    if not text.strip():
+        return ""
+    if isinstance(roster, Rules):
+        rules = roster
+    else:
+        people = [s for s in roster or () if s]
+        if student not in people:
+            people.append(student)
+        rules = Rules(text, people)
+    why = rules.reason(student)
+    if why:
+        return why
     if addressed and waives_addressed_student(text):
         return "Late penalty waived for this student by your instructions."
     return ""

@@ -402,17 +402,95 @@ def _turned_in(sub: dict) -> bool:
                 or sub.get("attachments"))
 
 
-def _needs_fetch(att: dict, dest: Path) -> tuple[bool, bool]:
-    """(fetch it, the copy on disk is incomplete).
+def _attachment_dests(adir: Path, uid: str, atts: list,
+                      sdir: Path | None = None) -> list[tuple[dict, Path]]:
+    """Each attachment with the place it is kept. Two files handed in under one
+    name get a place each; they used to share one, and one was read twice."""
+    out, taken = [], set()
+    for att in atts or []:
+        if not isinstance(att, dict):
+            continue
+        dest = _attachment_dest(adir, uid, att, sdir)
+        if str(dest).lower() in taken:
+            dest = dest.with_name(f"{att.get('id') or len(taken)}_{dest.name}")
+        taken.add(str(dest).lower())
+        out.append((att, dest))
+    return out
 
-    A file on disk is trusted only when it is complete. Canvas says how big it
-    should be; an empty or short copy (a fetch that died part way) is fetched
-    again, never read as the work.
+
+class _Fetched:
+    """Which Canvas file each copy on disk came from.
+
+    A student who hands in essay.docx again gets the same file name with a new
+    Canvas id. The name alone said "already here", and the first draft was
+    graded as the second attempt.
     """
-    have = dest.stat().st_size if dest.is_file() else 0
+
+    def __init__(self, adir: Path):
+        self.adir = adir
+        self.path = adir / "fetched.json"
+        try:
+            self.ids = dict(json.loads(self.path.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            self.ids = {}
+
+    def _key(self, dest: Path) -> str:
+        # By student id, not by folder name: that folder carries the student's
+        # name and is renamed when the name changes.
+        try:
+            rel = dest.relative_to(self.adir / "files")
+        except ValueError:
+            return dest.name
+        if len(rel.parts) < 2:
+            return rel.name
+        return f"{rel.parts[0].split(' ', 1)[0]}/{'/'.join(rel.parts[1:])}"
+
+    def get(self, dest: Path) -> str:
+        return str(self.ids.get(self._key(dest)) or "")
+
+    def put(self, dest: Path, att: dict) -> None:
+        key, new = self._key(dest), str(att.get("id") or "")
+        if not new or self.ids.get(key) == new:
+            return
+        self.ids[key] = new
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(self.ids, indent=1), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+def _newer_attempt(att: dict, dest: Path, had: str) -> bool:
+    """The copy on disk belongs to an earlier hand-in under the same name."""
+    if had and att.get("id"):
+        return had != str(att["id"])
+    # Fetched before the ids were kept. A copy of a different size, or one
+    # that was already here when this file reached Canvas, is another file.
     want = int(att.get("size") or 0)
-    incomplete = dest.is_file() and (have == 0 or bool(want and have < want))
-    return bool((not dest.exists() or incomplete) and att.get("url")), incomplete
+    if want and dest.stat().st_size != want:
+        return True
+    try:
+        made = datetime.fromisoformat(str(att.get("created_at") or "").replace("Z", "+00:00"))
+        return dest.stat().st_mtime < made.timestamp()
+    except (ValueError, OSError, OverflowError):
+        return False
+
+
+def _needs_fetch(att: dict, dest: Path, had: str = "") -> tuple[bool, str]:
+    """(fetch it, why the copy on disk will not do).
+
+    A file on disk is trusted only when it is complete and is this attempt's.
+    Canvas says how big it should be; an empty or short copy (a fetch that died
+    part way) is fetched again, never read as the work.
+    """
+    if not dest.is_file():
+        return bool(not dest.exists() and att.get("url")), ""
+    have = dest.stat().st_size
+    want = int(att.get("size") or 0)
+    why = ""
+    if _newer_attempt(att, dest, had):
+        why = "is from an earlier attempt"
+    if have == 0 or (want and have < want and (not had or had == str(att.get("id") or ""))):
+        why = f"is incomplete ({have} of {want} bytes)"
+    return bool(why and att.get("url")), why
 
 
 def download_plan(submissions: list[dict], adir: Path) -> dict:
@@ -423,14 +501,13 @@ def download_plan(submissions: list[dict], adir: Path) -> dict:
     """
     sizes: list[int] = []
     people: set[str] = set()
+    fetched = _Fetched(adir)
     for sub in submissions or []:
         if not isinstance(sub, dict) or not _turned_in(sub):
             continue
         uid = str(sub.get("user_id"))
-        for att in sub.get("attachments") or []:
-            if not isinstance(att, dict):
-                continue
-            fetch, _ = _needs_fetch(att, _attachment_dest(adir, uid, att))
+        for att, dest in _attachment_dests(adir, uid, sub.get("attachments")):
+            fetch, _ = _needs_fetch(att, dest, fetched.get(dest))
             if fetch:
                 sizes.append(int(att.get("size") or 0))
                 people.add(uid)
@@ -451,6 +528,7 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
                      me_id: str | int | None = None,
                      large: str | None = None) -> dict:
     adir = store.assignment_dir(course_id, assignment_id)
+    fetched = _Fetched(adir)
 
     progress("fetching assignment")
     assignment = client.assignment(course_id, assignment_id)
@@ -559,14 +637,12 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
             files.append(dest)
             labels[str(dest)] = f"{safe} (attached to a comment)"
         if _turned_in(sub):
-            for att in (sub.get("attachments") or []):
+            for att, dest in _attachment_dests(adir, uid, sub.get("attachments"), sdir):
                 safe = _file_name(att.get("filename") or "") or "file"
-                dest = _attachment_dest(adir, uid, att, sdir)
                 want = int(att.get("size") or 0)
-                fetch, incomplete = _needs_fetch(att, dest)
-                if incomplete:
-                    have = dest.stat().st_size if dest.is_file() else 0
-                    progress(f"  {safe} on disk is incomplete ({have} of {want} bytes); fetching it again")
+                fetch, stale = _needs_fetch(att, dest, fetched.get(dest))
+                if stale:
+                    progress(f"  {safe} on disk {stale}; fetching it again")
                 if fetch and choice == "skip" and want > MAX_DOWNLOAD_BYTES:
                     progress(f"  skipped {safe} ({_mb(want)}), as you asked")
                     failed.append(f"{safe} (skipped: {_mb(want)} is over the {_mb(MAX_DOWNLOAD_BYTES)}"
@@ -585,7 +661,13 @@ def _sync_assignment(cfg: Config, client: CanvasClient, store: Store,
                         progress(f"  could not download {safe} — the rest of the assignment is still read")
                         failed.append(f"{safe} ({exc})")
                         continue
+                    fetched.put(dest, att)
+                elif stale:
+                    # Canvas gave no link for it. The old copy is not this work.
+                    failed.append(f"{safe} (the copy here {stale} and Canvas gave no link)")
+                    continue
                 if dest.exists():
+                    fetched.put(dest, att)
                     files.append(dest)
 
             # Students often paste a screenshot or a Word file into the text
@@ -1911,7 +1993,7 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
             points = float(item.get("points"))
         except (TypeError, ValueError):
             continue                # no number came back; counted as missing below
-        scores[cid] = float(curve.whole_points(max(0.0, min(points, crit["points"]))))
+        scores[cid] = curve.row_points(points, crit)
         rationales[cid] = str(item.get("rationale") or "")
 
     flags = [str(f) for f in (data.get("flags") or [])]
@@ -1951,15 +2033,20 @@ def grade_one(cfg: Config, assignment: dict, rubric: list[dict], entry: dict,
                   + ". Re-sync the assignment and re-grade before trusting this score."
                   + (" " + reason if reason else ""))
 
-    total = float(curve.whole_points(sum(scores.values())))
+    top = round(sum(float(c["points"] or 0) for c in rubric), 2)
+    earned = round(sum(scores.values()), 2)
+    # Rows keep their halves; only the total is a whole number, and it never
+    # rounds past what the rubric adds up to.
+    total = float(curve.whole_points(earned))
+    if top and earned <= top:
+        total = min(total, top)
     comment = str(data.get("comment") or "")
     # Full marks are told nothing. With no points to account for, a comment has
     # to find something to improve, and what it reaches for is whatever the
     # instructor excluded from the rubric: "rename your objects and apply scale"
     # on a submission that scored full marks. The prompt asks for this too;
     # enforcing it here means it does not rest on the model having complied.
-    top = round(sum(float(c["points"] or 0) for c in rubric), 2)
-    if rubric and top > 0 and total >= top - 1e-6:
+    if rubric and top > 0 and earned >= top - 1e-6:
         comment = ""
     if grade_written:
         folded = quizgrade.fold_auto(
@@ -2487,6 +2574,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
 
     written: list[str] = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        late_rules = latepolicy.rules_for(instructions, extracted.values())
         futures = {pool.submit(one, uid): uid for uid in targets}
         for future in concurrent.futures.as_completed(futures):
             uid = futures[future]
@@ -2511,7 +2599,7 @@ def grade_assignment(cfg: Config, store: Store, course_id, assignment_id,
                          else nicknames.shown(info.get("name"), uid)) or uid
                 _item(progress, label, "failed", str(exc)[:80], finished=True)
             info = extracted.get(uid) or {}
-            reason = latepolicy.waiver(instructions, info, addressed=picked)
+            reason = latepolicy.waiver(instructions, info, addressed=picked, roster=late_rules)
             if reason:
                 result = dict(result)
                 result["late_penalty"] = {

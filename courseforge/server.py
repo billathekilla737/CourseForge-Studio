@@ -757,7 +757,7 @@ class App:
             "instructions": self.store.instructions(course_id, assignment_id),
             "late_policy": policy,
             "late_waiver": latepolicy.waives_everyone(
-                self.store.instructions(course_id, assignment_id)),
+                self.store.instructions(course_id, assignment_id), extracted.values()),
             "pseudonymize": self.cfg.pseudonymize,
             # Optional tools this work is waiting for, for an install card.
             "needs": grader.video_needs(self.cfg, extracted),
@@ -1000,16 +1000,29 @@ class App:
             changes["post_comment"] = bool(changes["post_comment"])
         # Ticking "include this comment" is not a regrade.
         flag_only = set(changes) <= {"post_comment"}
-        if not flag_only:
+        if "comment" in changes:
+            changes["comment"] = str(changes["comment"] or "")
+            # So a grading run later keeps the words typed here (put_student).
+            changes["comment_by"] = "human" if changes["comment"].strip() else ""
+        # A comment is not a grade. On a student with no score it stays a
+        # comment on a student with no score, and on a grade pulled from
+        # Canvas the grade is still Canvas's.
+        words_only = "scores" not in changes and "late_share" not in changes
+        if words_only and not flag_only and (
+                not curve.is_scored(before) or was_source == "canvas"):
+            changes.pop("source", None)
+        elif not flag_only:
             changes.setdefault("source", "human")
         if "scores" in changes:
             rubric_now = (self.store.draft(course_id, assignment_id).get("rubric") or [])
-            locked = {str(c.get("id")) for c in rubric_now if c.get("locked")}
-            prev = before.get("scores") or {}
-            merged_scores = dict(changes["scores"])
-            for cid in locked:
-                if cid not in merged_scores and cid in prev:
-                    merged_scores[cid] = prev[cid]
+            known = {str(c.get("id")) for c in rubric_now}
+            sent = {str(k): v for k, v in (changes["scores"] or {}).items()}
+            strange = [k for k in sent if known and k not in known and k != "_quiz_auto"]
+            if strange:
+                raise ValueError("Those scores belong to a different rubric, so nothing "
+                                 "was saved. Open the assignment again and re-enter them.")
+            # Only the rows that were moved arrive; the rest stand as they were.
+            merged_scores = {**(before.get("scores") or {}), **sent}
             changes["scores"] = merged_scores
             changes["total"] = round(sum(float(v or 0) for v in merged_scores.values()), 2)
             # A rubric score by hand replaces a breakdown-less total pulled
@@ -1133,6 +1146,7 @@ class App:
         rubric = draft.get("rubric") or []
         possible = draft.get("points_possible") or 0
         changed = False
+        rules = latepolicy.rules_for(instructions, extracted.values())
         with self.store.lock:
             draft = self.store.draft(course_id, assignment_id)
             for uid, entry in (draft.get("students") or {}).items():
@@ -1150,7 +1164,7 @@ class App:
                     continue
                 if not was_canvas and kind != "percent_per_day":
                     continue
-                reason = latepolicy.waiver(instructions, info)
+                reason = latepolicy.waiver(instructions, info, roster=rules)
                 if reason and was_canvas:
                     entry["late_penalty"] = {**current, "applied": False, "waived": True,
                                              "points": 0, "summary": reason}
@@ -2009,8 +2023,6 @@ class App:
         adir = self.store.assignment_dir(course_id, assignment_id)
         draft = self.store.draft(course_id, assignment_id)
         state = handoff.local_state(adir)
-        here = handoff.grading_fingerprint(
-            draft, self.store.instructions(course_id, assignment_id))
         graded = sum(1 for e in (draft.get("students") or {}).values()
                      if e.get("total") is not None)
         # Grades made here (by Claude or by hand), as opposed to scores a sync
@@ -2033,7 +2045,8 @@ class App:
                 "sent_at": state.get("at"),
                 # Edited since the last successful send, or never sent at all
                 # while holding grades made here?
-                "unsent": bool(state.get("sent_hash") and state["sent_hash"] != here)
+                "unsent": handoff.unsent_work(
+                    state, draft, self.store.instructions(course_id, assignment_id))
                           or bool(not state.get("sent_hash") and own_work),
                 "blend_files": len(handoff.blend_sources(adir)),
                 "blend_unsent": bool(handoff.blend_sources(adir))
@@ -2077,8 +2090,13 @@ class App:
         return out
 
     def handoff_send(self, course_id, assignment_id, blend: bool | None = None,
-                     log=lambda *a, **k: None) -> dict:
+                     log=lambda *a, **k: None, keep_mine: bool = False) -> dict:
         """Put this machine's grading state in Canvas.
+
+        Refused when Canvas holds a revision from another computer that this
+        one has never taken in: sending would replace that grading with older
+        work. `keep_mine` is the instructor choosing exactly that on the
+        banner, and a copy of what it replaces is kept here first.
 
         The draft goes every time. The Blender bundle only when its contents
         have actually changed, because it is megabytes and a pass that reused
@@ -2095,18 +2113,30 @@ class App:
         folder = getattr(self.cfg, "handoff_folder", handoff.FOLDER)
         state = handoff.local_state(adir)
 
-        # Never step on a higher revision: if the other machine sent while this
-        # one was offline, carry on from its number rather than reusing one.
+        # Never step on a higher revision. It used to take the next number and
+        # send anyway, so a computer left open at the office put yesterday's
+        # draft over the grading done at home. If the copy there cannot be
+        # read, nothing is known about it, so nothing is sent.
         rev = int(state.get("rev") or 0)
-        try:
-            files = {f.get("display_name"): f for f in
-                     self.client.user_folder_files(folder)}
-            found = files.get(handoff.draft_name(course_id, assignment_id))
-            if found:
-                env = handoff.read_envelope(self.client.read_file_bytes(found["url"]))
-                rev = max(rev, int(env.get("rev") or 0))
-        except Exception:  # noqa: BLE001
-            pass
+        files = {f.get("display_name"): f for f in self.client.user_folder_files(folder)}
+        found = files.get(handoff.draft_name(course_id, assignment_id))
+        if found:
+            raw = self.client.read_file_bytes(found["url"])
+            try:
+                env = handoff.read_envelope(raw)
+            except ValueError:
+                if not keep_mine:
+                    raise
+                env = {}
+            there, who = int(env.get("rev") or 0), env.get("machine") or {}
+            if there > rev and who.get("id") != self.machine["id"] and not keep_mine:
+                raise handoff.NewerElsewhere(
+                    f"{who.get('name') or 'Another computer'} has newer grading for this "
+                    f"assignment (revision {there}; this computer last had {rev}), so "
+                    "nothing was sent. Open the assignment to choose which to keep.")
+            if there > rev and keep_mine:
+                (adir / "handoff-replaced.json").write_bytes(raw)
+            rev = max(rev, there)
         rev += 1
 
         instructions = self.store.instructions(course_id, assignment_id)
@@ -2116,7 +2146,7 @@ class App:
         self.client.upload_user_file(handoff.draft_name(course_id, assignment_id),
                                      payload, folder, "application/json")
         changes = {"rev": rev,
-                   "sent_hash": handoff.grading_fingerprint(draft, instructions),
+                   **handoff.sent_marks(draft, instructions),
                    "machine": self.machine["id"]}
 
         here = handoff.blend_fingerprint(adir)
@@ -2159,9 +2189,8 @@ class App:
         incoming = env.get("draft") or {}
         state = handoff.local_state(adir)
         draft = self.store.draft(course_id, assignment_id)
-        unsent = bool(state.get("sent_hash")
-                      and state["sent_hash"] != handoff.grading_fingerprint(
-                          draft, self.store.instructions(course_id, assignment_id)))
+        unsent = handoff.unsent_work(
+            state, draft, self.store.instructions(course_id, assignment_id))
 
         where = (env.get("machine") or {}).get("name") or "another machine"
         summary = (f"Replace the grading here with revision {env.get('rev')} "
@@ -2191,6 +2220,9 @@ class App:
                 adir, self.client.read_file_bytes(bundle["url"]))
             log(f"unpacked {got_blend} rendered artifact(s)")
 
+        # What is being replaced stays on this computer, one copy back.
+        if draft.get("students"):
+            self.store.write(adir / "draft-replaced.json", draft)
         self.store.save_draft(course_id, assignment_id, incoming)
         if env.get("instructions"):
             self.store.save_instructions(course_id, assignment_id, env["instructions"])
@@ -2208,8 +2240,8 @@ class App:
                 log(f"reattached {attached} Blender result(s)")
 
         handoff.save_state(adir, rev=int(env.get("rev") or 0),
-                           sent_hash=handoff.grading_fingerprint(
-                               incoming, env.get("instructions") or ""),
+                           **handoff.sent_marks(
+                               incoming, self.store.instructions(course_id, assignment_id)),
                            blend_hash=handoff.blend_fingerprint(adir),
                            machine=self.machine["id"])
         log("picked up")
@@ -2368,6 +2400,12 @@ class App:
                     self._handoff_note[key] = {
                         "ok": True, "at": datetime.now().isoformat(timespec="seconds"),
                         "rev": out["rev"], "blend_sent": out["blend_sent"]}
+                except handoff.NewerElsewhere as exc:
+                    # Not a failure to retry through: the page asks which to keep.
+                    self._handoff_note[key] = {
+                        "ok": False, "newer": True,
+                        "at": datetime.now().isoformat(timespec="seconds"),
+                        "error": str(exc)}
                 except Exception as exc:  # noqa: BLE001
                     # Offline, or Canvas is down. Say so and try again next tick
                     # rather than interrupting whatever is being graded.
@@ -2435,6 +2473,7 @@ class App:
             rubric = draft.get("rubric") or []
             possible = draft.get("points_possible") or 0
             changed = 0
+            rules = latepolicy.rules_for(text, extracted.values())
             for uid, entry in (draft.get("students") or {}).items():
                 if not entry or entry.get("total") is None:
                     continue
@@ -2442,7 +2481,7 @@ class App:
                 late = bool(info.get("late")) or bool(entry.get("late_penalty"))
                 if not late:
                     continue
-                reason = latepolicy.waiver(text, info)
+                reason = latepolicy.waiver(text, info, roster=rules)
                 current = dict(entry.get("late_penalty") or {})
                 if reason:
                     if current.get("waived") and current.get("summary") == reason:
@@ -2931,7 +2970,8 @@ class App:
                     }
                     if quizgrade.written_answers_blank(info):
                         item["blank_written"] = True
-                if round(score - earned, 2):
+                if round(score - earned, 2) and (
+                        entry.get("curve") or latepolicy.deduction(entry, earned)):
                     item["earned"] = earned
                     item["curved_by"] = round(score - earned, 2)
                 if self._canvas_cut(info) or (
@@ -3144,7 +3184,10 @@ class App:
             self._quiz_cache.pop(key, None)
         quiz = self._quiz(course_id, quiz_id, refresh)
         roster = self.roster.load()
-        enrolled = self._enrolled(course_id)
+        try:
+            enrolled = self._enrolled_now(course_id)
+        except CanvasError:
+            enrolled = self._enrolled(course_id)
         here = [s for s in roster if str(s.user_id) in enrolled]
         limit = quiz.get("time_limit")
 
@@ -3211,6 +3254,17 @@ class App:
             students = self.client.students(course_id)
             self.store.save_students(course_id, students)
         return {str(s.get("id")): s.get("name") or "" for s in students}
+
+    def _enrolled_now(self, course_id) -> dict[str, str]:
+        """Who Canvas says is in the course today.
+
+        The saved class list stays as it was made, because synced work is
+        numbered by it, so it never gains a student who enrolled later. An
+        accommodation planned from it told the instructor that student was
+        already set. This is not saved, for the same reason.
+        """
+        return {str(s.get("id")): s.get("name") or ""
+                for s in self.client.students(course_id) or []}
 
     def _granted(self, course_id, quiz_id) -> dict[str, dict]:
         """The extensions Canvas already holds for a quiz, by user id.
@@ -3429,7 +3483,10 @@ class App:
                 "Nobody is selected. Add students to the accommodation list "
                 "first -- Student roster will pull them from your courses.")
 
-        targets = self._targets(scope, course_id, quiz_id, timed_only, term, log)
+        unread: list[dict] = []
+        targets = self._targets(scope, course_id, quiz_id, timed_only, term, log, unread)
+        if not targets and unread:
+            raise RuntimeError(accommodations.unread_note(unread))
         if not targets:
             raise ValueError(
                 "No classic quizzes in scope. Canvas only takes extra time "
@@ -3448,6 +3505,7 @@ class App:
 
         result = accommodations.plan(students, targets, existing)
         result["scope"] = scope
+        result["unread"] = unread
         result["summary"] = accommodations.describe(result)
         # The plan and its review screen are one step here, so the confirmation
         # is handed over now rather than by refusing a write nobody attempted.
@@ -3463,8 +3521,10 @@ class App:
 
     def _targets(self, scope: str, course_id, quiz_id, timed_only: bool,
                  term: str | None = None,
-                 log=lambda *_a, **_k: None) -> list[dict]:
-        """The quizzes in scope, each with the ids enrolled in its course."""
+                 log=lambda *_a, **_k: None,
+                 unread: list | None = None) -> list[dict]:
+        """The quizzes in scope, each with the ids enrolled in its course.
+        A course Canvas would not answer for is added to `unread`."""
         if scope == "quiz":
             if not (course_id and quiz_id):
                 raise ValueError("that scope needs a course and a quiz")
@@ -3492,12 +3552,19 @@ class App:
 
         out: list[dict] = []
         for cid in course_ids:
-            try:
-                enrolled = set(self._enrolled(cid))
-                quizzes = self.client.quizzes(cid)
-            except CanvasError:
-                continue
             label = self._cached_course_label(cid) or cid
+            try:
+                enrolled = set(self._enrolled_now(cid))
+                quizzes = list(self.client.quizzes(cid))
+            except RuntimeError as exc:         # CanvasError, or no connection at all
+                # One course was asked for: there is no plan without it. Of
+                # several, the rest still get theirs and this one is named.
+                if unread is None or scope != "all":
+                    raise
+                unread.append({"course_id": cid, "course_label": label,
+                               "error": str(exc).splitlines()[0][:200]})
+                log(f"{label}: could not be read")
+                continue
             for quiz in quizzes:
                 if only_quiz and str(quiz.get("id")) != only_quiz:
                     continue
@@ -3528,7 +3595,7 @@ class App:
         batches = plan["batches"]
         if not batches:
             return {**plan, "applied": [], "failed": [],
-                    "message": "Everything was already set. Nothing sent."}
+                    "message": plan["summary"] + (" Nothing sent." if plan["unread"] else "")}
 
         # The fingerprint is the batches themselves, so agreeing to a plan
         # cannot apply a different one -- and a plan that has drifted since it
@@ -3597,7 +3664,10 @@ class App:
             "message": (f"{sum(a['count'] for a in applied)} accommodation(s) set "
                         f"across {len(applied)} quiz(zes) for {len(people)} "
                         f"student(s)"
-                        + (f"; {len(failed)} quiz(zes) failed" if failed else "")),
+                        + (f"; {len(failed)} quiz(zes) failed" if failed else "")
+                        + (f". {accommodations.unread_note(plan['unread'])}"
+                           if plan["unread"] else "")),
+            "unread": plan["unread"],
         }
 
 
@@ -4065,7 +4135,10 @@ def make_handler(app: App):
                     if action == "pull":
                         # Synchronous on purpose: one paged read, no attachments,
                         # and the page calls it on a timer without a dialog.
-                        return self._json(app.pull(cid, aid))
+                        out = app.pull(cid, aid)
+                        # The page lines the two computers up when it sees this.
+                        note = app._handoff_note.get(app._handoff_key(cid, aid)) or {}
+                        return self._json({**out, "newer_elsewhere": bool(note.get("newer"))})
 
                     if action == "release":
                         only = [str(u) for u in (body.get("only") or [])] or None
@@ -4127,7 +4200,8 @@ def make_handler(app: App):
                                 cid, aid, bool(body.get("remove")),
                                 body.get("confirm")))
                         job = app.jobs.start("handoff", lambda log: app.handoff_send(
-                            cid, aid, body.get("blend"), log))
+                            cid, aid, body.get("blend"), log,
+                            keep_mine=body.get("keep") == "mine"))
                         return self._json({"job": job})
 
                     if action == "remind":

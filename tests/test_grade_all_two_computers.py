@@ -179,7 +179,9 @@ class TwoComputers(unittest.TestCase):
         env = handoff.read_envelope(self.canvas.files[(handoff.FOLDER, handoff.draft_name("1", "10"))]["bytes"])
         self.assertEqual(env["draft"]["students"]["7"]["comment"], "Office's words.")
         # Home settles it the way the banner does: keep this machine's.
-        home.handoff_send("1", "10")
+        with self.assertRaises(handoff.NewerElsewhere):
+            home.handoff_send("1", "10")
+        home.handoff_send("1", "10", keep_mine=True)
         self.assertEqual(self.carry(office)["picked_up"], ["Lab 1"])
         self.assertEqual(self.rows(office)["7"]["comment"], "Home's words.")
 
@@ -219,6 +221,47 @@ class TwoComputers(unittest.TestCase):
         self.sync(None, None, self.office.store, "1", "10")
         self.assertEqual(self.office.handoff_reconcile("1", "10")["did"], "nothing")
         self.assertEqual(self.canvas.files, {})
+
+    def test_a_computer_left_open_does_not_send_its_old_draft(self):
+        """Office is idle on revision 1 while Home grades on. A pull there
+        adopts one of Home's pushed grades; that used to be enough for the
+        background sender to put Office's old draft over Home's new one."""
+        self.run_on(self.home)
+        self.sync(None, None, self.office.store, "1", "10")
+        self.office.handoff_reconcile("1", "10")
+        self.home.edit_student("1", "10", "7", {"comment": "Home's newer words."})
+        self.tick(self.home)
+        before = self.canvas.files[(handoff.FOLDER, handoff.draft_name("1", "10"))]["bytes"]
+        self.office.store.update_student("1", "10", "6", source="canvas", total=18)
+        self.tick(self.office)
+        after = self.canvas.files[(handoff.FOLDER, handoff.draft_name("1", "10"))]["bytes"]
+        self.assertEqual(before, after)
+        self.assertTrue(self.office._handoff_note["1/10"]["newer"])
+        # Nothing was graded here, so opening it takes Home's without asking.
+        self.assertEqual(self.office.handoff_reconcile("1", "10")["did"], "picked_up")
+        self.assertEqual(self.office.store.draft("1", "10")["students"]["7"]["comment"],
+                         "Home's newer words.")
+        self.assertEqual(self.home.handoff_reconcile("1", "10")["did"], "in_step")
+
+    def test_work_on_both_waits_for_an_answer(self):
+        self.run_on(self.home)
+        self.sync(None, None, self.office.store, "1", "10")
+        self.office.handoff_reconcile("1", "10")
+        self.home.edit_student("1", "10", "7", {"comment": "Home."})
+        self.tick(self.home)
+        self.office.edit_student("1", "10", "7", {"comment": "Office."})
+        self.tick(self.office)
+        self.assertEqual(self.office.handoff_reconcile("1", "10")["did"], "diverged")
+        self.tick(self.office)
+        self.assertEqual(self.home.handoff_reconcile("1", "10")["did"], "in_step")
+        self.assertEqual(self.home.store.draft("1", "10")["students"]["7"]["comment"], "Home.")
+
+    def test_an_unreadable_canvas_copy_stops_the_send(self):
+        self.run_on(self.home)
+        self.home.edit_student("1", "10", "7", {"comment": "More."})
+        with mock.patch.object(self.canvas, "read_file_bytes", side_effect=OSError("timed out")):
+            with self.assertRaises(OSError):
+                self.home.handoff_send("1", "10")
 
     def test_writes_locked_keeps_everything_here(self):
         self.home.cfg.allow_canvas_writes = False

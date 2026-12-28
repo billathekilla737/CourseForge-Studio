@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from .. import htmlclean, ledger
 from ..routing import HTTPError, route
 from . import (batch, batch_files, bold_structure, bordered_boxes, dump, preview,
-               push, restyle)
+               push, restyle, sweep_undo)
 from .workdir import (LOOKS, course_label, load_fixes, load_listing,
                       load_manifest, load_push_result, load_report, read_text,
                       save_fixes, workdir)
@@ -456,13 +456,16 @@ def bold(req):
                   detail=json.dumps([{"label": c["label"], "from": c["from"], "to": c["to"]}
                                      for c in plan["changes"]]),
                   what="fixing bold used as structure")
-        result = bold_structure.apply_plan(app.content, cid, plan, log)
+        result = bold_structure.apply_plan(app.content, cid, plan, log,
+                                             sweep_undo.Keeper(_wd(app, cid), "bold-structure"))
         if result["written_count"]:
             ledger.record(app.course_dir(cid), AREA,
                           "Changed the markup of %d items so bold is no longer used as "
                           "structure; visible text identical" % result["written_count"],
                           url="%s/courses/%s/pages" % (_base_url(app), cid),
-                          count=result["written_count"], kind="a11y.bold-structure")
+                          count=result["written_count"], kind="a11y.bold-structure",
+                          undo={"route": "/a11y/%s/html/sweep-undo" % cid,
+                                "body": {"kept": result["kept"]}})
         out = _strip_bodies(plan)
         out.update(result)
         out["dry_run"] = False
@@ -494,18 +497,49 @@ def boxes(req):
                   detail=json.dumps([{"label": c["label"], "from": c["from"], "to": c["to"]}
                                      for c in plan["changes"]]),
                   what="removing bordered-box emphasis")
-        result = bordered_boxes.apply_plan(app.content, cid, plan, log)
+        result = bordered_boxes.apply_plan(app.content, cid, plan, log,
+                                             sweep_undo.Keeper(_wd(app, cid), "bordered-boxes"))
         if result["written_count"]:
             ledger.record(app.course_dir(cid), AREA,
                           "Removed %d inline bordered-box spans from %d items; text unchanged"
                           % (result["boxes_removed"], result["written_count"]),
                           url="%s/courses/%s/pages" % (_base_url(app), cid),
-                          count=result["written_count"], kind="a11y.bordered-boxes")
+                          count=result["written_count"], kind="a11y.bordered-boxes",
+                          undo={"route": "/a11y/%s/html/sweep-undo" % cid,
+                                "body": {"kept": result["kept"]}})
         out = _strip_bodies(plan)
         out.update(result)
         out["dry_run"] = False
         return out
     return _locked_job(req, cid, "a11y.bordered-boxes", job)
+
+
+@route("POST", PREFIX + "/sweep-undo", AREA)
+def sweep_undo_route(req):
+    """Put back what one of the two sweeps replaced."""
+    cid = req.params["cid"]
+    app = req.app
+    kept = str((req.body or {}).get("kept") or "")
+    data = sweep_undo.load(_wd(app, cid), kept)
+    if not data or not data["items"]:
+        raise HTTPError(404, "The previous versions from that change are not on this computer.")
+
+    def job(log):
+        label = _label(app, cid, load_manifest(_wd(app, cid)))
+        app._gate("a11y.sweep-undo", {"course_id": str(cid), "kept": kept},
+                  sweep_undo.sentence(data, label), req.confirm,
+                  detail=json.dumps([{"label": it["label"]} for it in data["items"]]),
+                  what="putting course content back")
+        result = sweep_undo.undo(app.content, cid, data, log)
+        if result["written_count"]:
+            ledger.record(app.course_dir(cid), AREA,
+                          "Put back the previous version of %d item(s)" % result["written_count"],
+                          url="%s/courses/%s/pages" % (_base_url(app), cid),
+                          count=result["written_count"], kind="a11y.sweep-undo")
+        log("%d put back, %d left alone, %d failed" % (
+            result["written_count"], len(result["skipped"]), len(result["errors"])))
+        return result
+    return _locked_job(req, cid, "a11y.sweep-undo", job)
 
 
 # ------------------------------------------------------------------ looks

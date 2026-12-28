@@ -165,10 +165,10 @@ def scan_course(client, course_id, color: str | None = None, log=None) -> dict:
 def sentence(plan: dict, course_label: str) -> str:
     return ("Remove %d inline bordered-box spans (%s) from %s in %s. Text inside the boxes "
             "stays exactly where it is; only the border goes. Modules and publish state "
-            "are not touched." % (plan["box_count"], plan["color"], plan["phrase"], course_label))
+            "are not touched, and the previous versions are kept here." % (plan["box_count"], plan["color"], plan["phrase"], course_label))
 
 
-def apply_plan(client, course_id, plan: dict, log=None) -> dict:
+def apply_plan(client, course_id, plan: dict, log=None, keeper=None) -> dict:
     written, errors, skipped = [], [], []
     rows = plan["items"]
     first = True
@@ -182,6 +182,8 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
             skipped.append({"key": it["key"], "label": it["label"],
                             "reason": "changed in Canvas since the plan; run it again"})
             continue
+        if keeper:
+            keeper.before(it, live)
         try:
             write_row(client, course_id, it, it["after"])
         except Exception as exc:  # noqa: BLE001
@@ -198,6 +200,8 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
                "ok": True, "issues": []}
         try:
             back = strip_theme(read_row(client, course_id, it))
+            if keeper:
+                keeper.after(back)
             if not restyle.same_reader_text(back, it["after"]):
                 if not (it["kind"] in ("quiz", "question") and it.get("published") is False):
                     rec["issues"].append("visible text differs on the live course")
@@ -210,5 +214,6 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
         if log:
             log("%s %s" % ("changed" if rec["ok"] else "CHECK", it["label"]), i, len(rows))
     return {"written": written, "written_count": len(written), "errors": errors,
-            "skipped": skipped, "boxes_removed": sum(r["boxes"] for r in written),
+            "skipped": skipped, "kept": keeper.stamp if keeper and written else None,
+            "boxes_removed": sum(r["boxes"] for r in written),
             "live_fails": sum(1 for r in written if not r["ok"])}

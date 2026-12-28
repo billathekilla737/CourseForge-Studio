@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from .. import canvas_files
+from .. import canvas_files, filecheck
 from ..canvas_files import file_ext
 
 AREA = "docs"
@@ -865,7 +865,7 @@ def plan(app, cid, kind: Kind, file_ids=None, options: dict | None = None, log=Q
     """The dry run: apply and verify every item with fixes, upload nothing."""
     if kind.report_only:
         raise ValueError(f"{kind.label} is report-only; nothing is ever uploaded")
-    rows, blocked = [], []
+    rows, blocked, checked = [], [], {}
     todo = [it for it in items(app, cid, kind, file_ids)
             if it.original.is_file() and not it.legacy and it.report is not None
             and kind.adapter.has_fixes(it.report, it.fixes)]
@@ -884,12 +884,44 @@ def plan(app, cid, kind: Kind, file_ids=None, options: dict | None = None, log=Q
             "remaining_hard": res.get("remaining_hard"),
             "already_pushed": bool(it.push and it.push.get("fixes_sha") == it.fixes_sha),
         }
+        checked[it.id] = it
         (rows if res["ok"] else blocked).append(row)
+    # Last, so it is as close to the upload as it can be: a fixed copy goes up
+    # by name and folder, over whatever has that name now.
+    if rows:
+        live = _live(app, cid)
+        taken: dict = {}
+        for row in list(rows):
+            if row["already_pushed"]:
+                continue
+            it = checked[row["file_id"]]
+            meta = _fetched_meta(it)
+            standing = live.standing(meta, it.push)
+            why = standing if standing in (filecheck.CHANGED, filecheck.GONE) else ""
+            other = taken.setdefault(filecheck.place(meta), row)
+            if not why and other is not row:
+                why = "another copy with the same name and folder is already in this upload"
+            if why:
+                if other is row:
+                    del taken[filecheck.place(meta)]
+                rows.remove(row)
+                blocked.append({**row, "ok": False, "problems": [why]})
     fresh = [r for r in rows if not r["already_pushed"]]
     return {"kind": kind.id, "course_id": str(cid), "rows": rows, "blocked": blocked,
             "uploads": fresh, "count": len(fresh), "dry_run": True,
             "sentence": push_sentence(app, cid, kind, len(fresh)),
             "fingerprint": _fingerprint(cid, kind, fresh, app)}
+
+
+def _live(app, cid) -> filecheck.Listing:
+    """The course's files right now. Not being able to read them is an error,
+    never a yes."""
+    return filecheck.Listing(app.content.course_files(cid))
+
+
+def _fetched_meta(it: Item) -> dict:
+    """What Canvas said about the file when its original was downloaded."""
+    return read_json(it.dir / "file.json") or it.meta
 
 
 def _fingerprint(cid, kind: Kind, rows: list[dict], app) -> dict:
@@ -1023,14 +1055,21 @@ def restore(app, cid, kind: Kind, file_ids=None, gate=None, log=QUIET) -> dict:
              json.dumps([{"label": r["name"], "from": "the fixed copy",
                           "to": _kb(r["size"]) + " original"} for r in p["rows"]]))
     restored, failed = [], []
+    live = _live(app, cid)
     for n, r in enumerate(p["rows"], 1):
         it = next(i for i in items(app, cid, kind, [r["file_id"]]))
         name = it.meta.get("display_name") or it.id
+        if not live.is_ours(_fetched_meta(it), it.push):
+            failed.append({"file_id": it.id, "name": name,
+                           "error": "changed or removed in Canvas since the upload; left alone"})
+            log(f"{name}: changed or removed in Canvas since the upload; left alone", n, p["count"])
+            continue
         ct = CONTENT_TYPES.get(it.ext) or "application/octet-stream"
         log(f"putting the original {name} back", n, p["count"])
         try:
-            app.content.upload_course_file(cid, name, it.original, folder_id=it.meta.get("folder_id"),
-                                           content_type=ct, on_duplicate="overwrite")
+            resp = app.content.upload_course_file(cid, name, it.original, folder_id=it.meta.get("folder_id"),
+                                                  content_type=ct, on_duplicate="overwrite")
+            write_json(it.dir / "file.json", {**_fetched_meta(it), "restored_id": (resp or {}).get("id")})
             push_rec = read_json(it.dir / "push.json") or {}
             push_rec["restored_at"] = now_iso()
             write_json(it.dir / "restored.json", push_rec)

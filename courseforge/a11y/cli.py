@@ -23,7 +23,7 @@ import json
 from pathlib import Path
 
 from .. import ledger
-from . import batch, bold_structure, bordered_boxes, dump, push, restyle
+from . import batch, bold_structure, bordered_boxes, dump, push, restyle, sweep_undo
 from .workdir import LOOKS, course_label, load_fixes, load_manifest, workdir
 
 
@@ -285,7 +285,8 @@ def run(args, cfg) -> int:
             return 3
         try:
             result = bold_structure.apply_plan(ctx.content, cid, plan,
-                                               log=lambda m, d=None, t=None: print("  " + m))
+                                               log=lambda m, d=None, t=None: print("  " + m),
+                                               keeper=sweep_undo.Keeper(ctx.course_dir(cid) / "a11y", "bold-structure"))
         except PermissionError as exc:
             print("Refused: %s" % exc)
             return 3
@@ -294,7 +295,9 @@ def run(args, cfg) -> int:
                           "Changed the markup of %d items so bold is no longer used as structure"
                           % result["written_count"],
                           url="%s/courses/%s/pages" % (cfg.base_url, cid),
-                          count=result["written_count"], kind="a11y.bold-structure")
+                          count=result["written_count"], kind="a11y.bold-structure",
+                          undo={"route": "/a11y/%s/html/sweep-undo" % cid,
+                                "body": {"kept": result["kept"]}})
         print("items changed: %d, errors: %d, skipped: %d"
               % (result["written_count"], len(result["errors"]), len(result["skipped"])))
         return 1 if result["errors"] else 0
@@ -321,7 +324,8 @@ def run(args, cfg) -> int:
             return 3
         try:
             result = bordered_boxes.apply_plan(ctx.content, cid, plan,
-                                               log=lambda m, d=None, t=None: print("  " + m))
+                                               log=lambda m, d=None, t=None: print("  " + m),
+                                               keeper=sweep_undo.Keeper(ctx.course_dir(cid) / "a11y", "bordered-boxes"))
         except PermissionError as exc:
             print("Refused: %s" % exc)
             return 3
@@ -330,7 +334,9 @@ def run(args, cfg) -> int:
                           "Removed %d inline bordered-box spans from %d items"
                           % (result["boxes_removed"], result["written_count"]),
                           url="%s/courses/%s/pages" % (cfg.base_url, cid),
-                          count=result["written_count"], kind="a11y.bordered-boxes")
+                          count=result["written_count"], kind="a11y.bordered-boxes",
+                          undo={"route": "/a11y/%s/html/sweep-undo" % cid,
+                                "body": {"kept": result["kept"]}})
         print("items changed: %d   boxes removed: %d   errors: %d"
               % (result["written_count"], result["boxes_removed"], len(result["errors"])))
         return 1 if result["errors"] else 0

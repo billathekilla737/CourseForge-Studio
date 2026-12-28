@@ -120,6 +120,13 @@ def _adopted(existing: dict | None, uid: str, info: dict, rubric: list[dict]) ->
         for key in ("ai", "model", "cost_usd", "rationales"):
             if existing.get(key) is not None:
                 entry[key] = existing[key]
+        # Words typed here and never sent are not in Canvas's copy.
+        typed = (existing.get("comment") or "").strip()
+        if (typed and existing.get("comment_by") == "human"
+                and typed != (existing.get("pushed_comment") or "").strip()):
+            for key in ("comment", "comment_by", "post_comment"):
+                if existing.get(key) is not None:
+                    entry[key] = existing[key]
     return entry
 
 

@@ -453,7 +453,30 @@ function route() {
     .then(() => { if (S.route === r) focusView(); });
   return opened;
 }
-window.addEventListener('hashchange', route);
+/* A screen holding typing that is saved nowhere else says so with
+   guardUnsaved(() => true while it would be lost). Leaving it then asks. */
+let guarded = null;
+function guardUnsaved(unsaved) { guarded = { unsaved, hash: location.hash }; }
+function onHashChange() {
+  if (guarded && guarded.unsaved()) {
+    const to = location.hash;
+    history.replaceState(null, '', guarded.hash);
+    askConfirm({ summary: 'What you typed here has not been saved.' }, () => {
+      guarded = null;
+      $('#modalHost').innerHTML = '';
+      location.hash = to;
+    }, { title: 'Leave without saving?', verb: 'Leave and lose it',
+      note: 'Cancel keeps you here with everything you typed.' });
+    $('#cfNo').focus();
+    return;
+  }
+  guarded = null;
+  route();
+}
+window.addEventListener('hashchange', onHashChange);
+window.addEventListener('beforeunload', e => {
+  if (guarded && guarded.unsaved()) { e.preventDefault(); e.returnValue = ''; }
+});
 
 /* Which of the five views is on screen. Everything the last view left running
    stops here, the zone colour follows the route, and the area bar shows

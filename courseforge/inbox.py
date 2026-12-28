@@ -289,6 +289,10 @@ def course_label(app, row: dict, course_id) -> str:
     return str(row.get("context_name") or "").strip()
 
 
+# Stands in for a name that could be more than one person's.
+CLASSMATE = "a classmate"
+
+
 class Thread:
     """One conversation, and the tags for the people in it.
 
@@ -322,14 +326,25 @@ class Thread:
         missing = [p for p in people if not self.names.tag_for(p.get("id"))]
         if missing:
             self.names.absorb(missing)
-        # Account-level mail has no course map. Seed every student already
-        # tagged on this machine so a classmate named in the body is swapped
-        # too, not only the people Canvas listed as participants.
-        if not self.course_id:
-            for uid, hit in identity.known_all(app).items():
-                if not self.names.tag_for(uid):
-                    self.names.adopt(hit["tag"], hit["row"])
         self.people = people
+        self._seeded = bool(self.course_id)
+
+    def _seed(self) -> None:
+        """Account-level mail has no course map. Take in every student this
+        machine knows, so a classmate named in the body is swapped too, not
+        only the people Canvas listed as participants. Done when something is
+        about to be masked: the list of threads never needs it."""
+        if self._seeded:
+            return
+        self._seeded = True
+        known = [(hit["tag"], hit["row"]) for hit in identity.known_all(self.app).values()]
+        # A course the Assistant was never opened on has a class list and no tags.
+        store = self.app.store
+        lists = getattr(store, "students", None)
+        for course in (store.courses() or []) if lists else []:
+            if isinstance(course, dict) and course.get("id") is not None:
+                known += [("", s) for s in (lists(course["id"]) or []) if isinstance(s, dict)]
+        self.names.adopt_all(known)
 
     def tag(self, user_id) -> str:
         return self.names.tag_for(user_id) or "Someone"
@@ -341,8 +356,42 @@ class Thread:
         said the deadline moved" hands over somebody else's name, and a swap
         that only knew the sender would let it through.
         """
-        masked = self.names.mask(_text(text)[:MAX_BODY])
-        return pseudonym.Pseudonymizer([], enabled=False).scrub(masked.text)
+        self._seed()
+        out = self._own_name(_text(text)[:MAX_BODY])
+        masked = self.names.mask(out)
+        out = masked.text
+        # What the Assistant would stop and ask about. There is nobody to ask
+        # here, so it comes out: a first name two students share, or a name
+        # typed badly. The person in this thread is the likeliest meaning.
+        mine = {self.names.tag_for(p.get("id")) for p in self.people} - {""}
+        for hit in masked.ambiguous:
+            tags = mine & set(self.names.shared_tags(hit["wrote"]))
+            out = re.sub(identity._bound(hit["wrote"]),
+                         tags.pop() if len(tags) == 1 else CLASSMATE, out)
+        near = masked.near or (self.names.near_misses(out) if masked.ambiguous else [])
+        for hit in near:
+            out = re.sub(identity._bound(hit["wrote"]),
+                         hit["tag"] if hit["tag"] in mine else CLASSMATE, out)
+        return pseudonym.Pseudonymizer([], enabled=False).scrub(out)
+
+    def _own_name(self, text: str) -> str:
+        """The writer signing off or saying who they are. "Will" and "Bo" are
+        left alone in a sentence, where they are more often words; at the end
+        of a message or after "this is" they are the student's name."""
+        for p in self.people:
+            tag = self.names.tag_for(p.get("id"))
+            words = [w for w in re.split(r"[\s,]+", str(p.get("name") or "")) if len(w) > 1]
+            if not tag or not words:
+                continue
+            name = "(?:" + "|".join(re.escape(w) for w in words) + ")"
+            full = name + r"(?:\s+" + name + ")*"
+            text = re.sub(r"(?im)(^|[,\-–—~]|\b(?:this\s+is|name\s+is|name['’]s|i\s+am|i['’]m))"
+                          r"([ \t]*)" + full + r"([ \t.!]*)$",
+                          lambda m: f"{m.group(1)}{m.group(2)}{tag}{m.group(3)}", text)
+            text = re.sub(r"(?i:\b(this\s+is|name\s+is|name['’]s|i\s+am|i['’]m))(\s+)"
+                          + full + r"(?!\w)",
+                          lambda m: f"{m.group(1)}{m.group(2)}{tag}", text)
+        return text
 
     def unmask(self, text: str) -> str:
         return self.names.unmask(text or "")

@@ -329,10 +329,31 @@ def _same(have, want) -> bool:
     return int(have or 0) == int(want or 0)
 
 
+def unread_note(unread: list[dict]) -> str:
+    """Which courses nothing is known about. Said wherever a result is."""
+    names = ", ".join(str(u.get("course_label") or u.get("course_id")) for u in unread)
+    return (f"Canvas did not answer for {names}, so accommodations there were not "
+            "checked. Try again before relying on this.")
+
+
 def describe(result: dict) -> str:
     """A one-line summary for the confirmation prompt."""
     rows = result.get("rows") or []
+    unread = result.get("unread") or []
     if not rows:
+        if unread:
+            return "Nothing to change in the courses that were read. " + unread_note(unread)
+        held = any(s.get("already") for s in result.get("skipped") or [])
+        if not held:
+            return ("Nothing to change -- nobody on your list is enrolled in a course "
+                    "with a test that takes extra time.")
+        placed = {s["user_id"] for s in result.get("skipped") or []
+                  if s.get("why") != "not enrolled in this course"}
+        away = {s["user_id"] for s in result.get("skipped") or []} - placed
+        if away:
+            return ("Nothing to change -- every accommodation is already set for the "
+                    f"students enrolled here. {len(away)} on your list "
+                    f"{'is' if len(away) == 1 else 'are'} not enrolled in what was checked.")
         return "Nothing to change -- every accommodation is already set."
     quizzes = {(r["course_id"], r["quiz_id"]) for r in rows}
     people = {r["user_id"] for r in rows}
@@ -343,4 +364,5 @@ def describe(result: dict) -> str:
              f"{len(quizzes)} quiz" + ("zes" if len(quizzes) != 1 else "")]
     if len(courses) > 1:
         parts.append(f"{len(courses)} courses")
-    return ", ".join(parts)
+    line = ", ".join(parts)
+    return f"{line}. {unread_note(unread)}" if unread else line

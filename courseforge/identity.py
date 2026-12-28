@@ -190,6 +190,34 @@ class NameMap:
         self._build()
         return True
 
+    def adopt_all(self, known: list[tuple[str, dict]]) -> None:
+        """Take in people tagged in several courses at once.
+
+        Every course numbers from Student-1, so most tags of a second course
+        are already taken here. `adopt` turned those people away, and their
+        names then went out as written. They get the next free number instead.
+        """
+        highest = max((int(t.split("-")[1]) for t in self.by_tag), default=0)
+        late = []
+        for tag, row in known:
+            uid = str((row or {}).get("user_id") or (row or {}).get("id") or "")
+            if not uid or uid in self.by_user:
+                continue
+            row = {**row, "user_id": uid}
+            if tag and TAG.fullmatch(str(tag)) and tag not in self.by_tag:
+                self.by_tag[str(tag)] = row
+                self.by_user[uid] = str(tag)
+                highest = max(highest, int(str(tag).split("-")[1]))
+            else:
+                late.append((uid, row))
+        for uid, row in late:
+            if uid in self.by_user:
+                continue
+            highest += 1
+            self.by_tag[f"{PREFIX}-{highest}"] = row
+            self.by_user[uid] = f"{PREFIX}-{highest}"
+        self._build()
+
     def tag_for(self, user_id) -> str:
         return self.by_user.get(str(user_id), "")
 
@@ -301,6 +329,10 @@ class NameMap:
                                   "candidates": [self.name_for(t) for t in tags]})
         near = [] if (ambiguous or allow_near) else self.near_misses(out)
         return Masked(out, swaps, ambiguous, near)
+
+    def shared_tags(self, token: str) -> list[str]:
+        """Everyone a shared first or last name could mean."""
+        return list(self._shared.get(token) or [])
 
     def near_misses(self, text: str) -> list[dict]:
         """Capitalised words left in the text that look like a name typed badly.

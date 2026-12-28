@@ -12,9 +12,11 @@ Post / Hide buttons.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import re
 import secrets
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -76,6 +78,24 @@ class CanvasError(RuntimeError):
         super().__init__(f"Canvas HTTP {status} on {url}{hint}\n{body[:400]}")
 
 
+UNSURE = ("Canvas did not answer, and it may have done this anyway. Check Canvas before "
+          "trying again, so nothing is sent twice.")
+
+
+class CanvasUnsure(CanvasError):
+    """A write that may or may not have happened. Never repeated by itself."""
+
+    def __init__(self, status: int, url: str, why: str):
+        self.status, self.url, self.body = status, url, ""
+        RuntimeError.__init__(self, f"{UNSURE} ({why})")
+
+
+def _never_sent(exc: Exception) -> bool:
+    """The connection was never made, so Canvas cannot have acted on it."""
+    reason = getattr(exc, "reason", exc)
+    return isinstance(reason, (ConnectionRefusedError, socket.gaierror))
+
+
 class CanvasClient(ContentOps, FilesOps, CourseOps):
     """REST + GraphQL client. `scope` decides which endpoints this instance may
     touch (see canvas_policy): the grading area opens one with scope="grading";
@@ -98,7 +118,20 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
     # ------------------------------------------------------------ transport
     def _request(self, method: str, url: str, data: bytes | None = None,
                  content_type: str | None = None, attempts: int = 4,
-                 timeout: int | None = None) -> tuple[Any, dict]:
+                 timeout: int | None = None,
+                 repeat: bool | None = None) -> tuple[Any, dict]:
+        """One Canvas call, with retries where a second one does no harm.
+
+        `repeat` says whether sending it twice is the same as sending it once.
+        Left out, that is every method but POST: a class message whose answer
+        was slow went out up to four times. A call that is not safe to repeat
+        is tried again only when Canvas certainly did not act on the first,
+        and otherwise raises CanvasUnsure.
+        """
+        if repeat is None:
+            # Asking for an upload slot (POST .../files) stores nothing yet.
+            repeat = (method.upper() != "POST"
+                      or url.split("?", 1)[0].rstrip("/").endswith("/files"))
         if url.startswith("/"):
             url = f"{self.base}/api/v1{url}"
         # Two rules, checked on every request: the token stays on the Canvas
@@ -125,11 +158,16 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
             except urllib.error.HTTPError as exc:
                 body = exc.read().decode("utf-8", "replace")
                 # Canvas throttles with 403 + a Rate Limit body, and 5xx is transient.
-                transient = exc.code >= 500 or (exc.code == 403 and "Rate Limit" in body)
+                throttled = exc.code == 403 and "Rate Limit" in body
+                if exc.code >= 500 and not repeat:
+                    raise CanvasUnsure(exc.code, url, f"HTTP {exc.code}") from None
+                transient = exc.code >= 500 or throttled
                 if not transient or attempt == tries:
                     raise CanvasError(exc.code, url, body) from None
                 last_error = exc
-            except (urllib.error.URLError, TimeoutError) as exc:
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+                if not repeat and not _never_sent(exc):
+                    raise CanvasUnsure(0, url, str(getattr(exc, "reason", exc))) from None
                 if attempt == tries:
                     raise RuntimeError(f"Cannot reach Canvas at {url}: {exc}") from None
                 last_error = exc
@@ -343,12 +381,36 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         for part in (rubric_fields, fields):
             if not part:
                 continue
-            payload, _ = self._request(
-                "PUT", url,
-                data=urllib.parse.urlencode(part).encode("utf-8"),
-                content_type="application/x-www-form-urlencoded",
-            )
+            # A grade written twice is one grade. A comment written twice is
+            # two comments, and the student reads both.
+            speaks = part is fields and bool(comment)
+            try:
+                payload, _ = self._request(
+                    "PUT", url,
+                    data=urllib.parse.urlencode(part).encode("utf-8"),
+                    content_type="application/x-www-form-urlencoded",
+                    **({"repeat": False} if speaks else {}))
+            except CanvasUnsure:
+                payload = self._landed(url, comment, score)
+                if payload is None:
+                    raise
         return payload or {}
+
+    def _landed(self, url: str, comment: str, score: float | None) -> dict | None:
+        """The submission, if the grade and comment just sent are on it."""
+        try:
+            sub = self.get(url, include=["submission_comments"])
+        except (CanvasError, RuntimeError):
+            return None
+        said = " ".join(comment.split())
+        if not any(" ".join(str(c.get("comment") or "").split()) == said
+                   for c in (sub or {}).get("submission_comments") or []):
+            return None
+        held = sub.get("entered_score")
+        held = sub.get("score") if held is None else held
+        if score is not None and (held is None or abs(float(held) - float(score)) > 0.005):
+            return None
+        return sub
 
     def clear_late_status(self, course_id: int | str, assignment_id: int | str,
                           user_id: int | str) -> dict:
@@ -1055,7 +1117,8 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         """One GraphQL call. Same bearer token, same retry/throttle handling."""
         body = json.dumps({"query": query, "variables": variables or {}}).encode("utf-8")
         payload, _ = self._request("POST", f"{self.base}/api/graphql",
-                                   data=body, content_type="application/json")
+                                   data=body, content_type="application/json",
+                                   repeat=True)     # reads, and settings set to a value
         payload = payload or {}
         errors = payload.get("errors") or []
         if errors:

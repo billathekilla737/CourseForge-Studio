@@ -609,10 +609,12 @@ function showAccomPlan(plan, scope, courseId, quizId, afterwards) {
   const already = (plan.skipped || []).filter(s => s.already);
   const noTime = (plan.skipped || []).filter(s => !s.quiet);
 
+  const unread = plan.unread || [];
+
   if (!rows.length) {
     host.innerHTML = `<div class="modalBack"><div class="modal narrow">
-        <h3>Nothing to change</h3>
-        <div class="cfSummary">${esc(plan.summary)}</div>
+        <h3>${unread.length ? 'Some courses could not be checked' : 'Nothing to change'}</h3>
+        <div class="cfSummary${unread.length ? ' callout bad' : ''}">${esc(plan.summary)}</div>
         <div class="cfNote">${already.length} student-test pair(s) already hold
           the right value in Canvas${noTime.length
             ? `, and ${noTime.length} could not take extra time` : ''}.</div>
@@ -636,6 +638,9 @@ function showAccomPlan(plan, scope, courseId, quizId, afterwards) {
       <h3>Check this before it happens</h3>
       <div class="sub">${esc(plan.summary)}${plan.quizzes_in_scope
         ? ` · ${plan.quizzes_in_scope} quiz(zes) looked at` : ''}</div>
+      ${unread.length ? `<div class="callout bad">Not checked: ${
+        unread.map(u => esc(u.course_label)).join(', ')}. Canvas did not answer for
+        ${unread.length === 1 ? 'it' : 'them'}, so run this again.</div>` : ''}
 
       <div class="acPeople">${(plan.students || []).map(s =>
         `<span class="acChip">${esc(studentLabel(s))}
@@ -690,7 +695,7 @@ function showAccomPlan(plan, scope, courseId, quizId, afterwards) {
                   term: (S.sched && S.sched.term) || null, confirm: token },
         }),
         res => {
-          setStatus(res.message, (res.failed || []).length ? 'err' : 'ok');
+          setStatus(res.message, (res.failed || []).length || (res.unread || []).length ? 'err' : 'ok');
           if (afterwards) afterwards();
         }, { autoClose: !((plan.batches || []).length > 6) }),
       { title: 'Set these accommodations?', verb: 'Yes, apply them',
@@ -2745,8 +2750,7 @@ async function handoffOnOpen(courseId, assignmentId) {
       (r.from || {}).name || 'another machine'}`
       + (r.attached ? ` · ${r.attached} Blender result(s) restored` : ''), 'ok');
     try {
-      S.ws = await api(`/a/${courseId}/${assignmentId}`);
-      renderHeaderActions(); render();
+      if (await loadWorkspace(courseId, assignmentId)) { renderHeaderActions(); render(); }
     } catch (_) { /* the next pull will pick it up */ }
   } else if (r.did === 'diverged') {
     showDivergedBanner(courseId, assignmentId, r);
@@ -2772,7 +2776,7 @@ function showDivergedBanner(courseId, assignmentId, r) {
   $('#dvMine').onclick = () => {
     close();
     runJob('Carrying this machine\'s work to Canvas',
-      () => api(`/a/${courseId}/${assignmentId}/handoff`, { body: { do: 'send' } }),
+      () => api(`/a/${courseId}/${assignmentId}/handoff`, { body: { do: 'send', keep: 'mine' } }),
       out => setStatus(`handed off as revision ${out.rev}`, 'ok'));
   };
   $('#dvTheirs').onclick = () => {
@@ -2783,8 +2787,7 @@ function showDivergedBanner(courseId, assignmentId, r) {
       async out => {
         setStatus(`picked up revision ${out.rev}`, 'ok');
         try {
-          S.ws = await api(`/a/${courseId}/${assignmentId}`);
-          renderHeaderActions(); render();
+          if (await loadWorkspace(courseId, assignmentId)) { renderHeaderActions(); render(); }
         } catch (_) { /* the next pull will pick it up */ }
       },
       { title: 'Replace the grading on this machine?',
@@ -2794,14 +2797,64 @@ function showDivergedBanner(courseId, assignmentId, r) {
 }
 
 /* -------------------------------------------------------------- workspace */
+function sameAssignment(ids, courseId, assignmentId) {
+  return !!ids && String(ids.courseId) === String(courseId)
+    && String(ids.assignmentId) === String(assignmentId);
+}
+/* Is this assignment the one on screen right now? */
+function onAssignment(courseId, assignmentId) {
+  return sameAssignment(S.ids, courseId, assignmentId)
+    && !$('#viewWork').classList.contains('hidden');
+}
+/* The only way S.ws is replaced. The answer can land after the person has
+   opened a different assignment, and putting it on screen then showed one
+   assignment's students while every edit saved into the other. So an answer
+   for an assignment that is no longer open is dropped, and false comes back.
+   Edits still waiting are sent first, so the copy read back has them. */
+async function loadWorkspace(courseId, assignmentId) {
+  let ws, saves;
+  do {
+    await flushSaves();
+    saves = saveCount;
+    ws = await api(`/a/${courseId}/${assignmentId}`);
+    // An edit saved while this was being read may not be in it: read again.
+  } while (saves !== saveCount && sameAssignment(S.ids, courseId, assignmentId));
+  if (!sameAssignment(S.ids, courseId, assignmentId)) return false;
+  S.ws = ws;
+  return true;
+}
+/* A job finished on this assignment. Draw the result only if the person is
+   still looking at it; anywhere else, opening the assignment reads it fresh. */
+async function reopenAfterJob(courseId, assignmentId) {
+  if (!onAssignment(courseId, assignmentId)) return false;
+  await openAssignment(courseId, assignmentId);
+  return true;
+}
+/* Nothing of the last assignment may stay on screen while the next one loads,
+   or after it fails to: its sliders would save into the new one. */
+function clearWorkspace() {
+  stopAutoPull();
+  S.ws = { assignment: {}, draft: { students: {} }, extracted: {} };
+  S.assignment = {};
+  disposeDocx();
+  disposePdf();
+  ['#detail', '#roster', '#workPane', '#teachBar'].forEach(sel => { $(sel).innerHTML = ''; });
+  $('#headerActions').innerHTML = '';
+}
 async function openAssignment(courseId, assignmentId, opts = {}) {
   showView('work');
+  const moving = !sameAssignment(S.ids, courseId, assignmentId);
   S.ids = { courseId, assignmentId };
+  if (moving) clearWorkspace();
   setStatus('loading…');
   try {
-    S.ws = await api(`/a/${courseId}/${assignmentId}`);
+    if (!(await loadWorkspace(courseId, assignmentId))) return;
     if (typeof loadNicks === 'function') await loadNicks();
-  } catch (err) { setStatus('failed: ' + err.message, 'err'); return; }
+  } catch (err) {
+    if (sameAssignment(S.ids, courseId, assignmentId)) setStatus('failed: ' + err.message, 'err');
+    return;
+  }
+  if (!onAssignment(courseId, assignmentId)) return;
   setStatus('');
   const a = S.ws.assignment || {};
   S.assignment = a;
@@ -2809,6 +2862,7 @@ async function openAssignment(courseId, assignmentId, opts = {}) {
     || ((S.assignments || []).find(row => String(row.id) === String(assignmentId)) || {}).name
     || 'Assignment';
   await courseCrumbs(courseId, [{ label: assignmentName }], '#/c/' + courseId + '/grade');
+  if (!onAssignment(courseId, assignmentId)) return;
   document.title = assignmentName + ' · ' + courseTitle(S.course) + ' · CourseForge Studio';
   renderHeaderActions();
   // Opened on one student (from Grade all's queue): remember who, so the
@@ -2868,7 +2922,7 @@ function startAutoPull() {
 /* Mid-edit? A pull that re-rendered the sliders under a hand on the mouse would
    lose the drag, so a timed pull waits for the next tick instead. */
 function editingNow() {
-  if (saveTimer) return true;
+  if (hasUnsaved()) return true;
   const el = document.activeElement;
   return !!(el && /^(INPUT|TEXTAREA)$/.test(el.tagName) && el.closest('#detail'));
 }
@@ -3024,8 +3078,11 @@ async function pullNow(quiet) {
   try {
     const r = await api(`/a/${courseId}/${assignmentId}/pull`, { body: {} });
     if (!S.ids || S.ids.courseId !== courseId || S.ids.assignmentId !== assignmentId) return;
+    // The background sender found newer grading from the other computer.
+    if (r.newer_elsewhere) handoffOnOpen(courseId, assignmentId);
+    if (quiet && editingNow()) return;         // started typing while Canvas answered
     const was = syncPrint(S.ws);
-    S.ws = await api(`/a/${courseId}/${assignmentId}`);
+    if (!(await loadWorkspace(courseId, assignmentId))) return;
     const changed = syncPrint(S.ws) !== was;
     if (changed) { renderHeaderActions(); render(); }
     // A quiet pull used to leave "in step" on screen after the numbers had
@@ -3039,10 +3096,11 @@ async function pullNow(quiet) {
 }
 
 async function resolveConflicts(uids, choice) {
+  if (!(await savedFirst('settling the conflict'))) return;
   const { courseId, assignmentId } = S.ids;
   try {
     const r = await api(`/a/${courseId}/${assignmentId}/resolve`, { body: { only: uids, choice } });
-    S.ws = await api(`/a/${courseId}/${assignmentId}`);
+    if (!(await loadWorkspace(courseId, assignmentId))) return;
     const n = (r.settled || []).length;
     setStatus(choice === 'canvas'
       ? `took Canvas for ${n}`
@@ -3059,10 +3117,11 @@ const blenderFound = () => !!(S.health && S.health.blender && S.health.blender.o
    Finished renders are reused either way. */
 function doBlend(ids) {
   const only = ids && ids.length ? ids.map(String) : null;
+  const { courseId, assignmentId } = S.ids;
   runJob(only ? `Reading .blend files with Blender for ${only.length} student${only.length === 1 ? '' : 's'}`
               : 'Reading .blend files with Blender',
-    () => api(`/a/${S.ids.courseId}/${S.ids.assignmentId}/blend`, { body: only ? { only } : {} }),
-    () => openAssignment(S.ids.courseId, S.ids.assignmentId));
+    () => api(`/a/${courseId}/${assignmentId}/blend`, { body: only ? { only } : {} }),
+    () => reopenAfterJob(courseId, assignmentId));
 }
 
 function renderHeaderActions() {
@@ -3287,19 +3346,20 @@ function staleSync(ws) {
   return !(age >= 0) || age > limit;      // an unreadable date counts as stale
 }
 
-function doSync(opts = {}) {
+async function doSync(opts = {}) {
   const { courseId, assignmentId } = S.ids;
+  if (!(await savedFirst('the sync'))) return;
   // Re-sync asks about large files again, even after an earlier "skip". The
   // sync on opening an assignment keeps that earlier answer.
   const large = opts.large || (opts.auto ? null : 'ask');
   runJob('Syncing from Canvas',
     () => api(`/a/${courseId}/${assignmentId}/sync`, { body: large ? { large } : {} }),
-    result => {
+    async result => {
       if (result && result.download_check) {
-        if (S.ids && S.ids.assignmentId === assignmentId) askLargeDownload(result.download_check, opts);
+        if (onAssignment(courseId, assignmentId)) askLargeDownload(result.download_check, opts);
         return;
       }
-      openAssignment(courseId, assignmentId);
+      if (!(await reopenAfterJob(courseId, assignmentId))) return;
       if (opts.auto) {
         setStatus('synced from Canvas just now', 'ok');
         // Arriving on a stale assignment went straight to this sync and
@@ -3388,7 +3448,8 @@ function autoGradeButton(synced, canAI) {
       + 'or a grade here that failed. Everyone already graded is left alone.' };
 }
 
-function doGrade(only) {
+async function doGrade(only) {
+  if (!(await savedFirst('grading'))) return;
   const { courseId, assignmentId } = S.ids;
   const regrade = !only && regradeOn();
   const waiting = only ? null : autoGradeTargets();
@@ -3413,8 +3474,8 @@ function doGrade(only) {
   runJob(label, () => api(`/a/${courseId}/${assignmentId}/grade`, { body: { only, regrade } }),
     async draft => {
       const bad = failedIn(draft);
-      await openAssignment(courseId, assignmentId);
-      if (bad) setStatus(`grading done; ${bad} student${bad === 1 ? '' : 's'} failed, see the log`, 'err');
+      const shown = await reopenAfterJob(courseId, assignmentId);
+      if (bad && shown) setStatus(`grading done; ${bad} student${bad === 1 ? '' : 's'} failed, see the log`, 'err');
     },
     { stoppable: true, autoClose: draft => !failedIn(draft) });
 }
@@ -3439,8 +3500,9 @@ async function setModel(model, key = 'model') {
 /* "exported 23 rows" said nothing anybody could act on: not what a row was,
    not what was in it, and not where the file went. The answer to all three is
    short enough to just show. */
-function doExport() {
+async function doExport() {
   const { courseId, assignmentId } = S.ids;
+  if (!(await savedFirst('the export'))) return;
   api(`/a/${courseId}/${assignmentId}/export`, { body: {} })
     .then(r => {
       setStatus(`${r.rows} grade${r.rows === 1 ? '' : 's'} written to grades.csv`, 'ok');
@@ -3551,8 +3613,9 @@ function openInstructions() {
     const text = $('#instrText').value;
     try {
       const saved = await api(`/a/${courseId}/${assignmentId}/instructions`, { body: { text } });
-      S.ws = await api(`/a/${courseId}/${assignmentId}`);
+      const here = await loadWorkspace(courseId, assignmentId);
       host.innerHTML = '';
+      if (!here) return;
       render();
       const n = (saved && saved.late_waived) || 0;
       setStatus(n ? `instructions saved — late penalty changed for ${n}` : 'instructions saved', 'ok');
@@ -4038,11 +4101,12 @@ function noteLink(n, uid) {
 }
 
 async function changeNote(uid, nid, body) {
+  const { courseId, assignmentId } = S.ids;
   try {
     await api(`/student/${encodeURIComponent(uid)}/watch/${encodeURIComponent(nid)}`, { body });
     // Reloaded rather than patched: a note naming a pair shows under both
     // students, and ending it ends the watch on the pair.
-    S.ws = await api(`/a/${S.ids.courseId}/${S.ids.assignmentId}`);
+    if (!(await loadWorkspace(courseId, assignmentId))) return;
     setStatus(body.delete ? 'note deleted' : 'note resolved', 'ok');
     render();
   } catch (err) { setStatus('could not change the note: ' + err.message, 'err'); }
@@ -4050,6 +4114,7 @@ async function changeNote(uid, nid, body) {
 
 function openNote(student, opts = {}) {
   const host = $('#modalHost');
+  const noteIds = { ...S.ids };
   const aName = (S.ws.assignment || {}).name || 'this assignment';
   host.innerHTML = `<div class="modalBack"><div class="modal">
       <h3>Note on ${esc(studentLabel(student))}</h3>
@@ -4102,8 +4167,9 @@ function openNote(student, opts = {}) {
         about_name: other ? (other.name || '') : '',
       } });
       // A named pair changes the overlap scan, so take the fresh workspace.
-      S.ws = await api(`/a/${S.ids.courseId}/${S.ids.assignmentId}`);
+      const shown = await loadWorkspace(noteIds.courseId, noteIds.assignmentId);
       host.innerHTML = '';
+      if (!shown) return;
       setStatus('note saved to ' + studentLabel(student) + "'s page"
         + (other ? ' · watching them with ' + studentLabel(other) : ''), 'ok');
       render();
@@ -4289,13 +4355,15 @@ function renderTeachBar() {
   $('#tbRead').onclick = doTeachingRead;
 }
 
-function doTeachingRead() {
+async function doTeachingRead() {
   const { courseId, assignmentId } = S.ids;
+  if (!(await savedFirst('reading the results'))) return;
   const only = S.picked.size ? pickedIds() : null;
   runJob(only ? `Reading ${only.length} selected results` : 'Reading the results back',
     () => api(`/a/${courseId}/${assignmentId}/teaching`, { body: { only } }),
     async read => {
-      S.ws = await api(`/a/${courseId}/${assignmentId}`);
+      if (!onAssignment(courseId, assignmentId)
+          || !(await loadWorkspace(courseId, assignmentId))) return;
       $('#modalHost').innerHTML = '';
       render();
       openTeachingRead(read);
@@ -4526,7 +4594,8 @@ const CURVE_KINDS = [
     needs: 'amount', suffix: '%', dflt: 10 },
 ];
 
-function openCurve(only) {
+async function openCurve(only) {
+  if (!(await savedFirst('the curve'))) return;
   const { courseId, assignmentId } = S.ids;
   const host = $('#modalHost');
   const scope = (only && only.length) ? only.slice() : null;
@@ -4637,8 +4706,9 @@ function openCurve(only) {
     }, async () => {
       try {
         const done = await api(`/a/${courseId}/${assignmentId}/curve`, { body });
-        S.ws = await api(`/a/${courseId}/${assignmentId}`);
+        const here = await loadWorkspace(courseId, assignmentId);
         host.innerHTML = '';
+        if (!here) return;
         setStatus(`curve applied to ${done.n_changed} student(s)`, 'ok');
         render();
       } catch (err) { setStatus('curve failed: ' + err.message, 'err'); }
@@ -4658,8 +4728,9 @@ function openCurve(only) {
       try {
         const done = await api(`/a/${courseId}/${assignmentId}/curve`,
           { body: { remove: true, only: scope } });
-        S.ws = await api(`/a/${courseId}/${assignmentId}`);
+        const here = await loadWorkspace(courseId, assignmentId);
         host.innerHTML = '';
+        if (!here) return;
         setStatus(`curve removed from ${(done.removed || []).length} student(s)`, 'ok');
         render();
       } catch (err) { setStatus('could not remove: ' + err.message, 'err'); }
@@ -4775,7 +4846,8 @@ function curvePreviewHTML(p) {
 }
 
 /* ------------------------------------------------------------------ push */
-function openPush(only) {
+async function openPush(only) {
+  if (!(await savedFirst('the push'))) return;
   const { courseId, assignmentId } = S.ids;
   const host = $('#modalHost');
   const scope = (only && only.length) ? only : null;
@@ -4922,9 +4994,10 @@ function openPush(only) {
         // The push recorded what Canvas now holds; show it without waiting for
         // the pull timer.
         try {
-          S.ws = await api(`/a/${courseId}/${assignmentId}`);
-          renderHeaderActions();
-          render();
+          if (await loadWorkspace(courseId, assignmentId)) {
+            renderHeaderActions();
+            render();
+          }
         } catch (_) { /* the job dialog still holds the result */ }
       },
       { title: scope ? `Push grades for ${scope.length} student(s)?`
@@ -5086,6 +5159,8 @@ function lateValText(e, share) {
     ? ` <span class="sub">−${num(off)} of ${num(full)} pts</span>` : '';
   return `${share}%${pts}`;
 }
+/* Mirrors curve.final_total: a half rounds up, but never past what the
+   assignment is worth, and a grade typed into Canvas keeps its own value. */
 function wholePoints(n) {
   const x = Number(n);
   if (!isFinite(x)) return n;
@@ -5101,8 +5176,10 @@ function finalOf(e) {
   }
   const curved = e.curve && (e.curve.flat || (e.curve.by_criterion
     && Object.keys(e.curve.by_criterion).length));
-  if (e.total_only && !curved) return value;
-  return wholePoints(value);
+  if (!curved && (e.total_only || (e.source === 'canvas' && !lateOff(e)))) return value;
+  const top = +(S.ws.draft || {}).points_possible || 0;
+  const whole = wholePoints(value);
+  return top && whole > top && value <= top ? top : whole;
 }
 function earnedOf(e) { return isScored(e) ? e.total : null; }
 function scoreAdjustNote(e, earned, bump) {
@@ -5445,12 +5522,13 @@ function renderBulkBar() {
 }
 
 async function doMarkReviewed(reviewed, only) {
+  if (!(await savedFirst('the review mark'))) return;
   const { courseId, assignmentId } = S.ids;
   const ids = (only && only.length) ? only.map(String) : pickedIds();
   try {
     const r = await api(`/a/${courseId}/${assignmentId}/review`,
       { body: { only: ids, reviewed } });
-    S.ws = await api(`/a/${courseId}/${assignmentId}`);
+    if (!(await loadWorkspace(courseId, assignmentId))) return;
     const n = (r.marked || []).length;
     let msg = reviewed
       ? `${n} marked reviewed — they can be pushed now`
@@ -5887,14 +5965,16 @@ function renderInsights() {
     S.insightsScope === 'selection' && S.picked.size ? pickedIds() : null);
   $('#btnPrint').onclick = () => window.print();
   const scopeSel = S.insightsScope === 'selection' && S.picked.size;
-  $('#btnSummary').onclick = () => {
+  $('#btnSummary').onclick = async () => {
     const { courseId, assignmentId } = S.ids;
+    if (!(await savedFirst('reading the class'))) return;
     runJob(scopeSel ? `Reading ${S.picked.size} selected students` : 'Reading the whole class',
       () => api(`/a/${courseId}/${assignmentId}/summary`,
         { body: { include_missing: !!S.includeMissing,
                   only: scopeSel ? pickedIds() : null } }),
       async () => {
-        S.ws = await api(`/a/${courseId}/${assignmentId}`);
+        if (!onAssignment(courseId, assignmentId)
+            || !(await loadWorkspace(courseId, assignmentId))) return;
         $('#modalHost').innerHTML = '';
         renderInsights();
       });
@@ -5952,7 +6032,7 @@ function renderDetail() {
   if (!list.length) { host.innerHTML = ''; return; }
   S.sel = Math.min(S.sel, list.length - 1);
   const s = list[S.sel];
-  const e = entryOf(s.user_id) || {};
+  const e = withUnsaved(s.user_id, entryOf(s.user_id) || {});
   const crits = rubric();
   const possible = draft.points_possible || 0;
   const scores = e.scores || {};
@@ -6083,18 +6163,19 @@ function renderDetail() {
 
   crits.forEach(c => {
     const top = +c.points || 0;
-    const v = Math.max(0, Math.min(top, Math.round(+(scores[c.id] || 0))));
+    const v = Math.max(0, Math.min(top, +(scores[c.id] || 0) || 0));
     let input, ticks;
     if (c.locked) {
       input = `<p class="muted">Already scored by Canvas. Not graded again.</p>`;
       ticks = '';
     } else {
-      // Whole points, one at a time. The Canvas ratings stay as marks under the
-      // bar so you can see them, but the bar is not limited to those jumps.
-      const tiers = (c.ratings || []).map(r => Math.round(+r.points))
+      // Whole points, one at a time, unless the row itself is worth or scored
+      // in halves. The Canvas ratings stay as marks under the bar so you can
+      // see them, but the bar is not limited to those jumps.
+      const tiers = (c.ratings || []).map(r => +r.points)
         .filter(p => p >= 0 && p <= top);
       const marks = [...new Set([0, ...tiers, top])].sort((a, b) => a - b);
-      input = `<input type="range" min="0" max="${top}" step="1" value="${v}"
+      input = `<input type="range" min="0" max="${top}" step="${rowStep(c, v)}" value="${v}"
                  data-cid="${esc(c.id)}">`;
       ticks = `<div class="ticks">${marks.map(t => '<span>' + num(t) + '</span>').join('')}</div>`;
     }
@@ -6120,38 +6201,36 @@ function renderDetail() {
     </div>`;
 
   host.innerHTML = html;
+  host.dataset.uid = String(s.user_id);
   host.scrollTop = 0;
 
   const lateEl = $('#lateShare');
   if (lateEl) lateEl.addEventListener('input', () => {
-    lateEl.dataset.touched = '1';
     const share = Math.max(0, Math.min(100, Math.round(+lateEl.value / 10) * 10));
     // The points follow once the server has priced the penalty; until then
     // the percent is the part that is already certain.
     const full = lateFull(entryOf(s.user_id));
     $('#lateVal').innerHTML = full ? lateValText(entryOf(s.user_id), share) : `${share}%`;
-    queueSave(s.user_id);
+    queueSave(s.user_id, { late_share: share });
   });
   host.querySelectorAll('input[type=range][data-cid]').forEach(r => {
     r.addEventListener('input', ev => {
       const el = ev.target;
       const c = crits.find(x => x.id === el.dataset.cid);
-      const val = Math.max(0, Math.min(+(c && c.points) || 0, Math.round(+el.value)));
+      const val = Math.max(0, Math.min(+(c && c.points) || 0, +el.value));
       const head = el.closest('.crit').querySelector('.val');
       head.innerHTML = `${num(val)}<span style="color:var(--muted);font-weight:400"> / ${num(c.points)}</span>`;
-      queueSave(s.user_id);
+      queueSave(s.user_id, { scores: { [c.id]: val } });
     });
   });
-  $('#cmt').addEventListener('input', () => queueSave(s.user_id));
+  $('#cmt').addEventListener('input', ev => queueSave(s.user_id, { comment: ev.target.value }));
   const postCmt = $('#postCmt');
   if (postCmt) postCmt.addEventListener('change', () => {
     const on = !!postCmt.checked;
-    api(`/a/${S.ids.courseId}/${S.ids.assignmentId}/student/${s.user_id}`,
-      { body: { post_comment: on } }).then(r => {
-        if (r && r.student) S.ws.draft.students[String(s.user_id)] = r.student;
-        setStatus(on ? 'this comment will be pushed' : 'this comment stays here', 'ok');
-        renderRoster();
-      }).catch(err => setStatus('save failed: ' + err.message, 'err'));
+    queueSave(s.user_id, { post_comment: on });
+    flushSaves().then(ok => {
+      if (ok) setStatus(on ? 'this comment will be pushed' : 'this comment stays here', 'ok');
+    });
   });
   $('#prevS').onclick = () => { S.sel = Math.max(0, S.sel - 1); render(); };
   $('#nextS').onclick = () => { S.sel = Math.min(list.length - 1, S.sel + 1); render(); };
@@ -6271,40 +6350,116 @@ function sgUrl(uid) {
   return `${base}/courses/${S.ids.courseId}/gradebook/speed_grader?assignment_id=${S.ids.assignmentId}&student_id=${uid}`;
 }
 
-let saveTimer = null;
-function queueSave(uid) {
-  setStatus('unsaved…');
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => saveStudent(uid), 700);
+/* Edits on their way to disk. Each one is written down the moment it is made:
+   which student, which assignment, and only the fields that were touched. It
+   used to be read off the screen 0.7 s later, by which time Next had put
+   another student's sliders and comment there, and those were saved instead.
+   One record per student per assignment, sent one at a time in order. */
+const unsaved = new Map();
+let saveChain = Promise.resolve();
+let saveCount = 0;                      // saves finished, so a read can tell it went stale
+
+function saveKey(ids, uid) { return [ids.courseId, ids.assignmentId, uid].join('/'); }
+function hasUnsaved() { return unsaved.size > 0; }
+
+function mergeEdit(into, edit) {
+  const out = { ...into, ...edit };
+  if (into.scores || edit.scores) out.scores = { ...(into.scores || {}), ...(edit.scores || {}) };
+  return out;
 }
-async function saveStudent(uid) {
-  const crits = rubric();
-  const scores = {};
-  document.querySelectorAll('#detail input[type=range][data-cid]').forEach(el => {
-    const cap = +((crits.find(c => c.id === el.dataset.cid) || {}).points || 0);
-    scores[el.dataset.cid] = Math.max(0, Math.min(cap, Math.round(+el.value)));
-  });
-  const comment = ($('#cmt') || {}).value || '';
-  const postComment = !!($('#postCmt') || {}).checked;
-  const body = { scores, comment, post_comment: postComment, source: 'human' };
-  // Only a slider the instructor moved: sending it on every rubric save would
-  // undo a waiver from the instructions box.
-  const lateEl = $('#lateShare');
-  if (lateEl && lateEl.dataset.touched) body.late_share = Math.round(+lateEl.value / 10) * 10;
+/* `edit` holds only what the instructor changed: {scores: {row: points}},
+   {comment}, {late_share} or {post_comment}. A comment never carries scores. */
+function queueSave(uid, edit) {
+  const ids = { courseId: S.ids.courseId, assignmentId: S.ids.assignmentId };
+  const key = saveKey(ids, uid);
+  const rec = unsaved.get(key) || { ids, uid, body: {}, sending: null, timer: null };
+  rec.body = mergeEdit(rec.body, edit);
+  clearTimeout(rec.timer);
+  rec.timer = setTimeout(() => sendSave(key), 700);
+  unsaved.set(key, rec);
+  setStatus('unsaved…');
+}
+function sendSave(key) {
+  const rec = unsaved.get(key);
+  if (rec) { clearTimeout(rec.timer); rec.timer = null; }
+  saveChain = saveChain.then(() => saveStudent(key));
+  return saveChain;
+}
+/* Send everything waiting now. True when nothing is left unsaved. */
+async function flushSaves() {
+  await Promise.all([...unsaved.keys()].map(sendSave));
+  await saveChain;
+  return !hasUnsaved();
+}
+/* Edits that must be on disk before the next step reads the scores. */
+async function savedFirst(what) {
+  if (await flushSaves()) return true;
+  setStatus(`an edit could not be saved, so ${what} did not start. Check the last change and try again.`, 'err');
+  return false;
+}
+/* The entry with this student's unsaved edits on top, for drawing them. */
+function withUnsaved(uid, e) {
+  const rec = S.ids && unsaved.get(saveKey(S.ids, uid));
+  if (!rec) return e;
+  const edit = mergeEdit(rec.sending || {}, rec.body);
+  return { ...e, ...edit, scores: { ...(e.scores || {}), ...(edit.scores || {}) } };
+}
+async function saveStudent(key) {
+  const rec = unsaved.get(key);
+  if (!rec || !Object.keys(rec.body).length) return;
+  const { ids, uid } = rec;
+  const body = rec.body;
+  rec.sending = body;
+  rec.body = {};
+  let r;
   try {
-    const r = await api(`/a/${S.ids.courseId}/${S.ids.assignmentId}/student/${uid}`, { body });
-    S.ws.draft.students[String(uid)] = r.student;
-    setStatus('saved', 'ok');
-    renderRoster();
-    // The curved total, when there is one: the same number the roster shows.
-    const card = $('.bigScore');
-    if (card) card.innerHTML = `${num(finalOf(r.student))}<span class="of"> / ${S.ws.draft.points_possible || 0}</span>`;
-    const pct = $('.totalCard .pct'), now = finalOf(r.student), max = +S.ws.draft.points_possible || 0;
-    if (pct) pct.innerHTML = (now != null && max)
-      ? (100 * now / max).toFixed(1) + `% <b class="ltr">${letterOf(100 * now / max)}</b>` : '';
-    const note = $('.origNote'); if (note) note.innerHTML = scoreAdjustNote(r.student, earnedOf(r.student), curveDelta(r.student));
-    paintLate(r.student);
-  } catch (err) { setStatus('save failed: ' + err.message, 'err'); }
+    r = await api(`/a/${ids.courseId}/${ids.assignmentId}/student/${uid}`, { body });
+  } catch (err) {
+    // Refused outright: sending the same thing again gets the same answer.
+    // Anything else (the server is down) keeps the edit for the next try.
+    const refused = err.status >= 400 && err.status < 500 && err.status !== 403;
+    rec.sending = null;
+    if (!refused) rec.body = mergeEdit(body, rec.body);
+    if (!Object.keys(rec.body).length) unsaved.delete(key);
+    setStatus('save failed: ' + err.message, 'err');
+    return;
+  }
+  saveCount += 1;
+  rec.sending = null;
+  if (!Object.keys(rec.body).length) unsaved.delete(key);
+  if (!sameAssignment(S.ids, ids.courseId, ids.assignmentId) || !S.ws || !S.ws.draft) return;
+  S.ws.draft.students[String(uid)] = r.student;
+  setStatus(hasUnsaved() ? 'unsaved…' : 'saved', hasUnsaved() ? '' : 'ok');
+  renderRoster();
+  if (S.view === 'insights') { renderInsights(); return; }
+  if ($('#detail').dataset.uid !== String(uid)) return;
+  // The curved total, when there is one: the same number the roster shows.
+  const now = finalOf(r.student), max = +S.ws.draft.points_possible || 0;
+  const card = $('.bigScore');
+  if (card) card.innerHTML = `${now == null ? '—' : num(now)}<span class="of"> / ${max}</span>`;
+  const pct = $('.totalCard .pct');
+  if (pct) pct.innerHTML = (now != null && max)
+    ? (100 * now / max).toFixed(1) + `% <b class="ltr">${letterOf(100 * now / max)}</b>` : '';
+  const note = $('.origNote'); if (note) note.innerHTML = scoreAdjustNote(r.student, earnedOf(r.student), curveDelta(r.student));
+  paintLate(r.student);
+}
+/* Closing the tab inside the 0.7 s: the browser finishes these after the page
+   is gone, which an ordinary request would not survive. */
+window.addEventListener('pagehide', () => {
+  unsaved.forEach(rec => {
+    if (!Object.keys(rec.body).length) return;
+    const headers = { 'Content-Type': 'application/json' };
+    const key = studioKey();
+    if (key) headers['X-Studio-Key'] = key;
+    fetch(`/api/a/${rec.ids.courseId}/${rec.ids.assignmentId}/student/${rec.uid}`,
+      { method: 'POST', headers, body: JSON.stringify(rec.body), keepalive: true }).catch(() => {});
+  });
+});
+/* One point, or finer when the row's worth, its ratings or the score it holds
+   are not whole: a bar that moves in ones cannot reach the top of a 2.5 row. */
+function rowStep(c, v) {
+  const nums = [+c.points || 0, v, ...(c.ratings || []).map(r => +r.points || 0)];
+  return [1, 0.5, 0.25].find(st => nums.every(n => Math.abs(n / st - Math.round(n / st)) < 1e-9)) || 0.01;
 }
 /* After a save: the slider's points and the late tag, without a re-render
    that would scroll the pane back to the top. */
@@ -7127,10 +7282,7 @@ function renderWork(s, e) {
 async function reloadWork() {
   const ids = S.ids;
   try {
-    const ws = await api(`/a/${ids.courseId}/${ids.assignmentId}`);
-    if (S.ids !== ids) return;
-    S.ws = ws;
-    render();
+    if (await loadWorkspace(ids.courseId, ids.assignmentId)) render();
   } catch (err) { setStatus('could not reload: ' + err.message, 'err'); }
 }
 

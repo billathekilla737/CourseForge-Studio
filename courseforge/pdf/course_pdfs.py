@@ -35,6 +35,7 @@ Every Canvas call goes through `app.content`, which cannot reach student data.
 from __future__ import annotations
 
 import concurrent.futures as cf
+import hashlib
 import json
 import os
 import re
@@ -43,7 +44,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .. import canvas_files, llm, style, tools
+from .. import canvas_files, filecheck, llm, style, tools
 from . import fastlane as engine
 
 AREA = "pdf"
@@ -278,6 +279,9 @@ def fetch(app, cid, log=QUIET, file_ids=None, refresh: bool = True) -> dict:
                         % (m["display_name"], fmt_bytes(orig.stat().st_size),
                            fmt_bytes(m["size"])))
                     orig.unlink()
+                    # the fixed copy was made from the file that is gone
+                    for name in ("fixed.pdf", "fixed.pdf.prealt", "result.json"):
+                        (sub / name).unlink(missing_ok=True)
             except OSError:
                 pass
         if orig.is_file():
@@ -821,11 +825,34 @@ def summarise_validation(data: dict, wd: Path) -> dict:
 
 # --------------------------------------------------------------------- push
 
-def _ready(app, cid) -> tuple[list[dict], list[dict]]:
-    """(rows ready to upload, rows deliberately not)."""
+def _live(app, cid) -> filecheck.Listing:
+    """The course's files right now. Not being able to read them is an error,
+    never a yes."""
+    return filecheck.Listing(app.content.course_files(cid))
+
+
+def _pushed(wd: Path) -> dict:
+    return {str(k): v for k, v in
+            ((read_json(wd / "push.json", {}) or {}).get("files") or {}).items()}
+
+
+def _sha_file(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def _ready(app, cid, picked=None) -> tuple[list[dict], list[dict]]:
+    """(rows ready to upload, rows deliberately not).
+
+    A row is ready only while Canvas still has the file it was made from, or
+    our own last upload of it. `picked` are ids a person chose by hand, which
+    may be sent again.
+    """
     wd = workdir(app, cid)
-    pushed = read_json(wd / "push.json", {}) or {}
-    done = {str(k): v for k, v in (pushed.get("files") or {}).items()}
+    done = _pushed(wd)
+    live = _live(app, cid)
+    picked = {str(x) for x in picked or []}
+    # Fetching after an upload backs up our own output as if it were new.
+    our_ids = {str(v[k]) for v in done.values() for k in ("new_id", "canvas_id") if v.get(k)}
     ready, held = [], []
     for sub in _dirs(wd):
         meta = read_json(sub / "file.json", {}) or {}
@@ -843,18 +870,37 @@ def _ready(app, cid) -> tuple[list[dict], list[dict]]:
                "already_pushed": bool(done.get(sub.name)),
                "dir": str(sub)}
         if res.get("status") in ("ok", "review") and fixed.is_file():
-            ready.append(row)
+            rec = done.get(sub.name)
+            standing = live.standing(meta, rec)
+            if standing in (filecheck.CHANGED, filecheck.GONE):
+                row["why"] = standing
+            elif sub.name not in picked and (
+                    sub.name in our_ids
+                    or (standing == filecheck.OURS and (
+                        rec["sha"] == _sha_file(fixed) if rec.get("sha")
+                        else rec.get("size") == row["to"]))):
+                row["why"] = "already uploaded"
+            (held if row.get("why") else ready).append(row)
         else:
             row["why"] = (res.get("reason")
                           or ("not fixed yet" if not res else "no verified fixed copy"))
             held.append(row)
+    # Two uploads to one name and folder race, and the last to finish wins.
+    # Keep the copy made from the file Canvas has now.
+    best: dict = {}
+    for row in ready:
+        key = filecheck.place(row)
+        if key not in best or row["file_id"] in live.by_id:
+            best[key] = row
+    for row in [r for r in ready if best[filecheck.place(r)] is not r]:
+        ready.remove(row)
+        held.append({**row, "why": "a newer copy with the same name and folder is in this upload"})
     return ready, held
 
 
-def push_sentence(app, cid, n: int, unverified: int) -> str:
+def push_sentence(app, cid, n: int, held: int) -> str:
     tail = (" %s not included."
-            % (_plural(unverified, "unverified file") +
-               (" is" if unverified == 1 else " are")) if unverified else "")
+            % (_plural(held, "other file") + (" is" if held == 1 else " are")) if held else "")
     what = ("1 fixed PDF over its original" if n == 1
             else "%d fixed PDFs over their originals" % n)
     return ("Upload %s in %s. Names, folders and links stay the same; the "
@@ -864,7 +910,7 @@ def push_sentence(app, cid, n: int, unverified: int) -> str:
 
 def plan(app, cid, file_ids=None) -> dict:
     """The dry run. Nothing is sent."""
-    ready, held = _ready(app, cid)
+    ready, held = _ready(app, cid, file_ids)
     if file_ids:
         want = {str(x) for x in file_ids}
         held += [r for r in ready if r["file_id"] not in want]
@@ -928,6 +974,16 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
             break
         offers.append((r, _slot(app, cid, r)))
 
+    def remember(entries) -> None:
+        """Written as each one lands: closing the app halfway used to leave
+        uploads nobody could roll back."""
+        record = read_json(wd / "push.json", {}) or {}
+        files = dict(record.get("files") or {})
+        for u in entries:
+            files[u["file_id"]] = {"at": now_iso(), "size": u["size"], "sha": u["sha"],
+                                   **{k: u.get(k) for k in ("new_id", "canvas_id", "verified_back")}}
+        write_json(wd / "push.json", {**record, "at": now_iso(), "files": files})
+
     def send(pair):
         r, offer = pair
         name = r["name"]
@@ -939,7 +995,8 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
                 uploaded.append({"file_id": r["file_id"], "name": name,
                                  "folder_id": r["folder_id"],
                                  "new_id": (resp or {}).get("id"),
-                                 "size": path.stat().st_size})
+                                 "size": path.stat().st_size, "sha": _sha_file(path)})
+                remember(uploaded[-1:])
             log.item(name, "done", "", finished=True)
         except Exception as exc:  # noqa: BLE001
             with lock:
@@ -954,12 +1011,8 @@ def push(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET) -> 
         list(pool.map(send, offers))
 
     verified_back = _read_back(app, cid, uploaded, log)
-    record = read_json(wd / "push.json", {}) or {}
-    files = dict(record.get("files") or {})
-    for u in uploaded:
-        files[u["file_id"]] = {"at": now_iso(), "new_id": u.get("new_id"),
-                               "size": u["size"], "verified_back": u.get("verified_back")}
-    write_json(wd / "push.json", {"at": now_iso(), "files": files,
+    remember(uploaded)
+    write_json(wd / "push.json", {**(read_json(wd / "push.json", {}) or {}),
                                   "uploaded": len(uploaded), "failed": len(failed)})
     _stamp_timing(wd, "push", time.perf_counter() - t0,
                   {"uploaded": len(uploaded), "failed": len(failed)})
@@ -1036,9 +1089,13 @@ def rollback_plan(app, cid, file_ids=None) -> dict:
 
     A backup whose size no longer matches what Canvas recorded is not a backup:
     pushing a truncated "original" over a good Canvas file is unrecoverable, so
-    it is refused and named.
+    it is refused and named. A file changed or removed in Canvas since our
+    upload is left alone, and so is one Canvas already holds the original of.
     """
     wd = workdir(app, cid)
+    done = _pushed(wd)
+    live = _live(app, cid)
+    held: list[dict] = []
     want = {str(x) for x in file_ids} if file_ids else None
     rows, suspect = [], []
     for sub in _dirs(wd):
@@ -1054,18 +1111,24 @@ def rollback_plan(app, cid, file_ids=None) -> dict:
             suspect.append({"file_id": sub.name, "name": name, "local": size,
                             "expected": int(meta["size"])})
             continue
+        standing = live.standing(meta, done.get(sub.name))
+        if standing != filecheck.OURS:
+            if standing != filecheck.UNCHANGED and sub.name in done:
+                held.append({"file_id": sub.name, "name": name,
+                             "why": "changed or removed in Canvas since the upload; left alone"})
+            continue
         rows.append({"file_id": sub.name, "name": name, "folder": meta.get("folder") or "",
                      "folder_id": meta.get("folder_id"), "size": size, "dir": str(sub)})
     n = len(rows)
     if n == 0:
-        sentence = ("There is nothing to put back: no backup this computer can vouch "
-                    "for is here for %s." % course_name(app, cid))
+        sentence = ("There is nothing to put back in %s: no PDF there is one this computer "
+                    "uploaded and still has a good backup for." % course_name(app, cid))
     else:
         sentence = ("Put %s back over what is in %s now. Names, folders and links "
                     "stay the same; the fixed copies stay on this computer."
                     % ("the original PDF" if n == 1 else "%d original PDFs" % n,
                        course_name(app, cid)))
-    return {"rows": rows, "suspect": suspect, "count": n, "sentence": sentence,
+    return {"rows": rows, "suspect": suspect, "held": held, "count": n, "sentence": sentence,
             "fingerprint": {"course_id": str(cid),
                             "restore": sorted(r["file_id"] for r in rows)},
             "dry_run": True}
@@ -1077,6 +1140,9 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
         log("%s do not match the size Canvas recorded and will not be restored. "
             "Run Back up only to fetch clean copies of those first."
             % _plural(len(p["suspect"]), "backed-up original"))
+    if p["held"]:
+        log("%s changed or removed in Canvas since the upload, and left alone"
+            % _plural(len(p["held"]), "file"))
     if not apply:
         return p
     if not p["count"]:
@@ -1101,7 +1167,9 @@ def rollback(app, cid, file_ids=None, apply: bool = False, gate=None, log=QUIET)
         r, offer = pair
         path = Path(r["dir"]) / "original.pdf"
         try:
-            _finish(app, cid, r, offer, path)
+            resp = _finish(app, cid, r, offer, path)
+            info = Path(r["dir"]) / "file.json"
+            write_json(info, {**(read_json(info, {}) or {}), "restored_id": (resp or {}).get("id")})
             with lock:
                 restored.append({"file_id": r["file_id"], "name": r["name"]})
         except Exception as exc:  # noqa: BLE001

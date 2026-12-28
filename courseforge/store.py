@@ -245,6 +245,12 @@ class Store:
                 if existing.get("late_share") is not None:
                     entry["late_share"] = existing["late_share"]
                     entry.pop("final_total", None)
+                # And the comment the instructor typed before there was a score.
+                if existing.get("comment_by") == "human" and (existing.get("comment") or "").strip():
+                    entry["comment"] = existing["comment"]
+                    entry["comment_by"] = "human"
+                    if existing.get("post_comment"):
+                        entry["post_comment"] = True
                 # human_ok deliberately does NOT carry over: it meant "I read
                 # this score", and this is a different score.
                 entries[str(user_id)] = entry

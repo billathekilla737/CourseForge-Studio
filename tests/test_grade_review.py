@@ -402,7 +402,7 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
         # it is changes with every release, so only its presence is checked.
         self.assertRegex((WEB / "index.html").read_text(encoding="utf-8"),
                          r"js/grade\.js\?v=[\w.-]+")
-        self.assertIn('step="1"', self.src)
+        self.assertIn('step="${rowStep(c, v)}"', self.src)
         self.assertNotIn("data-tiers", self.src)
         self.assertIn('id="rosterSort"', (WEB / "index.html").read_text(encoding="utf-8"))
         self.assertIn("function rosterOrder(", self.src)

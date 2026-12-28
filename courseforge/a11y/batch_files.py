@@ -286,7 +286,8 @@ def describe(ctx, course_ids, kinds=None, log=None, model: str | None = None) ->
 # -------------------------------------------------------------------- push
 
 def push_plan(ctx, course_ids, kinds=None) -> dict:
-    """What would be uploaded, per course. Reads local state only."""
+    """What would be uploaded, per course. Sends nothing; the file list is read
+    from Canvas so a file changed there since the fetch is left out."""
     course_ids = _clean_courses(course_ids)
     kinds = _clean_kinds(kinds)
     rows, ready, unverified = [], 0, 0

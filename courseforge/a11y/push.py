@@ -61,6 +61,12 @@ def _navy():
     return re.compile(re.escape(restyle.NAVY), re.I)
 
 
+def _carried(html: str) -> dict:
+    """How many links, pictures and embeds a body holds. Counts, because Canvas
+    may rewrite the addresses when it saves."""
+    return Counter(t.lower() for t in re.findall(r"<(a|img|iframe|video|audio|object|embed)\b", html or "", re.I))
+
+
 def _status(exc) -> int | None:
     status = getattr(exc, "status", None)
     try:
@@ -211,7 +217,10 @@ def push(client, course_id, wd, log=None, kinds=None, exclude=None) -> dict:
             errors.append(dict(row, error="could not read the live body first: %s" % str(exc)[:200]))
             continue
         original = read_text(wd, it["file"])
-        if restyle.visible_text(live_now) != restyle.visible_text(original):
+        # The whole body, not just its words: a mended link or a swapped picture
+        # leaves the words alone. Our own last push is not somebody's edit.
+        live_now = live_now.replace("\r\n", "\n").replace("\r", "\n")
+        if live_now != original and _sha(live_now) != it.get("landed_sha"):
             skipped.append(dict(row, reason="changed in Canvas since it was fetched; fetch again"))
             _log(log, "skipped %s: changed in Canvas since the fetch" % row["label"], i, total)
             continue
@@ -259,6 +268,7 @@ def push(client, course_id, wd, log=None, kinds=None, exclude=None) -> dict:
         pushed_body = read_text(wd, it["styled_file"])
         rec = {"key": row["key"], "kind": it["kind"], "title": row["title"],
                "label": row["label"], "ok": True, "issues": [], "note": ""}
+        live_body = ""
         try:
             live_body = client.read_content_body(course_id, it["kind"], it["id"]) or ""
         except Exception as exc:  # noqa: BLE001
@@ -279,6 +289,10 @@ def push(client, course_id, wd, log=None, kinds=None, exclude=None) -> dict:
                     rec["issues"].append("navy fill missing")
                 if restyle.visible_text(strip_theme(live_body)) != restyle.visible_text(pushed_body):
                     rec["issues"].append("visible text differs on the live course")
+                if _carried(live_body) != _carried(pushed_body):
+                    rec["issues"].append("a link, picture or embed is missing on the live course")
+        if not rec["issues"] and live_body:
+            it["landed_sha"] = _sha(strip_theme(live_body).replace("\r\n", "\n").replace("\r", "\n"))
         rec["ok"] = not rec["issues"]
         live.append(rec)
         _log(log, "%s %s" % ("verified" if rec["ok"] else "CHECK", row["label"]), j, len(written))

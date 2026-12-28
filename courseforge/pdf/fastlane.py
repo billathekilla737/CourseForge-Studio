@@ -2697,16 +2697,95 @@ def augment_cid_tounicode(pdf, notes):
 
 
 
+def _type1_glyph0(program):
+    """The glyph name a Type 1 program's own encoding gives code 0."""
+    head = program.split(b"eexec", 1)[0]
+    m = re.search(rb"dup\s+(?:0|8#0+|16#0+)\s*/([^\s/]+)\s+put", head)
+    if m:
+        return m.group(1).decode("latin-1")
+    # an encoding this code can read in full, and code 0 is not in it
+    if b"/Encoding" in head and re.search(rb"/Encoding\s+(StandardEncoding|256\s+array)", head):
+        return ".notdef"
+    return None
+
+
+def _code0_is_notdef(f):
+    """True only when code 0 in this font is provably the blank .notdef glyph.
+
+    In a simple font code 0 can be a real character: TeX's symbol font keeps
+    its minus sign there, and stripping it turned "x - 5" into "x 5". Anything
+    that cannot be worked out answers False, and the text is left alone.
+    """
+    try:
+        sub = str(f.get("/Subtype"))
+        enc = f.get("/Encoding")
+        if sub == "/Type0":
+            if str(enc) not in ("/Identity-H", "/Identity-V"):
+                return False
+            gids = f.DescendantFonts[0].get("/CIDToGIDMap")
+            if gids is None or isinstance(gids, Name):
+                return True
+            return bytes(gids.read_bytes()[:2]) in (b"", b"\x00\x00")
+        named = False                       # an encoding that says what code 0 is
+        if isinstance(enc, Name):
+            named = True
+        elif enc is not None:
+            code = None
+            for x in enc.get("/Differences") or []:
+                if isinstance(x, Name):
+                    if code == 0:
+                        return str(x) == "/.notdef"
+                    code = None if code is None else code + 1
+                else:
+                    code = int(x)
+            named = enc.get("/BaseEncoding") is not None
+        if sub == "/Type3":
+            return True                     # its Encoding is the whole story
+        fd = f.get("/FontDescriptor")
+        symbolic = bool(int(fd.get("/Flags") or 0) & 4) if fd is not None else False
+        if named and not (sub == "/TrueType" and symbolic):
+            return True                     # no predefined encoding uses code 0
+        if fd is None:
+            # the base-14 fonts leave code 0 empty, Symbol and ZapfDingbats too
+            return True
+        if fd.get("/FontFile") is not None:
+            return _type1_glyph0(fd.FontFile.read_bytes()) == ".notdef"
+        if fd.get("/FontFile2") is not None:
+            import io
+            from fontTools.ttLib import TTFont
+            tt = TTFont(io.BytesIO(fd.FontFile2.read_bytes()), lazy=True)
+            order = tt.getGlyphOrder()
+            for table in tt["cmap"].tables:
+                for code in (0, 0xF000):
+                    if table.cmap.get(code) not in (None, ".notdef", order[0]):
+                        return False
+            return True
+        if fd.get("/FontFile3") is not None:
+            if str(fd.FontFile3.get("/Subtype")) != "/Type1C":
+                return False
+            import io
+            from fontTools.cffLib import CFFFontSet
+            cff = CFFFontSet()
+            cff.decompile(io.BytesIO(fd.FontFile3.read_bytes()), None)
+            own = cff[cff.fontNames[0]].Encoding
+            return isinstance(own, str) or own[0] == ".notdef"
+        return False
+    except Exception:
+        return False
+
+
 def strip_notdef_glyphs(pdf, notes):
     """7.21.8-1: Word paints character code 0 (the .notdef glyph) as a
     filler. It renders as nothing, but PDF/UA forbids any reference to
     .notdef. Strip zero code units from show strings - single bytes for
-    simple fonts, <0000> pairs for Type0."""
+    simple fonts, <0000> pairs for Type0 - in fonts where code 0 really is
+    .notdef."""
     stripped = 0
 
     def clean(raw, wide):
         """wide is True (Type0, 2-byte codes), False (simple, 1-byte) or None
-        when the font in force could not be resolved. None means LEAVE IT:
+        when the font in force could not be resolved, or its code 0 is not
+        provably blank. None means LEAVE IT:
         stripping single 0x00 bytes out of 2-byte CIDs shifts every following
         code unit and garbles the rest of the run. verify_pair would catch
         that and send the file to fallback, but declining an unprovable edit
@@ -2727,9 +2806,15 @@ def strip_notdef_glyphs(pdf, notes):
             stripped += 1
         return out
 
+    known = {}
+
     def is_wide(fdict):
         try:
-            return str(fdict.get("/Subtype")) == "/Type0"
+            key = tuple(fdict.objgen)
+            if key == (0, 0) or key not in known:
+                known[key] = (str(fdict.get("/Subtype")) == "/Type0"
+                              if _code0_is_notdef(fdict) else None)
+            return known[key]
         except Exception:
             return None
 
@@ -3370,6 +3455,34 @@ def _word_geometry_stable(do, df, out):
         return False
 
 
+def _characters_lost(do, df):
+    """Pages where fewer characters are painted than before, as
+    [(page number, how many, the ones missing)].
+
+    The word check reads letters and digits only, so a minus sign or a degree
+    sign could vanish from an equation and pass. Repairing a font's character
+    map swaps one character for another and is fine; a character going missing
+    is not. Blanks and characters with no known meaning are not counted, and
+    ligatures are spelled out so "ffi" is three characters on both sides.
+    """
+    import unicodedata
+    from collections import Counter
+
+    def painted(page):
+        text = unicodedata.normalize("NFKD", page.get_text(
+            "text", flags=fitz.TEXT_PRESERVE_WHITESPACE | fitz.TEXT_PRESERVE_LIGATURES))
+        return Counter(c for c in text if not c.isspace() and c != "\ufffd"
+                       and unicodedata.category(c)[0] != "C")
+
+    out = []
+    for i in range(min(do.page_count, df.page_count)):
+        a, b = painted(do[i]), painted(df[i])
+        gone = sum(a.values()) - sum(b.values())
+        if gone > 0:
+            out.append((i + 1, gone, "".join((a - b).elements())[:12]))
+    return out
+
+
 def verify_pair(orig_path, fixed_path, allow_font_drift=False):
     """Independent check with different libs: pypdf structure + text
     preservation, fitz render smoke test. Returns dict, raises nothing.
@@ -3450,6 +3563,9 @@ def verify_pair(orig_path, fixed_path, allow_font_drift=False):
             out["detail"].append("render drift %.2f%% accepted: font embed "
                                  "re-rasterization, word geometry stable"
                                  % ((1 - match_min) * 100))
+        for page, gone, which in _characters_lost(do, df)[:5]:
+            out["text_ok"] = False
+            out["detail"].append("page %d lost %d character(s): %s" % (page, gone, which))
         do.close(); df.close()
         if not out["render_ok"]:
             out["detail"].append("render drifted (%.2f%% identical)" % (match_min * 100))

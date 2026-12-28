@@ -295,6 +295,7 @@ class PushTest(unittest.TestCase):
         core.write_json(wd / "files.json",
                         {"at": core.now_iso(), "files": files, "folders": {},
                          "total_files": 2})
+        app.content._files = [dict(f) for f in files]
         return app, wd
 
     def test_plan_lists_only_verified_fixed_files(self):
@@ -321,13 +322,19 @@ class PushTest(unittest.TestCase):
     def test_push_uploads_and_records(self):
         with tempfile.TemporaryDirectory() as td:
             app, wd = self._course(td)
-            app.content._files = [
+            landed = [
                 {"id": 9001, "display_name": "week one.pdf", "folder_id": 7,
                  "size": len(b"%PDF-1.4 fixed\n"), "content-type": "application/pdf"},
                 {"id": 9002, "display_name": "week two.pdf", "folder_id": 7,
                  "size": len(b"%PDF-1.4 fixed\n"), "content-type": "application/pdf"},
             ]
             seen = {}
+            sending = app.content.upload_course_file
+
+            def upload(*args, **kw):
+                app.content._files = landed
+                return sending(*args, **kw)
+            app.content.upload_course_file = upload
 
             def gate(payload, sentence, detail):
                 seen["sentence"] = sentence
@@ -343,6 +350,10 @@ class PushTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             app, wd = self._course(td)
             file_json(wd / "11", "11", "week one.pdf", size=999999)
+            app.content._files = [{"id": 9001 + i, "display_name": name, "folder_id": 7, "size": 15}
+                                  for i, name in enumerate(("week one.pdf", "week two.pdf"))]
+            core.write_json(wd / "push.json", {"files": {
+                "11": {"new_id": 9001, "size": 15}, "22": {"new_id": 9002, "size": 15}}})
             p = core.rollback_plan(app, "101")
             self.assertEqual([s["name"] for s in p["suspect"]], ["week one.pdf"])
             self.assertEqual([r["name"] for r in p["rows"]], ["week two.pdf"])

@@ -306,6 +306,62 @@ class OneTagPerPerson(Base):
         self.assertIn("Student-2", body)
 
 
+class NamesTheMapCannotSettle(Base):
+    """A first name two students share, and students of a second course whose
+    tags start again at Student-1. Both used to go to the model as written."""
+    PEOPLE = {"1": [{"id": 101, "name": "Jordan Alvarez", "sortable_name": "Alvarez, Jordan"},
+                    {"id": 102, "name": "Jordan Blake", "sortable_name": "Blake, Jordan"}],
+              "2": [{"id": 301, "name": "Priya Natarajan", "sortable_name": "Natarajan, Priya"},
+                    {"id": 302, "name": "Owen Castellano", "sortable_name": "Castellano, Owen"},
+                    {"id": 303, "name": "Will Ng", "sortable_name": "Ng, Will"}]}
+
+    def setUp(self):
+        super().setUp()
+        identity._KNOWN.clear()
+        self.addCleanup(identity._KNOWN.clear)
+        # Course 1 was opened in the Assistant; both have saved class lists.
+        for n, (cid, people) in enumerate(self.PEOPLE.items()):
+            for i, s in enumerate(people, start=1):
+                if cid == "1" or s["id"] == 301:
+                    identity._KNOWN[str(s["id"])] = {
+                        "tag": f"Student-{i}", "row": {**s, "user_id": str(s["id"])}}
+        self.app.store.courses = lambda: [{"id": c} for c in self.PEOPLE]
+        self.app.store.students = lambda cid: self.PEOPLE[str(cid)]
+
+    def thread(self, *people):
+        row = dict(THREAD, context_code="", participants=[
+            {"id": p, "name": n} for p, n in people])
+        return inbox.Thread(self.app, row, me_id=9)
+
+    def test_a_shared_first_name(self):
+        t = self.thread((102, "Jordan Blake"))
+        out = t.mask("Can I get a day? Jordan A has the notes.\nThanks, Jordan")
+        self.assertNotIn("Jordan", out)
+        self.assertIn("Thanks, " + t.tag(102), out)
+
+    def test_a_shared_name_of_neither_person_here(self):
+        out = self.thread((302, "Owen Castellano")).mask("Jordan said it moved.")
+        self.assertEqual(out, "a classmate said it moved.")
+
+    def test_students_of_every_course(self):
+        t = self.thread((101, "Jordan Alvarez"))
+        out = t.mask("Priya Natarajan, Owen Castellano and Jordan Blake worked with me.")
+        for word in ("Priya", "Natarajan", "Owen", "Castellano", "Jordan", "Blake"):
+            self.assertNotIn(word, out)
+        self.assertEqual(t.unmask(out), "Priya Natarajan, Owen Castellano and Jordan Blake "
+                                        "worked with me.")
+
+    def test_a_name_that_is_also_a_word_in_a_sign_off(self):
+        t = self.thread((303, "Will Ng"))
+        out = t.mask("Hi, this is Will. Will the quiz reopen?\n\nThanks,\nWill Ng")
+        self.assertIn("this is " + t.tag(303) + ". Will the quiz reopen?", out)
+        self.assertTrue(out.endswith(t.tag(303)), out)
+
+    def test_a_name_typed_badly(self):
+        out = self.thread((101, "Jordan Alvarez")).mask("Castelano told me.")
+        self.assertNotIn("Castelano", out)
+
+
 class ReadingChangesNothing(Base):
     def test_opening_a_thread_marks_it_read(self):
         inbox.thread(self.app, 77)

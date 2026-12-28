@@ -14,19 +14,33 @@ DEFAULT IS REPORT ONLY. `classify` sorts every hit into label / sentence /
 code / unclassified so a person can triage; each remedy is opt-in.
 promote_labels uses an ALLOWLIST, never a length rule, and refuses to promote
 in a body with no <h2> (that would trade this flag for "skipped headings").
-Every write is gated on the visible text being identical.
+Every write is gated on the visible text being identical and on every link,
+picture and embed still being there, and the body it replaces is kept.
 """
 from __future__ import annotations
 
+import html as htmllib
 import re
 from collections import Counter
 
 from . import restyle
 from .workdir import kind_label, strip_theme
 
-WHOLLY = re.compile(r"<p[^>]*>\s*<(strong|b|em|i)\b[^>]*>(.*?)</\1>\s*</p>", re.I | re.S)
-INNER_EMPH = re.compile(r"^\s*<(em|i|strong|b)\b[^>]*>(.*)</\1>\s*$", re.I | re.S)
-CODE_HINT = re.compile(r"[{};]|\breturn\b|\(\s*\)|\bpublic\s+\w|\bvoid\b")
+# The inside may not cross a paragraph or close the emphasis early. Without that,
+# <p><strong>Note:</strong> read this</p> matched all the way down to the next
+# paragraph that happened to end in bold, and took everything between with it.
+WHOLLY = re.compile(r"<p\b[^>]*>\s*<(strong|b|em|i)\b[^>]*>((?:(?!</?p\b|</\1\s*>).)*)</\1\s*>\s*</p>",
+                    re.I | re.S)
+INNER_EMPH = re.compile(r"^\s*<(em|i|strong|b)\b[^>]*>((?:(?!</\1\s*>).)*)</\1\s*>\s*$", re.I | re.S)
+# Read against decoded text. A semicolon counts only at the end of a line:
+# "Read chapter 2; then answer" is a sentence.
+CODE_HINT = re.compile(r"[{}]|;\s*$|^\s*return\b|\(\s*\)|\bpublic\s+(?:new|static|class|void|string|int|bool|double|override|virtual|abstract)\b|\bvoid\s+\w+\s*\(")
+# Things a rewrite to plain text would throw away.
+CARRIES = re.compile(r"<(a|img|iframe|video|audio|object|embed|input|svg|math|table)\b", re.I)
+_TAGS = re.compile(r"<(/?)([a-z][a-z0-9]*)\b[^>]*?(/?)>", re.I)
+_VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+         "param", "source", "track", "wbr"}
+_TARGET = re.compile(r"""\b(href|src|data|poster)\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)""", re.I)
 DEFAULT_LABELS = (r"^You Do It \d+$", r"^Instructions:$", r"^HINTS:$", r"^SAMPLE:$",
                   r"^Sample output:$")
 DEFAULT_SENTENCE_MIN = 40
@@ -54,7 +68,29 @@ def vis(h: str) -> str:
 
 
 def looks_code(text: str) -> bool:
-    return bool(CODE_HINT.search(text or ""))
+    return bool(CODE_HINT.search(htmllib.unescape(text or "").replace("\xa0", " ")))
+
+
+def _balance(html: str) -> Counter:
+    """Opens minus closes for each tag."""
+    out: Counter = Counter()
+    for close, name, selfclosed in _TAGS.findall(html or ""):
+        name = name.lower()
+        if name not in _VOID and not selfclosed:
+            out[name] += -1 if close else 1
+    return Counter({k: v for k, v in out.items() if v})
+
+
+def gate_problem(before: str, after: str) -> str:
+    """Why this rewrite may not be sent, or "" when it may."""
+    if not restyle.same_reader_text(before, after):
+        return "visible text would change; left alone"
+    targets = [sorted((a.lower(), v.strip("\"'")) for a, v in _TARGET.findall(h)) for h in (before, after)]
+    if targets[0] != targets[1]:
+        return "a link, picture or embed would be lost; left alone"
+    if _balance(before) != _balance(after):
+        return "the markup would no longer balance; left alone"
+    return ""
 
 
 def _compile(labels) -> list:
@@ -100,7 +136,7 @@ def convert_code_runs(html: str) -> tuple[str, list[str]]:
         run: list = []
         for m in ms:
             t = vis(m.group(2))
-            if t and looks_code(t):
+            if t and looks_code(t) and not CARRIES.search(m.group(2)):
                 if not run:
                     run = [m]
                 else:
@@ -140,7 +176,7 @@ def promote_labels(html: str, labels=None) -> tuple[str, list[str]]:
         hit = None
         for m in WHOLLY.finditer(html):
             t = vis(m.group(2))
-            if t and any(rx.search(t) for rx in rxs):
+            if t and any(rx.search(t) for rx in rxs) and not CARRIES.search(m.group(2)):
                 hit = m
                 break
         if not hit:
@@ -234,8 +270,9 @@ def scan_course(client, course_id, options: dict | None = None, log=None) -> dic
             real = [m for m in made if not m.startswith("SKIPPED")]
             item["made"] = made
             if real:
-                if not restyle.same_reader_text(strip_theme(body), new):
-                    item["skipped_reason"] = "visible text would change; left alone"
+                problem = gate_problem(strip_theme(body), new)
+                if problem:
+                    item["skipped_reason"] = problem
                 else:
                     item["would_change"] = new != strip_theme(body)
                     item["before"] = strip_theme(body)
@@ -263,13 +300,15 @@ def sentence(plan: dict, course_label: str) -> str:
     if o["unbold_sentences"]:
         verbs.append("drop the blanket bold on instruction sentences")
     return ("Change the markup of %d items in %s to %s. Visible text is identical "
-            "before and after in every item. Modules and publish state are not touched."
+            "before and after in every item. Modules and publish state are not touched, "
+            "and the previous versions are kept here."
             % (plan["change_count"], course_label, " and ".join(verbs) or "nothing"))
 
 
-def apply_plan(client, course_id, plan: dict, log=None) -> dict:
+def apply_plan(client, course_id, plan: dict, log=None, keeper=None) -> dict:
     """Write the remedied bodies from a plan. Each item is re-read first and
-    skipped if it changed since the plan; each write is read back."""
+    skipped if it changed since the plan; each write is read back. `keeper`
+    (sweep_undo.Keeper) is handed each body before it is replaced."""
     written, errors, skipped = [], [], []
     rows = [it for it in plan["items"] if it.get("would_change") and not it.get("skipped_reason")]
     first = True
@@ -283,6 +322,8 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
             skipped.append({"key": it["key"], "label": it["label"],
                             "reason": "changed in Canvas since the plan; run it again"})
             continue
+        if keeper:
+            keeper.before(it, live)
         try:
             client.write_content_body(course_id, it["kind"], it["id"], it["after"])
         except Exception as exc:  # noqa: BLE001
@@ -299,6 +340,8 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
                "ok": True, "issues": []}
         try:
             back = strip_theme(client.read_content_body(course_id, it["kind"], it["id"]))
+            if keeper:
+                keeper.after(back)
             if not restyle.same_reader_text(back, it["after"]):
                 if not (it["kind"] == "quiz" and it.get("published") is False):
                     rec["issues"].append("visible text differs on the live course")
@@ -309,4 +352,5 @@ def apply_plan(client, course_id, plan: dict, log=None) -> dict:
         if log:
             log("%s %s" % ("changed" if rec["ok"] else "CHECK", it["label"]), i, len(rows))
     return {"written": written, "written_count": len(written), "errors": errors,
-            "skipped": skipped, "live_fails": sum(1 for r in written if not r["ok"])}
+            "skipped": skipped, "kept": keeper.stamp if keeper and written else None,
+            "live_fails": sum(1 for r in written if not r["ok"])}

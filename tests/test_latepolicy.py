@@ -121,6 +121,48 @@ class HowPeopleSayIt(unittest.TestCase):
         self.assertEqual(latepolicy.waiver(text, {"name": "Alex Kim"}), "")
 
 
+class WhoAWaiverIsFor(unittest.TestCase):
+    """A sentence with a name in it is about that person, whichever way it goes."""
+    CLASS = [{"user_id": "1", "name": "Jane Doe", "sortable_name": "Doe, Jane"},
+             {"user_id": "2", "name": "Bob Roe", "sortable_name": "Roe, Bob"},
+             {"user_id": "3", "name": "Jane Smith", "sortable_name": "Smith, Jane"}]
+
+    def lifted(self, text):
+        rules = latepolicy.rules_for(text, self.CLASS)
+        return [s["name"] for s in self.CLASS if latepolicy.waiver(text, s, roster=rules)]
+
+    def test_who_is_lifted(self):
+        doe, bob, smith = "Jane Doe", "Bob Roe", "Jane Smith"
+        for text, who in (
+                ("Waive the late penalty for Jane Doe.", [doe]),
+                ("waive the late penalty for jane doe", [doe]),
+                ("Ignore late work for Jane Doe, she was in the hospital.", [doe]),
+                ("No late penalty for Jane Doe.", [doe]),
+                ("Jane Doe turned hers in late with permission, waive it", [doe]),
+                ("Jane Doe was in the hospital. Waive the late penalty for her.", [doe]),
+                ("Do not apply the late penalty to Bob Roe.", [bob]),
+                ("Do not waive the late penalty for Jane Doe.", []),
+                ("Jane Doe: apply the full late penalty.", []),
+                ("Jane Doe did not get an extension.", []),
+                ("Waive the late penalty for Jane Doe but not for Bob Roe.", [doe]),
+                ("Ignore late work, except for Bob Roe.", [doe, smith]),
+                ("Do not waive the late penalty for anyone except Bob Roe.", [bob]),
+                ("Ignore late work. Bob Roe: apply the full late penalty.", [doe, smith]),
+                ("No late penalty for:\nJane Doe\nBob Roe", [doe, bob]),
+                ("Waive the late penalty for Dana Poe.", []),
+                ("Waive the late penalty for Jane.", []),
+                ("Waive Bob Roe's late penalty.", [bob]),
+                ("Waive the late penalty for Quiz 3.", [doe, bob, smith]),
+                ("Do not apply the late penalty.", [doe, bob, smith])):
+            with self.subTest(text=text):
+                self.assertEqual(self.lifted(text), who)
+
+    def test_the_class_flag_is_off_when_somebody_is_named(self):
+        for text in ("Waive the late penalty for Jane Doe.", "waive the late penalty for jane doe",
+                     "Ignore late work, except for Bob Roe."):
+            self.assertFalse(latepolicy.waives_everyone(text, self.CLASS), text)
+
+
 class ApplyToAScore(unittest.TestCase):
     def test_one_day_at_ten_percent(self):
         policy = latepolicy.parse("10% per day late.")

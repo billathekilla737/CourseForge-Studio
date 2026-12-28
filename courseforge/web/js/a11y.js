@@ -521,7 +521,7 @@
     // inside one, so it wears that zone. showView reads the zone off the route,
     // and #/batch names no course or area for it to read.
     document.body.dataset.area = 'a11y';
-    crumbs([{ label: 'Courses', href: '#/' }, { label: 'Batch Course Restyle' }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'Batch Course Restyle' }]);
     $('#headerActions').innerHTML = '';
     areaHead('Batch Course Restyle', 'Fetch, restyle, verify and push several courses in one run. Dry run first; nothing is pushed until you confirm.');
     if (has('areaTabs')) areaTabs([], null, null);

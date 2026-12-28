@@ -44,7 +44,7 @@
 
     const course = await ensureCourse(courseId);
     if (!stillHere(courseId)) return;
-    crumbs([{ label: 'Courses', href: '#/' }, { label: courseTitle(course) }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: courseTitle(course) }]);
     $('#hubTitle').textContent = courseTitle(course);
     $('#hubTitle').title = course.name || '';
     document.title = `${courseTitle(course)} · CourseForge Studio`;
@@ -88,6 +88,7 @@
 
     const areas = hub.areas || {};
     $('#hubBody').innerHTML = `
+      <div id="hubDesk" class="hubDesk"></div>
       <div class="hubGrid">${CARDS.map(c => cardHtml(c, courseId, areas[c.id], hub)).join('')}</div>
       <div id="hubNeeds" class="hubSection"></div>
       <section class="hubSection" aria-labelledby="hubLedgerH">
@@ -96,6 +97,7 @@
         <div id="hubLedger"></div>
       </section>`;
 
+    if (window.deskHub) window.deskHub(courseId, $('#hubDesk'));
     const needs = hub.needs || [];
     if (needs.length) {
       const host = $('#hubNeeds');
@@ -301,7 +303,7 @@
               <span class="m">${esc(meta)}</span></span>
             <span class="n">${esc(label)}</span></a>`;
         }).join('')}</div>`
-      : '<p class="behindEmpty">Nothing is past its due date.</p>';
+      : '<p class="behindEmpty">Nothing opened here is past its due date. Today lists every class.</p>';
     const regrade = (typeof S !== 'undefined' && Array.isArray(S.regrade)) ? S.regrade : [];
     const mode = todoMode();
     const nRe = regrade.length;

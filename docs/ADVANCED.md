@@ -62,6 +62,7 @@ signed in.
 | Standing accommodations roster | Copied to **Files → courseforge-studio → state** |
 | Instructor notes on a student | Same folder, `students-<id>.json` |
 | Assistant chats | Same folder, `assistant-<course>.json` (tags, not names). The transcript follows you; Claude's session id does not resume on another PC |
+| The desk: paperwork, contact log, extensions written by hand, saved answers, filed letters, outcomes, settings | Same folder, `desk-*.json`; merged row by row, the later change stands |
 | Unpublished Build drafts | Same folder, `build-<course>.json` |
 | Grade drafts in progress | Only if you handed that assignment off (`canvas-grader/`). Opening an assignment hands it off, and so does a Grade all run |
 | Grade all's review queue | **Files → courseforge-studio → state**, `gradeall-<course>.json`; merged with the other computer's, never replaced |
@@ -146,6 +147,12 @@ python -m courseforge serve      # http://127.0.0.1:8900
 
 Run it from a normal terminal, not from inside a Claude Code session, so the
 Claude CLI can see your login.
+
+**The practice college:** `python -m courseforge practice --open`, or
+`Practice college.cmd`, on port 8901. It reads no config and no token, keeps its
+files in the system's temporary folder, and empties them each start. The Canvas
+behind it is `courseforge/practice/canvas.py`; the trouble planted in it is
+listed in `practice/world.py`.
 
 ## From the command line
 
@@ -249,6 +256,7 @@ keeps that true.
 ```
 CourseForge Studio.vbs   double-click launcher (hidden console)
 run.cmd                  terminal launcher
+Practice college.cmd     the made-up college, for learning and showing
 courseforge/             the app
   server.py              local HTTP API, background jobs, the confirm gate
   routing.py, areas.py   how the areas plug in
@@ -260,6 +268,8 @@ courseforge/             the app
   a11y/ docs/ pdf/ content/ courseops/ assistant/   the areas
   record/                the record of actions
   hub/                   the course hub
+  desk/                  Today, Reach out, Paperwork, Extensions, and the checks on one class
+  practice/              the made-up college, and the Canvas it runs on
   gradeall/              Grade all: one run across a course's open work, one review queue, one push
   knowledge/             the remediation, style and Canvas-API knowledge the tool and the Assistant follow
   web/                   the UI (vanilla JS, no build step)

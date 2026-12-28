@@ -12,7 +12,14 @@ server with a confirm token and shown as a plain sentence (`askConfirm`).
 
 | Route | Opens | File |
 |---|---|---|
-| `#/` | The course list: "Where you left off", the other courses as rows, and "Across your courses" as a stack beside them | grade.js / hub.js |
+| `#/` | Today: what is waiting, across every class | desk.js |
+| `#/reach`, `#/reach/log` | Reach out, and the contact log | desk.js |
+| `#/extend`, `#/extend/<uid>` | One student, one assignment, more time | desk.js |
+| `#/announce`, `#/announce/<cid>`, `#/announce/answers` | Announce, and saved answers | desk.js |
+| `#/paperwork`, `#/paperwork/<id>` | What the college asks for | desk.js |
+| `#/settings` | Goals, the extension rule, copies | desk.js |
+| `#/c/<cid>/check`, `/publisher`, `/finals`, `/classlist`, `/contact`, `/outcomes`, `/ready` | The desk's screens for one course | deskcourse.js |
+| `#/courses` | The course list: "Where you left off", the other courses as rows, and "Across your courses" as a stack beside them | grade.js / hub.js |
 | `#/schedule` | Term schedule (existing) | grade.js |
 | `#/batch` | Batch Course Restyle across courses | a11y.js |
 | `#/c/<cid>` | **Course hub** (new) | hub.js |
@@ -42,6 +49,13 @@ Grading edits required by the route change: the crumbs in `openCourse` become
 `openAssignment` links to `#/c/<cid>/grade`. Nothing else in grading moves.
 
 ## 2. Navigation
+
+The side menu (shell.js) is on every screen: the whole job first, then the
+term's courses, with the open one spread out in place. It folds to icons, folds
+itself in the grading workspace, and is a drawer under 900px. Where it is open,
+the area bar, the header's inbox chip and "Across your courses" are hidden,
+because the menu holds all three. Ctrl+K finds a student, a course, an
+assignment or a screen.
 
 1. The course list (`#viewPicker.pickerHome`, a two-column grid):
 

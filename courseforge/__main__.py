@@ -348,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     p_practice = sub.add_parser(
         "practice", help="open a made-up college: invented students, nothing reaches Canvas")
     p_practice.add_argument("--port", type=int, dest="practice_port", help="override the listen port (8901)")
+    p_practice.add_argument("--open", action="store_true", dest="practice_open", help="open the browser too")
     sub.add_parser("gui", help="the tkinter status window that owns the server")
     sub.add_parser("doctor", help="check the Canvas token, Claude login and tools")
     sub.add_parser("courses", help="list your courses")
@@ -389,7 +390,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "practice":
         # Before the real config is read: practice must not know the token.
         from .practice.run import serve as practise
-        return practise(args.practice_port or args.port or 8901)
+        return practise(args.practice_port or args.port or 8901, args.practice_open)
 
     cfg = Config.load(args.config)
     port = getattr(args, "serve_port", None) or args.port

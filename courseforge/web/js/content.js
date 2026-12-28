@@ -51,7 +51,7 @@
     if (typeof ensureCourse === 'function') await ensureCourse(courseId);
     if (!here()) return;
     crumbs([
-      { label: 'Courses', href: '#/' },
+      { label: 'Courses', href: '#/courses' },
       { label: courseTitle(S.course), href: '#/c/' + courseId },
       { label: 'Build' },
     ]);

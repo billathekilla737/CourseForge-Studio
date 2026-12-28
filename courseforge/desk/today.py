@@ -188,7 +188,7 @@ def build(snaps, threads, duties, findings, slipping, follow, cfg, hidden, now: 
                 "now" if age >= goal else "today", -age / goal * 10,
                 f"{c['name']} left a question on {c['assignment']}",
                 f"“{c['text'][:140]}” Left {ago(c['at'], now)} ago.",
-                f"#/course/{c['course_id']}/a/{c['assignment_id']}", "Open the work", c["course_id"],
+                f"#/c/{c['course_id']}/a/{c['assignment_id']}", "Open the work", c["course_id"],
                 user_id=c["user_id"])
         for g in to_grade(snap, now):
             age = days_since(g["since"], now) or 0
@@ -201,13 +201,13 @@ def build(snaps, threads, duties, findings, slipping, follow, cfg, hidden, now: 
                 why += f" Includes {' and '.join(extra)}."
             add(f"grade:{g['assignment_id']}:{g['n']}", "grade", "week" if g["early"] else when,
                 40 if g["early"] else -age / limit * 10, f"Grade {g['name']} ({g['n']})", why,
-                f"#/course/{g['course_id']}/a/{g['assignment_id']}", "Grade", g["course_id"], n=g["n"],
+                f"#/c/{g['course_id']}/a/{g['assignment_id']}", "Grade", g["course_id"], n=g["n"],
                 early=g["early"])
 
     for f in findings:
         if f["level"] == "fix":
             add(f"check:{f['id']}", "check", "today", -5, f["title"], f["detail"],
-                f"#/gradebook/{f['course_id']}", "Look", f["course_id"])
+                f"#/c/{f['course_id']}/check", "Look", f["course_id"])
     fresh = [r for r in slipping if not r["contact"]
              or (days_since(r["contact"]["at"], now) or 0) > 7]
     if fresh:

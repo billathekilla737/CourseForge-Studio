@@ -72,7 +72,7 @@
     if (typeof ensureCourse === 'function') await ensureCourse(cid);
     if (!here()) return;
     crumbs([
-      { label: 'Courses', href: '#/' },
+      { label: 'Courses', href: '#/courses' },
       { label: courseTitle(S.course) || S.tools.label, href: '#/c/' + cid },
       { label: 'Course tools' },
     ]);

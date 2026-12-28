@@ -472,10 +472,8 @@ function renderBanners() {
   // every time the app opens, so it can be put away. It comes back on its own
   // if pseudonymize is ever turned off and on again in config.json.
   if (h.pseudonymize && !hiddenBanners().has('pseudonymize')) {
-    banner('warn', 'Student names are swapped for tags before anything is sent to Claude: ' +
-      'S-001 while grading, Student-1 in the Assistant. Type the real name either place — ' +
-      'the swap happens here, and the list of who is who never leaves this machine.' +
-      '<span class="spacer"></span>' +
+    banner('warn', '<span class="bannerText">Claude never sees student names. They’re swapped for tags on this ' +
+      'computer first (S-001 while grading, Student-1 in the Assistant), so type real names anywhere.</span>' +
       '<button class="btn sm" id="bnHidePseudo" title="Hide this notice on this machine">Hide</button>');
     const hide = $('#bnHidePseudo');
     if (hide) hide.onclick = () => hideBanner('pseudonymize');
@@ -483,7 +481,9 @@ function renderBanners() {
 }
 
 /* ----------------------------------------------------------------- router */
-/* #/                      the courses picker
+/* #/                      the day's list (desk.js)
+   #/courses               the courses picker
+   #/<page>/...            whichever script registered that page id
    #/schedule              the term schedule
    #/batch                 batch accessibility across courses (a11y.js)
    #/c/<cid>               the course hub (hub.js)
@@ -544,8 +544,14 @@ function route() {
   // course for the list kept the course's name in the tab. Reset it first;
   // the hub and the areas write their own name over this once they paint.
   document.title = TITLES[parts[0]] || 'CourseForge Studio';
+  // So are the last screen's buttons: a page with none of its own kept them.
+  $('#headerActions').innerHTML = '';
   let opened;
-  if (parts[0] === 'schedule') opened = openSchedule();
+  const page = PAGES.get(parts[0] || 'today');
+  if (page) {
+    if (parts[0]) document.title = `${page.label} · CourseForge Studio`;
+    opened = page.open(parts.slice(1));
+  } else if (parts[0] === 'schedule') opened = openSchedule();
   else if (parts[0] === 'batch') {
     opened = typeof openBatch === 'function' ? openBatch() : missingOpener('Batch Course Restyle');
   } else if (parts[0] === 'reports') {
@@ -670,6 +676,8 @@ function showView(which) {
   document.dispatchEvent(new CustomEvent('studio:view', { detail: { view: which, route: r } }));
 }
 function crumbs(items) {
+  // Only a course sits under Courses. The rest are their own places in the menu.
+  if (items.length > 1 && items[0].href === '#/courses' && !(S.route && S.route.courseId)) items = items.slice(1);
   $('#crumbs').innerHTML = items.map((it, i) =>
     (i ? '<span class="sep">/</span>' : '') +
     (it.href ? `<a href="${esc(it.href)}">${esc(it.label)}</a>` : `<b>${esc(it.label)}</b>`)
@@ -688,6 +696,13 @@ Studio.a11yKinds = Studio.a11yKinds || {};
 /* ------------------------------------------------------------ registry */
 const AREAS = new Map();
 Studio.areas = AREAS;
+
+/* Pages that belong to no one course: Today, paperwork, reaching out. */
+const PAGES = new Map();
+function registerPage(page) {
+  PAGES.set(page.id, page);
+  return page;
+}
 
 function registerArea(area) {
   if (!area || !area.id || typeof area.open !== 'function') {
@@ -767,7 +782,7 @@ async function courseCrumbs(courseId, tail, href) {
   if (here && String(here) !== String(courseId)) return;
   const course = S.course && String(S.course.id) === String(courseId) ? S.course : null;
   crumbs([
-    { label: 'Courses', href: '#/' },
+    { label: 'Courses', href: '#/courses' },
     { label: courseTitle(course), href: href || ('#/c/' + courseId) },
     ...(tail || []),
   ]);
@@ -905,7 +920,7 @@ function skipToContent() {
 }
 
 Object.assign(Studio, {
-  registerArea, onLeave, announce, ensureCourse, courseTitle, lastAssignment, renderAreaBar,
+  registerArea, registerPage, onLeave, announce, ensureCourse, courseTitle, lastAssignment, renderAreaBar,
   openModal, closeModal, focusView,
 });
 

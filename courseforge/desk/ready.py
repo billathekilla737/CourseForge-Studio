@@ -75,7 +75,7 @@ def check(app, course: dict, now: datetime, clashes: dict | None = None,
         if wrong:
             old.append(f"{title} says {', '.join(wrong)}")
     if old:
-        say("stale", "bad", f"{plural(len(old), 'place')} still names another term",
+        say("stale", "bad", f"{plural(len(old), 'place')} still {'names' if len(old) == 1 else 'name'} another term",
             f"This course is {mine}.", old)
     else:
         say("stale", "ok", "No page names another term")
@@ -102,7 +102,7 @@ def check(app, course: dict, now: datetime, clashes: dict | None = None,
     closes = [a.get("name") for a in work if a.get("due_at") and a.get("lock_at")
               and parse_iso(a["lock_at"]) < parse_iso(a["due_at"])]
     if closes:
-        say("lock", "bad", f"{plural(len(closes), 'assignment')} close before they're due", "", closes, base + "/assignments")
+        say("lock", "bad", f"{plural(len(closes), 'assignment')} closing before the due date", "", closes, base + "/assignments")
     if detail.get("apply_assignment_group_weights"):
         total = sum(float(g.get("group_weight") or 0) for g in groups)
         if abs(total - 100) > 0.01:
@@ -113,7 +113,7 @@ def check(app, course: dict, now: datetime, clashes: dict | None = None,
     full = {str(a.get("assignment_group_id")) for a in work}
     empty = [g.get("name") for g in groups if str(g.get("id")) not in full]
     if empty:
-        say("groups", "warn", f"{plural(len(empty), 'assignment group')} with nothing in them",
+        say("groups", "warn", f"{plural(len(empty), 'assignment group')} with nothing inside",
             "A copy often leaves one called Imported Assignments.", empty, base + "/assignments")
     blank = [q.get("title") for q in quizzes if not q.get("question_count")]
     if blank:
@@ -128,7 +128,7 @@ def check(app, course: dict, now: datetime, clashes: dict | None = None,
         bare = [m.get("name") for m in modules if not (m.get("items") or m.get("items_count"))]
         shut = [m.get("name") for m in modules if m.get("published") is False]
         if bare:
-            say("bare", "warn", f"{plural(len(bare), 'module')} with nothing in them", "", bare, base + "/modules")
+            say("bare", "warn", f"{plural(len(bare), 'module')} with nothing inside", "", bare, base + "/modules")
         if shut:
             say("shut", "warn", f"{plural(len(shut), 'module')} not published", "", shut, base + "/modules")
         placed = {str(i.get("content_id")) for m in modules for i in m.get("items") or [] if i.get("content_id")}

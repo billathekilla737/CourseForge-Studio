@@ -6,6 +6,7 @@ emptied each time, so nothing practised here can mix with a real course.
 from __future__ import annotations
 
 import shutil
+import socket
 import tempfile
 from pathlib import Path
 
@@ -19,7 +20,7 @@ FOLDER = "courseforge-practice"
 def practice_config(port: int = 8901, folder: Path | None = None) -> Config:
     """A config that cannot reach the real one: other data, no token, no updates."""
     cfg = Config()
-    cfg.data_dir = str(Path(folder) if folder else Path(tempfile.gettempdir()) / FOLDER)
+    cfg.data_dir = str(Path(folder) if folder else Path(tempfile.gettempdir()) / f"{FOLDER}-{port}")
     cfg.port = port
     cfg.base_url = BASE
     cfg.check_updates = False
@@ -74,13 +75,24 @@ def seed(app) -> None:
                                                     "It loses 10% for each day.", "used": 6}})
 
 
+def answers(port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.5)
+        return sock.connect_ex(("127.0.0.1", port)) == 0
+
+
 def fresh(folder: Path) -> None:
     """Empty the practice folder, and only a folder this module made."""
-    if folder.name == FOLDER and folder.is_dir() and not folder.is_symlink():
+    if folder.name.startswith(FOLDER + "-") and folder.is_dir() and not folder.is_symlink():
         shutil.rmtree(folder, ignore_errors=True)
 
 
-def serve(port: int = 8901) -> int:
+def serve(port: int = 8901, browser: bool = False) -> int:
+    # Asked first: emptying the folder of a copy that is running would break it.
+    if answers(port):
+        print(f"Something is already open on port {port}. If it is the practice college, it is at "
+              f"http://127.0.0.1:{port}\nFor another copy: python -m courseforge practice --port {port + 1}")
+        return 1
     cfg = practice_config(port)
     fresh(cfg.data)
     try:
@@ -92,6 +104,9 @@ def serve(port: int = 8901) -> int:
     print(f"CourseForge Studio, practice college  ->  http://127.0.0.1:{port}")
     print("  Everyone in it is invented. Nothing here reaches Canvas.")
     print("Ctrl+C to stop.")
+    if browser:
+        import webbrowser
+        webbrowser.open(f"http://127.0.0.1:{port}")
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

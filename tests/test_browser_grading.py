@@ -44,6 +44,27 @@ class GradingInABrowser(unittest.TestCase):
             server.wait(10)
             server.stdout.close()
 
+    def test_the_desk_on_the_practice_college(self):
+        code = ("import sys, tempfile\n"
+                "from pathlib import Path\n"
+                "from courseforge.practice import run\n"
+                "with tempfile.TemporaryDirectory() as folder:\n"
+                "    srv, app, _ = run.build(run.practice_config(0, Path(folder)))\n"
+                "    run.seed(app)\n"
+                "    print('READY', srv.server_address[1], flush=True)\n"
+                "    srv.serve_forever()\n")
+        server = subprocess.Popen([sys.executable, "-c", code], text=True, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, cwd=HERE.parents[1])
+        try:
+            port = server.stdout.readline().split()[-1]
+            out = subprocess.run([NODE, str(HERE / "desk.js"), f"http://127.0.0.1:{port}"],
+                                 capture_output=True, text=True, timeout=300, cwd=HERE, check=False)
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        finally:
+            server.terminate()
+            server.wait(10)
+            server.stdout.close()
+
     def test_the_other_screens(self):
         out = subprocess.run([NODE, str(HERE / "screens.js")], capture_output=True, text=True,
                              timeout=300, cwd=HERE, check=False)

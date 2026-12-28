@@ -5,8 +5,26 @@ to help you grade, make your course accessible, and build course content.
 
 ## What it does
 
-| Tab | What it's for |
+It opens on **Today**: who's waiting on you, what needs grading, what the
+college wants and when, in every class you teach.
+
+| For the whole job | What it's for |
 |---|---|
+| **Today** | One list across your classes, most overdue first. It spots when several students are asking the same thing, so you can answer once. |
+| **Reach out** | Students who've stopped turning work in or gone quiet, each with a message drafted for you to change and send. It keeps a log of calls, emails and visits. |
+| **Extensions** | Tells you whether a student has used up what your rule allows, moves their due date, and writes it down. |
+| **Announce** | One announcement to one or several classes, with answers you've saved. |
+| **Paperwork** | No-show reports, roster checks, final grades, time sheets. Start from the usual list, or paste an email and let it find the dates. |
+
+| For one class | What it's for |
+|---|---|
+| **Gradebook check** | Zeros Canvas gave to the whole class, grades you never posted, weights that don't add up, quiz questions that may be keyed wrong. |
+| **Publisher grades** | Compares a MyLab or Cengage gradebook with Canvas and copies over the scores you tick. |
+| **Final grades** | The letter a student sees beside the letter you'd file, and what you filed. |
+| **Roster report** | No-shows and each student's last day of real work, for the attendance roster. |
+| **Contact by week** | Announcements, feedback and messages, week by week, for an online-course review. |
+| **Outcomes** | Ties outcomes to the work that shows them and counts who met each one. |
+| **Ready to open?** | Checks a copied course for last term's name, bad dates, empty quizzes and old access codes. |
 | **Grade** | Claude drafts a grade and a short comment for each student, using your rubric. You review everything before it posts. **Grade all** does every assignment with work waiting in one run, then gives you one place to review and push it. |
 | **Accessibility** | Fixes pages, PowerPoints, Word files and PDFs to meet ADA and Ally standards. |
 | **Build** | Drafts pages, assignments, quizzes and study guides, then places them in a module. |
@@ -38,6 +56,12 @@ to help you grade, make your course accessible, and build course content.
    ```
    python -m pip install -r requirements.lock
    ```
+
+## Try it without touching a real class
+
+Double-click **Practice college.cmd**. It opens a made-up college with invented
+students and planted problems. It never connects to Canvas, so you can press
+anything, or show it to a room.
 
 ## Start it
 

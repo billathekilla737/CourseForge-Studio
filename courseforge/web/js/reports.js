@@ -19,7 +19,7 @@
     showView('inbox');                       // shares the plain full-width view
     const host = $('#viewInbox');
     mem().tab = TABS.some(t => t.id === which) ? which : mem().tab;
-    crumbs([{ label: 'Courses', href: '#/' }, { label: 'Reports' }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: 'Reports' }]);
     $('#headerActions').innerHTML = '';
 
     host.innerHTML = `<div class="sectionHead">

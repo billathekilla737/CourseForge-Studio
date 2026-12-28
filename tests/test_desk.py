@@ -615,5 +615,61 @@ class Locked(Desk):
             self.app.cfg.allow_canvas_writes = True
 
 
+class TheRestOfTheStudio(Desk):
+    """The older screens' own reads, on the practice college."""
+
+    def test_the_build_area_answers(self):
+        # It called the module gate without the course's modules, so it failed for every course.
+        from courseforge.content import routes as build
+        got = self.call(build.state, cid=str(GAME))
+        self.assertEqual(got["course_id"], str(GAME))
+        self.assertIn("pages", got["state"])
+
+    def test_the_menu_can_open_every_link_the_desk_hands_out(self):
+        web = Path(routes.__file__).resolve().parents[1] / "web" / "js"
+        text = "".join((web / f).read_text(encoding="utf-8") for f in ("desk.js", "deskcourse.js", "core.js"))
+        day = self.call(routes.today_)
+        links = {i["href"] for i in day["items"]} | {r["href"] for r in self.call(routes.jump)["rows"]}
+        self.assertGreater(len(links), 20)
+        for href in links:
+            parts = href.removeprefix("#/").split("/")
+            if parts[0] != "c":
+                self.assertTrue(f"id: '{parts[0]}'" in text or f"parts[0] === '{parts[0]}'" in text, href)
+            elif len(parts) > 2 and parts[2] != "a":
+                self.assertIn(f"screen('{parts[2]}'", text, href)
+
+    def test_a_second_practice_college_leaves_the_first_one_alone(self):
+        import contextlib
+        import io
+        import socket
+        import tempfile
+        from unittest import mock
+
+        from courseforge.practice import run
+        with tempfile.TemporaryDirectory() as tmp, socket.socket() as busy, \
+                mock.patch.object(run.tempfile, "gettempdir", return_value=tmp):
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            port = busy.getsockname()[1]
+            kept = Path(run.practice_config(port).data_dir) / "kept.txt"
+            kept.parent.mkdir()
+            kept.write_text("x", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(run.serve(port), 1)
+            self.assertTrue(kept.exists())
+            self.assertIn("already open", said.getvalue())
+
+    def test_practice_never_leaves_the_computer(self):
+        import socket
+        real, tried = socket.create_connection, []
+        socket.create_connection = lambda *a, **_k: tried.append(a) or (_ for _ in ()).throw(OSError("no"))
+        try:
+            sweep.run(self.app)
+            self.app.courses(True)
+        finally:
+            socket.create_connection = real
+        self.assertEqual(tried, [])
+
+
 if __name__ == "__main__":
     unittest.main()

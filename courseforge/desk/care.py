@@ -71,7 +71,7 @@ def reasons(st: dict, now: datetime, cfg: dict) -> list[dict]:
     elif quiet is not None and quiet >= cfg["quiet_days"]:
         out.append({"weight": 3, "text": f"hasn't opened the course in {int(quiet)} days"})
     if st["current"] is not None and st["current"] < 60 and st["due_so_far"] >= 3:
-        out.append({"weight": 2, "text": f"has a {st['current']:g}% now"})
+        out.append({"weight": 2, "text": f"is failing with {st['current']:g}%"})
     if st["absent"] >= 3:
         out.append({"weight": 2, "text": f"absent {plural(st['absent'], 'time')}"})
     return out

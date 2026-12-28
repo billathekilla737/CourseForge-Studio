@@ -1,0 +1,155 @@
+/* The desk's screens. Lists of work, forms and tables, set a size up from the
+   grading workspace because these are read, not scanned. */
+body[data-area="desk"]{--zone:var(--edit);--zone-soft:var(--edit-soft)}
+body[data-area="desk"] #viewArea>.wrap{max-width:1280px;font-size:14.5px}
+body[data-area="desk"] .areaHead{border-bottom-width:1px;border-bottom-color:var(--line);align-items:center}
+body[data-area="desk"] .areaHead h1{font-size:23px;letter-spacing:-.015em}
+body[data-area="desk"] .areaHead .hint{font-size:13px}
+.dkLead{margin:0 0 14px;font-size:16px;max-width:75ch}
+.dkCols{display:grid;grid-template-columns:minmax(0,1fr) minmax(290px,370px);gap:28px;align-items:start}
+.dkCols.even{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media (max-width:1080px){.dkCols,.dkCols.even{grid-template-columns:minmax(0,1fr)}}
+.dkChips{margin-bottom:16px}
+.dkGroup{margin:0 0 24px}
+.dkGroup>h2,.dkCard>h2{margin:0 0 9px;font-size:15.5px}
+.dkGroup>h2 .hint{font-weight:400;font-size:12.5px;color:var(--muted)}
+.dkGroup.now>h2{color:var(--danger)}
+.dkList,.dkPeople,.dkAhead,.dkQuotes,.dkPlain,.dkSteps,.dkTicks,.dkSaved,.dkAnswers,.dkMatch{list-style:none;margin:0;padding:0}
+.dkList{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.dkRow{display:grid;grid-template-columns:26px minmax(0,1fr) auto;gap:12px;padding:12px 14px;align-items:start}
+.dkRow+.dkRow{border-top:1px solid var(--line)}
+.dkRow.picked{background:var(--edit-soft)}
+.dkMark{color:var(--muted);padding-top:1px}
+.dkText{min-width:0}
+.dkText>b{font-weight:600;overflow-wrap:anywhere}
+.dkText p{margin:2px 0 0;color:var(--muted);font-size:13.5px;line-height:1.5;overflow-wrap:anywhere}
+.dkText details{margin-top:5px;font-size:13px}
+.dkText summary,.dkFind summary,.dkPerson summary{cursor:pointer;color:var(--edit);font-size:13px}
+.dkCourse{display:inline-block;padding:0 7px;border-radius:5px;background:var(--zone-soft);color:var(--ink);font-size:12px;font-weight:500;line-height:19px}
+.dkActs{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+@media (max-width:640px){.dkRow{grid-template-columns:26px minmax(0,1fr)}.dkActs{grid-column:2;justify-content:flex-start}}
+.dkTick{width:21px;height:21px;margin-top:1px;padding:0;border:1.5px solid var(--muted);border-radius:6px;background:var(--panel);cursor:pointer;display:grid;place-items:center}
+.dkTick::after{content:"";width:10px;height:5px;border:solid transparent;border-width:0 0 2px 2px;transform:rotate(-45deg) translate(1px,-1px)}
+button.dkTick:hover,button.dkTick:focus-visible{border-color:var(--accent);background:var(--accent-soft)}
+button.dkTick:hover::after,.dkTick.on::after{border-color:var(--accent)}
+.dkLater{position:relative}
+.dkLater summary{list-style:none}
+.dkLater summary::-webkit-details-marker{display:none}
+.dkMenu{position:absolute;right:0;top:calc(100% + 4px);z-index:20;display:flex;flex-direction:column;min-width:150px;padding:4px;background:var(--panel);border:1px solid var(--rule);border-radius:8px;box-shadow:0 8px 28px rgba(0,0,0,.2)}
+.dkMenu button{padding:7px 10px;border:0;border-radius:5px;background:none;text-align:left;font-size:13px;cursor:pointer}
+.dkMenu button:hover,.dkMenu button:focus-visible{background:var(--edit-soft)}
+.dkOff{margin:0 0 22px;font-size:13.5px}
+.dkOff>summary{cursor:pointer;color:var(--muted);margin-bottom:8px}
+.dkSide{display:flex;flex-direction:column;gap:16px;min-width:0}
+.dkCard{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:15px 17px;margin-bottom:16px;min-width:0}
+.dkSide .dkCard{margin:0}
+.dkCard p{margin:0 0 10px}
+.dkCard h3,.dkGroup h3{margin:13px 0 4px;font-size:13px}
+.dkCard .hint,.dkLead .hint,.dkField .hint,body[data-area="desk"] #areaBody>.hint{color:var(--muted);font-size:13px}
+.dkFirst{max-width:66ch;padding:22px 24px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius)}
+.dkFirst h2{margin:0 0 8px;font-size:18px}
+
+.dkAhead li{padding:4px 0;font-size:13.5px;line-height:1.35}
+.dkAhead small,.dkTable small,.dkTicks small{display:block;color:var(--muted);font-size:12px;font-weight:400}
+.dkAhead a,.dkTable td a{color:var(--ink);text-decoration-color:var(--rule);text-underline-offset:2px}
+.dkAhead a{text-decoration:none}.dkAhead a:hover{text-decoration:underline}
+.dkAhead li.duty a{font-weight:600}
+.dkQuotes li{padding:7px 0;border-bottom:1px solid var(--line);font-size:13px;line-height:1.5}
+.dkQuotes li:last-child{border:0}
+.dkQuotes a{font-weight:600}
+.dkPlain li{padding:3px 0;font-size:13.5px}
+.dkNote{font-style:italic}
+.dkPre{white-space:pre-line}
+.dkWarn{padding:9px 12px;border-radius:7px;background:var(--warn-soft);color:var(--warn);font-size:13.5px;max-width:90ch}
+.dkBad{margin:4px 0;color:var(--danger);font-size:13px}
+.dkBad:empty{display:none}
+.dkNil{color:var(--muted);opacity:.65}
+
+.dkScroll{overflow-x:auto;margin-bottom:14px}
+.dkTable{font-size:13.5px}
+.dkTable th{text-transform:none;letter-spacing:0;font-size:12.5px;white-space:nowrap}
+.dkTable td,.dkTable tbody th{vertical-align:top;font-size:13.5px;color:var(--ink)}
+.dkTable tbody tr{cursor:default}
+.dkTable .num{text-align:right;font:13.5px var(--sans);font-variant-numeric:tabular-nums;white-space:nowrap}
+.dkTable thead .num{font-size:12.5px;font-weight:600}
+.dkTable.tight{border:0;border-radius:0}
+.dkTable.tight th,.dkTable.tight td{padding:7px 5px;font-size:13px}
+.dkTable.tight th:first-child,.dkTable.tight td:first-child{padding-left:0}
+.dkTable.tight thead .num{font-size:11.5px;white-space:normal}
+.dkTable tr.gap{background:var(--warn-soft)}
+.dkTable tr[hidden]{display:none}
+.dkDiff{color:var(--danger)}
+.dkFlag{display:block;font-size:12.5px;color:var(--warn)}
+.dkTable select{max-width:100%;padding:4px 6px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}
+.dkSpread{border:0;margin-bottom:12px}
+.dkSpread th,.dkSpread td{border:0;padding:3px 6px 3px 0;font-size:13px;color:var(--ink);text-transform:none}
+.dkSpread tr:hover{background:none}
+.dkSpread td:nth-child(2){width:100%}
+.dkSpread .bar{display:block;height:12px;min-width:1px;border-radius:0 4px 4px 0;background:var(--edit)}
+.dkTools{display:flex;gap:10px;align-items:center;margin-bottom:10px}
+
+.dkForm{display:flex;flex-direction:column;gap:12px}
+.dkField{min-width:0;flex:1}
+.dkField label,.dkForm legend,.dkTools label{display:block;margin-bottom:4px;font-size:13px;font-weight:600}
+.dkTools label{margin:0}
+.dkField .hint{margin:4px 0 0;font-size:12.5px}
+.dkField input:not([type=checkbox]),.dkField select,.dkField textarea,.dkTools input,.dkTicks input[type=date],.drSubject,.drBody,.dkMatch select{
+  width:100%;padding:8px 10px;border:1px solid var(--rule);border-radius:7px;background:var(--panel);color:var(--ink);font-size:14px;line-height:1.45}
+.dkField textarea,.drBody{resize:vertical;font-family:var(--sans)}
+.dkField textarea.dkMono{font:12.5px/1.45 var(--mono)}
+.dkTools input{width:260px}
+.dkPair{display:flex;gap:12px;flex-wrap:wrap}
+.dkPair .dkField{flex:1 1 140px}
+.dkForm fieldset{margin:0;padding:0;border:0;display:flex;flex-direction:column;gap:5px}
+.dkForm fieldset label,.dkCheck{display:block;font-size:14px;font-weight:400}
+.dkForm .dkPick{max-height:220px;overflow-y:auto;border:1px solid var(--line);border-radius:7px;padding:10px 12px}
+.dkUnit{display:flex;align-items:center;gap:8px;font-size:14px}
+.dkField .dkUnit input{width:84px}
+.dkSettings{max-width:680px}
+.dkSettings .dkCard{margin:0;display:flex;flex-direction:column;gap:12px}
+.dkSettings .dkCard>*{margin:0}
+.dkSettings+.dkSettings{margin-top:18px}
+body[data-area="desk"] .row{display:flex;gap:9px;align-items:flex-end;flex-wrap:wrap;margin-top:6px}
+.modal .dkAll{display:block;margin:10px 0 6px;font-size:13.5px}
+.dkTicks{max-height:48vh;overflow-y:auto;border:1px solid var(--line);border-radius:7px}
+.dkTicks li{display:grid;grid-template-columns:18px minmax(0,1fr) 150px;gap:10px;align-items:start;padding:8px 11px;font-size:13.5px}
+.dkTicks li+li{border-top:1px solid var(--line)}
+.dkTicks input[type=checkbox]{margin-top:4px}
+.dkTicks input[type=date]{padding:5px 7px;font-size:13px}
+
+.dkPerson{display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:12px;padding:14px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:9px}
+.dkPerson h2{margin:0 0 2px;font-size:15.5px}
+.dkPerson h2 a{color:var(--ink)}
+.dkPerson p{margin:0 0 5px;color:var(--muted);font-size:13.5px}
+.dkPerson .dkActs{align-self:start;flex-direction:column;align-items:stretch}
+.dkPerson{align-items:start}
+.dkPerson input[type=checkbox]{margin-top:6px}
+.drSubject{margin:8px 0 6px}
+.dkBar{position:sticky;bottom:0;display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:11px 14px;background:var(--panel);border:1px solid var(--rule);border-radius:var(--radius);box-shadow:0 -4px 18px rgba(0,0,0,.08)}
+.dkBar[hidden]{display:none}
+@media (max-width:640px){.dkPerson{grid-template-columns:20px minmax(0,1fr)}.dkPerson .dkActs{grid-column:2;flex-direction:row}}
+.dkVerdict{padding:10px 12px;border-radius:7px;font-weight:550}
+.dkVerdict.ok{background:var(--accent-soft);color:var(--accent)}
+.dkVerdict.no{background:var(--warn-soft);color:var(--warn)}
+.dkFacts{display:grid;grid-template-columns:auto 1fr;gap:4px 14px;margin:0 0 10px;font-size:14px}
+.dkFacts dt{color:var(--muted)}.dkFacts dd{margin:0}
+.dkSaved li{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-bottom:1px solid var(--line)}
+.dkSaved li:last-child{border:0}
+.dkSaved p{margin:1px 0 0;font-size:13px;color:var(--muted)}
+.dkFind{padding:13px 16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);margin-bottom:9px}
+.dkFind.flag{border-color:var(--warn)}
+.dkFind h3{margin:0 0 3px;font-size:14.5px}
+.dkFind p{margin:0 0 6px;color:var(--muted);font-size:13.5px;max-width:85ch}
+.dkFind .dkWarn{color:var(--warn)}
+.dkNames{line-height:1.7}
+.dkNames a{color:var(--ink)}
+.dkAnswers li{padding:3px 0;font-size:13.5px}
+.dkAnswers .num{display:inline-block;width:2.2em;text-align:right;margin-right:7px;color:var(--muted);font-variant-numeric:tabular-nums}
+.dkAnswers .right{font-weight:600}
+.dkMatch li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:center;padding:5px 0;font-size:13.5px}
+.hubDesk{margin-bottom:22px}
+.hubDesk:empty,.hubDesk .dkCourse{display:none}
+#ibSaved label{font-size:12.5px;color:var(--muted)}
+#ibSaved select{padding:5px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink);font-size:12.5px;max-width:170px}
+.stWatchAdd select{padding:7px 9px;border:1px solid var(--line);border-radius:var(--radius);background:var(--panel);color:var(--ink)}
+#stTouch:empty{display:none}

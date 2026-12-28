@@ -47,7 +47,7 @@ def _snap(req) -> dict:
         raise HTTPError(400, "That isn't a course.")
     snap = sweep.course(req.app, cid)
     if snap is None:
-        raise HTTPError(409, "This course hasn't been read from Canvas yet. Press Refresh first.")
+        raise HTTPError(409, "This course hasn't been read from Canvas yet. Press Read again.")
     return snap
 
 
@@ -178,7 +178,7 @@ def jump(req):
     for c in app.courses(False):
         if not c.get("excluded"):
             rows.append({"kind": "course", "label": c.get("title") or c.get("name"), "hint": c.get("term_label") or "",
-                         "href": f"#/course/{c['id']}"})
+                         "href": f"#/c/{c['id']}"})
     people: dict[str, dict] = {}
     for s in sweep.everything(app):
         for uid, p in s["students"].items():
@@ -186,7 +186,7 @@ def jump(req):
             people[uid]["hint"].append(s["title"])
         for a in s["assignments"]:
             rows.append({"kind": "assignment", "label": a["name"], "hint": s["title"],
-                         "href": f"#/course/{s['id']}/a/{a['id']}"})
+                         "href": f"#/c/{s['id']}/a/{a['id']}"})
     rows += [{**p, "hint": ", ".join(p["hint"])} for p in people.values()]
     return {"rows": rows}
 
@@ -572,7 +572,7 @@ def gradebook_csv(req):
 def gradebooks(req):
     snaps = sweep.everything(req.app)
     if not snaps:
-        raise HTTPError(409, "Nothing has been read from Canvas yet. Press Refresh first.")
+        raise HTTPError(409, "Nothing has been read from Canvas yet. Press Read again.")
     day = now_utc().astimezone().date().isoformat()
     return _save(req.app, f"{(snaps[0]['term'] or 'term').replace(' ', '-')}-all-{day}.zip", finals.backup_zip(snaps))
 

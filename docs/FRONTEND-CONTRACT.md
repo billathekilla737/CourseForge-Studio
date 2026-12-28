@@ -12,6 +12,9 @@ js/components.js    renderGateway, AltGrid, tabs, needCards, emptyState, renderL
 js/grade.js         the grader (formerly app.js), unchanged apart from two crumb hrefs
 js/hub.js           the course hub
 js/a11y.js  js/docs.js  js/pdf.js  js/content.js  js/courseops.js  js/assistant.js
+js/desk.js          Today, Paperwork, Reach out, Extensions, Announce, Settings
+js/deskcourse.js    the desk's screens for one course
+js/shell.js         the side menu, Ctrl+K, the practice notice
 js/boot.js          boot();
 viewer.js           (module)
 ```
@@ -32,6 +35,7 @@ viewer.js           (module)
 | `crumbs([{label, href}])` | breadcrumbs |
 | `showView(which)` | `picker` `schedule` `work` `hub` `area`; hides the rest, stops pollers, sets `body.dataset.area` |
 | `registerArea({id, label, zone, open, badge})` | register an area (see below) |
+| `registerPage({id, label, open})` | register a page that belongs to no one course, at `#/<id>`; `open(parts)` gets what follows |
 | `onLeave(fn)` | run `fn` when the user leaves the current view (stop your poller here) |
 | `pageGuard()` | returns a function that is true while this page is still the one on the screen |
 | `parkModal()` | lifts the open dialog out and returns the function that puts it back, typing and all |
@@ -45,7 +49,7 @@ viewer.js           (module)
   'use strict';
   function openPdf(courseId, rest) {
     showView('area');                    // mounts #viewArea and the area bar
-    crumbs([{ label: 'Courses', href: '#/' }, { label: S.course?.name || 'Course', href: '#/c/' + courseId }, { label: 'Accessibility' }]);
+    crumbs([{ label: 'Courses', href: '#/courses' }, { label: S.course?.name || 'Course', href: '#/c/' + courseId }, { label: 'Accessibility' }]);
     $('#headerActions').innerHTML = '<button class="btn" id="pdfRefresh">Refresh</button>';
     areaHead('PDF files', 'Fix, describe, prove, upload.');
     areaTabs([...]);                     // optional sub-tabs, see components.js

@@ -24,7 +24,7 @@ import re
 from collections import Counter
 
 from . import restyle
-from .workdir import kind_label, strip_theme
+from .workdir import UNPUBLISHED_QUIZ, kind_label, strip_theme
 
 # The inside may not cross a paragraph or close the emphasis early. Without that,
 # <p><strong>Note:</strong> read this</p> matched all the way down to the next
@@ -277,6 +277,8 @@ def scan_course(client, course_id, options: dict | None = None, log=None) -> dic
                     item["would_change"] = new != strip_theme(body)
                     item["before"] = strip_theme(body)
                     item["after"] = new
+                    if entry["kind"] == "quiz" and entry.get("published") is False:
+                        item["skipped_reason"] = UNPUBLISHED_QUIZ
                     item["remaining"] = len(hits(new))
         items.append(item)
         if log:

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from .. import htmlclean, ledger
@@ -78,6 +79,19 @@ def _locked_job(req, cid: str, kind: str, fn):
     return req.job(kind, job)
 
 
+@contextmanager
+def _hold(cid: str):
+    """The same claim, for a batch that takes the courses one at a time."""
+    try:
+        _claim(cid)
+    except HTTPError as exc:
+        raise RuntimeError(str(exc)) from None
+    try:
+        yield
+    finally:
+        _release(cid)
+
+
 def _ago(iso: str | None) -> str:
     if not iso:
         return ""
@@ -121,7 +135,7 @@ def build_state(app, cid: str) -> dict:
     pushed_keys: set[str] = set()
     if (last_push and manifest and last_push.get("dumped_at") == manifest.get("dumped_at")
             and not last_push.get("restored_at")):
-        pushed_keys = set(last_push.get("keys") or [])
+        pushed_keys = set(last_push.get("pushed_keys") or last_push.get("keys") or [])
     with _BUSY_LOCK:
         busy = cid in _BUSY
 
@@ -382,7 +396,8 @@ def push_(req):
                           % (result["phrase"], result["look"]),
                           url="%s/courses/%s/pages" % (_base_url(app), cid),
                           count=result["written_count"], kind="a11y.push",
-                          undo={"route": "/a11y/%s/html/restore" % cid, "body": {}})
+                          undo={"route": "/a11y/%s/html/restore" % cid,
+                                "body": {"apply": True, "stamp": result["stamp"]}})
         log("done: %d written, %d error(s), %d live check(s) failed"
             % (result["written_count"], len(result["errors"]), result["live_fails"]), 3, 3)
         result["state"] = build_state(app, cid)
@@ -395,14 +410,19 @@ def restore(req):
     cid = req.params["cid"]
     app = req.app
     wd = _wd(app, cid)
+    stamp = str((req.body or {}).get("stamp") or "")
+    overwrite = [str(k) for k in (req.body or {}).get("overwrite") or []]
     try:
-        p = push.restore_plan(wd)
+        p = push.restore_plan(wd, stamp)
     except push.PushRefused as exc:
         raise HTTPError(409, str(exc))
     # Writing has to be asked for in so many words; a body with only a
     # token in it is not a request to restore.
     if not (req.body or {}).get("apply", False):
         return {"dry_run": True, "plan": p}
+    if overwrite:
+        p["rows"] = [r for r in p["rows"] if r["key"] in overwrite]
+        p["phrase"] = "%d item%s edited since" % (len(p["rows"]), "" if len(p["rows"]) == 1 else "s")
     if not p["rows"]:
         raise HTTPError(409, "Nothing to restore: no usable originals from the last push.")
 
@@ -410,13 +430,17 @@ def restore(req):
         label = _label(app, cid, load_manifest(wd))
         app._gate("a11y.restore",
                   {"course_id": str(cid), "keys": sorted(r["key"] for r in p["rows"]),
-                   "pushed_at": p.get("pushed_at")},
-                  push.restore_sentence(p, label), req.confirm,
+                   "pushed_at": p.get("pushed_at"), "overwrite": sorted(overwrite)},
+                  push.restore_sentence(p, label) if not overwrite else
+                  "Put back the previous version of %d item%s in %s that %s edited after the "
+                  "restyle. Those edits are lost." % (len(p["rows"]),
+                      "" if len(p["rows"]) == 1 else "s", label,
+                      "was" if len(p["rows"]) == 1 else "were"), req.confirm,
                   detail=json.dumps([{"label": r["label"], "from": r["from"], "to": r["to"]}
                                      for r in p["rows"]]),
                   what="restoring course content")
         log("putting back %s" % p["phrase"], 0, len(p["rows"]))
-        result = push.restore(app.content, cid, wd, log)
+        result = push.restore(app.content, cid, wd, log, stamp=p["stamp"], overwrite=overwrite)
         if result["written_count"]:
             ledger.record(app.course_dir(cid), AREA,
                           "Put back the previous bodies of %s (undo of the restyle pushed %s)"
@@ -579,7 +603,7 @@ def batch_run(req):
                   what="batch restyling")
 
     def job(log):
-        return batch.run(app, course_ids, look=look, apply=apply, log=log,
+        return batch.run(app, course_ids, look=look, apply=apply, log=log, hold=_hold,
                          gate=gate if apply else None)
     return req.job("a11y.batch", job)
 

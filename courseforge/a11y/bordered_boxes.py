@@ -27,7 +27,7 @@ import re
 from collections import Counter
 
 from . import restyle
-from .workdir import describe_counts, kind_label, strip_theme
+from .workdir import UNPUBLISHED_QUIZ, describe_counts, kind_label, strip_theme
 
 SPAN = re.compile(r'<span([^>]*)style="([^"]*)"([^>]*)>', re.I)
 SPAN_EDGE = re.compile(r"<span\b|</span\s*>", re.I)
@@ -148,6 +148,8 @@ def scan_course(client, course_id, color: str | None = None, log=None) -> dict:
                 "would_change": after != before, "skipped_reason": ""}
         if note:
             item["skipped_reason"] = note
+        elif row["kind"] == "quiz" and row.get("published") is False:
+            item["skipped_reason"] = UNPUBLISHED_QUIZ
         elif not restyle.same_reader_text(before, after):
             item["skipped_reason"] = "visible text would change; left alone"
         (skipped if item["skipped_reason"] else items).append(item)

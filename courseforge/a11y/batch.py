@@ -3,7 +3,7 @@ courses in one go (a port of Batch-Remediate.ps1): the curriculum designer's
 actual job.
 
 Posture: every course is fetched, restyled and verified first, with nothing
-written. A course whose verify fails is skipped entirely. Only then, and only
+written. An item whose verify fails is left out of the push. Only then, and only
 with apply, does one confirm gate cover the whole batch, and every course is
 pushed with the same guards as a single push. One summary lands in
 data/batch/batch-summary.json.
@@ -15,6 +15,7 @@ server's App satisfies it; the CLI builds a small stand-in.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,10 +25,6 @@ from .workdir import (LOOKS, course_label, load_fixes, load_manifest,
                       load_report, now_iso, workdir)
 
 FRESH_S = 20 * 60      # a passing verify this recent is reused on the confirm retry
-
-
-class BatchSkip(Exception):
-    pass
 
 
 def _data_root(ctx) -> Path:
@@ -67,7 +64,7 @@ def _fresh(wd, look) -> bool:
     """A recent dump already restyled with this look and verified clean. Used
     so the second pass (with the confirm token) does not refetch everything."""
     m = load_manifest(wd)
-    if not m or m.get("look") != look or m.get("verify_fails") not in (0,):
+    if not m or m.get("look") != look or m.get("verify_fails") is None:
         return False
     if load_report(wd) is None:
         return False
@@ -83,9 +80,12 @@ def _log(log, message, done=None, total=None):
 
 
 def run(ctx, course_ids, look: str = "clean", apply: bool = False, log=None,
-        gate=None, stop_on_error: bool = False) -> dict:
+        gate=None, stop_on_error: bool = False, hold=None) -> dict:
     """gate(payload, sentence, detail) is called once before the first write
-    when `apply` is set; the route wraps app._gate, the CLI wraps confirm_apply."""
+    when `apply` is set; the route wraps app._gate, the CLI wraps confirm_apply.
+    hold(cid) claims a course's folder while it is being worked on, and raises
+    when another job has it."""
+    hold = hold or (lambda _cid: nullcontext())
     if look not in LOOKS:
         raise ValueError("unknown look %r" % (look,))
     course_ids = [str(c).strip() for c in course_ids if str(c).strip()]
@@ -101,17 +101,18 @@ def run(ctx, course_ids, look: str = "clean", apply: bool = False, log=None,
         try:
             wd = workdir(ctx.course_dir(cid))
             label = course_label(ctx, cid)
-            if _fresh(wd, look):
-                _log(log, "course %s: reusing the verified restyle from a moment ago" % cid, n, total)
-                v = {"fails": 0}
-            else:
-                _log(log, "course %s: fetching" % cid, n, total)
-                dump.dump(ctx.content, cid, wd, course_label=label,
-                          base_url=getattr(ctx.cfg, "base_url", ""))
-                _log(log, "course %s: restyling (%s look)" % (cid, look), n, total)
-                restyle.transform(wd, look)
-                _log(log, "course %s: verifying" % cid, n, total)
-                v = restyle.verify(wd)
+            with hold(cid):
+                if _fresh(wd, look):
+                    _log(log, "course %s: reusing the verified restyle from a moment ago" % cid, n, total)
+                    v = {"fails": load_manifest(wd)["verify_fails"]}
+                else:
+                    _log(log, "course %s: fetching" % cid, n, total)
+                    dump.dump(ctx.content, cid, wd, course_label=label,
+                              base_url=getattr(ctx.cfg, "base_url", ""))
+                    _log(log, "course %s: restyling (%s look)" % (cid, look), n, total)
+                    restyle.transform(wd, look)
+                    _log(log, "course %s: verifying" % cid, n, total)
+                    v = restyle.verify(wd)
             m = load_manifest(wd) or {}
             row["name"] = m.get("course_label") or label
             row["items"] = len(m.get("items", []))
@@ -125,11 +126,11 @@ def run(ctx, course_ids, look: str = "clean", apply: bool = False, log=None,
                     row["skipped"] += 1
                 row["fills"] += int(it.get("fills_added") or 0)
             row["verify"] = "PASS" if v["fails"] == 0 else "FAIL(%d)" % v["fails"]
-            if v["fails"]:
-                raise BatchSkip("verify failed; push skipped")
             p = push.plan(wd, exclude=load_fixes(wd).get("excluded"))
             plans[cid] = p
             row["push"] = "would write %d" % p["count"]
+            if v["fails"]:
+                row["push"] += ", %d held back" % v["fails"]
             row["plan_count"] = p["count"]
             row["phrase"] = p["phrase"]
         except Exception as exc:  # noqa: BLE001
@@ -164,18 +165,21 @@ def run(ctx, course_ids, look: str = "clean", apply: bool = False, log=None,
                 wd = workdir(ctx.course_dir(cid))
                 try:
                     _log(log, "course %s: pushing %s" % (cid, p["phrase"]))
-                    result = push.push(ctx.content, cid, wd, log=log,
-                                       exclude=load_fixes(wd).get("excluded"))
+                    with hold(cid):
+                        result = push.push(ctx.content, cid, wd, log=log,
+                                           exclude=load_fixes(wd).get("excluded"))
                     row["push"] = "WRITTEN %d" % result["written_count"]
                     if result["errors"] or result["live_fails"]:
                         row["push"] += " (%d error(s), %d live check(s) failed)" % (
                             len(result["errors"]), result["live_fails"])
-                    ledger.record(ctx.course_dir(cid), "a11y",
-                                  "Replaced the bodies of %s with restyled versions (%s look), "
-                                  "as part of a batch run" % (result["phrase"], look),
-                                  url="%s/courses/%s/pages" % (getattr(ctx.cfg, "base_url", ""), cid),
-                                  count=result["written_count"], kind="a11y.push",
-                                  undo={"route": "/a11y/%s/html/restore" % cid, "body": {}})
+                    if result["written_count"]:
+                        ledger.record(ctx.course_dir(cid), "a11y",
+                                      "Replaced the bodies of %s with restyled versions (%s look), "
+                                      "as part of a batch run" % (result["phrase"], look),
+                                      url="%s/courses/%s/pages" % (getattr(ctx.cfg, "base_url", ""), cid),
+                                      count=result["written_count"], kind="a11y.push",
+                                      undo={"route": "/a11y/%s/html/restore" % cid,
+                                                  "body": {"apply": True, "stamp": result["stamp"]}})
                 except Exception as exc:  # noqa: BLE001
                     row["error"] = str(exc)[:400]
                     row["push"] = "FAILED"

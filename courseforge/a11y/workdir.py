@@ -150,6 +150,12 @@ def save_fixes(wd, fixes: dict) -> None:
     _write_json(Path(wd) / "fixes.json", fixes)
 
 
+# Canvas answers a GET with an unpublished quiz's last published text, so what
+# is stored now cannot be read and might be newer (canvas-api-gotchas 3).
+UNPUBLISHED_QUIZ = ("unpublished quiz: Canvas answers with its last published text, so a newer "
+                    "description could be written over")
+
+
 def load_push_result(wd) -> dict | None:
     return _read_json(Path(wd) / "push-result.json")
 

@@ -319,8 +319,8 @@
     const fixes = report.fixes || {};
     const sources = fixes.sources || {};
     /* One object for what this file's fixes now are. Every control writes into
-       it and the save sends it whole, because the server replaces each map
-       with what it is given rather than merging key by key. */
+       it and the save sends it whole. null clears an entry; one that is not
+       sent is left as it is, since Claude may have written it meanwhile. */
     const edit = {
       alts: { ...(fixes.alts || {}) },
       titles: { ...(fixes.titles || {}) },
@@ -356,8 +356,10 @@
     AltGrid($('#docsAlt'), images, {
       title: report.meta && report.meta.display_name,
       onChange: (item, patch) => {
-        if ('decorative' in patch) alts[item.key] = patch.decorative ? '' : (item.alt || '');
-        else alts[item.key] = item.alt || '';
+        /* '' means decorative, which hides the picture from a screen reader. A
+           box that was only emptied is null: not described yet. */
+        const said = (item.alt || '').trim() ? item.alt : null;
+        alts[item.key] = 'decorative' in patch && patch.decorative ? '' : said;
         save();
       },
     });

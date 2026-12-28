@@ -27,10 +27,13 @@ student data.
 """
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
 import shutil
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -68,6 +71,10 @@ class Adapter:
 
     def changes(self, report: dict | None, fixes: dict | None) -> list[str]:
         """Plain phrases for the dry-run row: '3 alt texts', '1 slide title'."""
+        return []
+
+    def landed(self, applied: dict) -> list[str]:
+        """What applying did, when that says more than what was asked for."""
         return []
 
 
@@ -209,6 +216,17 @@ class _MapAdapter(Adapter):
         return out
 
 
+def _never_matched(r: dict) -> dict:
+    """A replacement that found nothing is not a file that was fixed."""
+    lost = r.get("unmatched_mappings") or []
+    if lost:
+        r["ok"] = False
+        r["problems"] = list(r.get("problems") or []) + [
+            "never found in this file, so nothing was changed for: "
+            + ", ".join(repr(x) for x in lost[:6])]
+    return r
+
+
 class PdfTextAdapter(_MapAdapter):
     module = "pdf_text"
 
@@ -249,7 +267,15 @@ class PdfTextAdapter(_MapAdapter):
         elif not r.get("ok"):
             result["ok"] = False
             result["problems"] += r.get("problems", [])
+        else:
+            _never_matched(r)
+            result["ok"] = r["ok"]
+            result["problems"] += r.get("problems", [])
         return result
+
+    def landed(self, applied):
+        pages = ((applied or {}).get("replace") or {}).get("per_page") or {}
+        return ["page %s: %d" % (k, v) for k, v in list(pages.items())[:20]]
 
     def verify(self, original, fixed, fixes, options):
         fixes = normalize_map(fixes)
@@ -271,11 +297,11 @@ class OfficeTextAdapter(_MapAdapter):
         r.setdefault("problems", [])
         if r.get("refused"):
             r["problems"].append(r.get("reason", "unsupported file"))
-        return r
+        return _never_matched(r)
 
     def verify(self, original, fixed, fixes, options):
         fixes = normalize_map(fixes)
-        r = self._mod().verify_file(str(fixed), fixes.get("map") or [])
+        r = self._mod().verify_file(str(fixed), fixes.get("map") or [], original=str(original))
         return {"ok": r["ok"], "checks": {"zip_ok": r["zip_ok"],
                                           "text_replaced": not any(r["residual"].values())},
                 "problems": r["problems"], "residual": r["residual"]}
@@ -677,10 +703,47 @@ def scan_item(app, cid, kind: Kind, it: Item, options: dict | None = None, log=Q
     return report
 
 
+class Busy(RuntimeError):
+    """Another job has this course's files."""
+
+
+_AT_WORK: set[tuple[str, str]] = set()
+
+
+@contextmanager
+def alone(cid, kind: Kind):
+    """One job at a time on a course's files of one kind, whichever screen it
+    came from. A fetch under an upload moves the files it is sending."""
+    key = (str(cid), kind.id)
+    with _FIXES_GUARD:
+        if key in _AT_WORK:
+            raise Busy(f"Another job is still working on this course's {kind.plural}. "
+                       "Wait for it to finish, then try again.")
+        _AT_WORK.add(key)
+    try:
+        yield
+    finally:
+        with _FIXES_GUARD:
+            _AT_WORK.discard(key)
+
+
+def _alone(fn):
+    @functools.wraps(fn)
+    def run(app, cid, kind, *args, **kwargs):
+        with alone(cid, kind):
+            return fn(app, cid, kind, *args, **kwargs)
+    return run
+
+
+_FIXES_LOCKS: dict[str, threading.Lock] = {}
+_FIXES_GUARD = threading.Lock()
+
+
 def current_pattern(app, cid, kind: Kind) -> str:
     return (read_json(kind_dir(app, cid, kind) / "pattern.json", {}) or {}).get("pattern", "")
 
 
+@_alone
 def set_pattern(app, cid, kind: Kind, pattern: str, log=QUIET) -> dict:
     """Remember the regex for this kind and rescan every fetched file with it."""
     if not kind.needs_pattern:
@@ -698,6 +761,7 @@ def set_pattern(app, cid, kind: Kind, pattern: str, log=QUIET) -> dict:
     return {"pattern": pattern, "scanned": scanned}
 
 
+@_alone
 def fetch(app, cid, kind: Kind, file_ids=None, pattern: str | None = None,
           log=QUIET, refresh_list: bool = True) -> dict:
     """Download the originals (once) and scan them."""
@@ -777,6 +841,13 @@ def write_triage(app, cid, kind: Kind) -> list[dict]:
     return rows
 
 
+def fixes_lock(path) -> threading.Lock:
+    """One per file: a person saving and a describe job finishing both read
+    the fixes, change them and write them back."""
+    with _FIXES_GUARD:
+        return _FIXES_LOCKS.setdefault(str(path), threading.Lock())
+
+
 def save_fixes(app, cid, kind: Kind, file_id, incoming: dict) -> dict:
     """Store a person's edits. Any alt or title that differs from what was saved
     before is marked as written by a human, so a later describe run leaves it."""
@@ -787,13 +858,13 @@ def save_fixes(app, cid, kind: Kind, file_id, incoming: dict) -> dict:
         raise FileNotFoundError(f"file {file_id} is not in the {kind.label} list; refresh the list first")
     if not it.original.is_file():
         raise FileNotFoundError(f"{it.meta.get('display_name')} has not been fetched yet")
-    current = it.fixes or {}
-    if kind.fixes_name == "map.json":
-        fixes = normalize_map(incoming)
-        fixes["saved_at"] = now_iso()
-    else:
-        fixes = _merge_human(current, incoming or {})
-    write_json(it.fixes_path, fixes)
+    with fixes_lock(it.fixes_path):
+        if kind.fixes_name == "map.json":
+            fixes = normalize_map(incoming)
+            fixes["saved_at"] = now_iso()
+        else:
+            fixes = _merge_human(read_json(it.fixes_path) or {}, incoming or {})
+        write_json(it.fixes_path, fixes)
     it.fixes = fixes
     return {"file_id": it.id, "fixes": fixes, "state": it.state(), "row": it.row()}
 
@@ -806,10 +877,13 @@ def _merge_human(current: dict, incoming: dict) -> dict:
             continue
         old = current.get(field_name) or {}
         sources = dict(current.get(src_name) or {})
-        merged = {}
+        # A key the page does not send was written after the page was drawn.
+        # None is how it says "clear this one".
+        merged = dict(old)
         for k, v in new.items():
             if v is None:
                 sources.pop(k, None)
+                merged.pop(k, None)
                 continue
             merged[k] = v
             if k not in old or old.get(k) != v:
@@ -879,7 +953,8 @@ def plan(app, cid, kind: Kind, file_ids=None, options: dict | None = None, log=Q
             "file_id": it.id, "name": name, "folder": it.meta.get("folder") or "",
             "folder_id": it.meta.get("folder_id"),
             "from": res.get("original_size"), "to": res.get("fixed_size"),
-            "changes": kind.adapter.changes(it.report, it.fixes),
+            "changes": kind.adapter.changes(it.report, it.fixes)
+            + kind.adapter.landed(res.get("applied") or {}),
             "ok": res["ok"], "checks": res.get("checks", {}), "problems": res.get("problems", []),
             "remaining_hard": res.get("remaining_hard"),
             "already_pushed": bool(it.push and it.push.get("fixes_sha") == it.fixes_sha),
@@ -946,6 +1021,7 @@ def push_sentence(app, cid, kind: Kind, n: int) -> str:
     return f"Upload {what} in {name}. {tail}"
 
 
+@_alone
 def push(app, cid, kind: Kind, file_ids=None, apply: bool = False,
          gate: Callable[[dict, str, list], None] | None = None,
          options: dict | None = None, log=QUIET) -> dict:
@@ -984,10 +1060,24 @@ def push(app, cid, kind: Kind, file_ids=None, apply: bool = False,
             resp = app.content.upload_course_file(cid, name, it.fixed, folder_id=it.meta.get("folder_id"),
                                                   content_type=ct, on_duplicate="overwrite")
         except Exception as exc:  # noqa: BLE001
-            failed.append({"file_id": it.id, "name": name, "error": f"{type(exc).__name__}: {exc}"})
-            log(f"{name}: upload failed: {exc}", n, total)
-            log.item(name, "error", str(exc)[:80], finished=True)
-            continue
+            # Canvas can take the file and then refuse the last step, so what is
+            # in the folder decides whether it went, not the error.
+            landed = _landed(app, cid, it)
+            if landed is None:
+                failed.append({"file_id": it.id, "name": name, "error": f"{type(exc).__name__}: {exc}"})
+                log(f"{name}: upload failed: {exc}", n, total)
+                log.item(name, "error", str(exc)[:80], finished=True)
+                if n == 1 and getattr(exc, "status", None) == 403:
+                    why = ("not tried: Canvas refused the first upload, so this account "
+                           "cannot replace files in this course")
+                    failed += [{"file_id": x["file_id"], "name": x["name"], "error": why}
+                               for x in p["uploads"][1:]]
+                    log("Canvas refused the first upload with 403, so the rest were not tried. "
+                        "This account cannot replace files in this course.", total, total)
+                    break
+                continue
+            log(f"{name}: Canvas reported an error and has the new file all the same", n, total)
+            resp = landed
         rec = {"at": now_iso(), "new_id": (resp or {}).get("id"), "size": it.fixed.stat().st_size,
                "fixes_sha": it.fixes_sha, "folder_id": it.meta.get("folder_id"),
                "display_name": name, "verified_back": None}
@@ -1018,6 +1108,20 @@ def push(app, cid, kind: Kind, file_ids=None, apply: bool = False,
     return p
 
 
+def _landed(app, cid, it: Item) -> dict | None:
+    """Our upload, if it is in Canvas in spite of the error."""
+    try:
+        live = _live(app, cid)
+    except Exception:  # noqa: BLE001
+        return None
+    meta = _fetched_meta(it)
+    f = live.by_place.get(filecheck.place(meta))
+    if (f and str(f.get("id")) not in (str(meta.get("id")), str(meta.get("restored_id")))
+            and f.get("size") == it.fixed.stat().st_size):
+        return f
+    return None
+
+
 def _done_sentence(app, cid, kind: Kind, n: int) -> str:
     what = f"1 {kind.verb} {kind.singular}" if n == 1 else f"{n} {kind.verb} {kind.plural}"
     return f"Uploaded {what} over the originals in {course_name(app, cid)}; the originals are kept on this computer"
@@ -1045,6 +1149,7 @@ def restore_plan(app, cid, kind: Kind, file_ids=None) -> dict:
             "fingerprint": {"course_id": str(cid), "kind": kind.id, "restore": sorted(r["file_id"] for r in rows)}}
 
 
+@_alone
 def restore(app, cid, kind: Kind, file_ids=None, gate=None, log=QUIET) -> dict:
     """Upload the kept originals over the fixed files. Asks first, like push."""
     p = restore_plan(app, cid, kind, file_ids)

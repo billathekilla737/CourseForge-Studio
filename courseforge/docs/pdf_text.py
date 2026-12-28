@@ -72,6 +72,8 @@ import sys
 
 import pymupdf
 
+from .office_text import finder, left_over
+
 # A full page carrying under ~200 chars is a form/scan drawn as vectors or an
 # image: `apply` has almost nothing to match there, so `fill` is the only route.
 # Deliberately generous - this is a NOTE, and a false positive costs nothing.
@@ -181,6 +183,8 @@ def _normalize(mappings):
                 entry["limit"] = int(m["limit"])
             except (TypeError, ValueError):
                 pass
+        if m.get("partial"):
+            entry["partial"] = True
         out.append(entry)
     return out
 
@@ -260,7 +264,7 @@ def verify_file(original, out, mappings):
         except Exception:  # noqa: BLE001
             pages_in = None
     for m in mappings:
-        n = len(re.findall(re.escape(m["find"]), blob, re.I))
+        n = left_over(blob, m)
         # a mapping with an explicit limit is expected to leave the rest behind
         residual[m["find"]] = 0 if m.get("limit") is not None else n
     left = {k: v for k, v in residual.items() if v}
@@ -271,6 +275,58 @@ def verify_file(original, out, mappings):
         problems.append("page count changed (%s to %s)" % (pages_in, pages_out))
     return {"ok": not problems, "opens": True, "pages_same": pages_same,
             "residual": residual, "problems": problems}
+
+
+def _page_chars(page):
+    """(x0, x1, middle height, character) for every letter and digit."""
+    out = []
+    for block in page.get_text("rawdict")["blocks"]:
+        for line in block.get("lines", []):
+            for span in line["spans"]:
+                for ch in span["chars"]:
+                    if ch["c"].isalnum():
+                        x0, y0, x1, y1 = ch["bbox"]
+                        out.append((x0, x1, (y0 + y1) / 2, ch["c"]))
+    return out
+
+
+def _part_of_a_word(chars, rect, find):
+    """Whether a letter touches the match, as in the "ann" of "Planning"."""
+    near = max(0.6, rect.height * 0.06)
+    row = [c for c in chars if rect.y0 <= c[2] <= rect.y1]
+    left = find[:1].isalnum() and any(
+        rect.x0 - near <= x1 <= rect.x0 + near and x0 < rect.x0 - near for x0, x1, _y, _c in row)
+    right = find[-1:].isalnum() and any(
+        rect.x1 - near <= x0 <= rect.x1 + near and x1 > rect.x1 + near for x0, x1, _y, _c in row)
+    return bool(left or right)
+
+
+def _colours(page, rect):
+    """(what is behind the words, a colour that can be read on it)."""
+    try:
+        pix = page.get_pixmap(clip=rect + (-1, -1, 1, 1), alpha=False, colorspace=pymupdf.csRGB)
+        back = tuple(v / 255 for v in pix.color_topusage()[1][:3])
+    except Exception:  # noqa: BLE001
+        return (1, 1, 1), (0, 0, 0)
+    dark = 0.299 * back[0] + 0.587 * back[1] + 0.114 * back[2] < 0.45
+    return back, (1, 1, 1) if dark else (0, 0, 0)
+
+
+def _put_links_back(page, links, mappings):
+    """A redaction takes the link under it along. The words changed, so an
+    address made of the same words changes with them."""
+    have = {(ln.get("uri"), tuple(round(v) for v in ln["from"])) for ln in page.get_links()}
+    for ln in links:
+        if (ln.get("uri"), tuple(round(v) for v in ln["from"])) in have:
+            continue
+        new = {k: v for k, v in ln.items() if k not in ("xref", "id")}
+        if new.get("uri"):
+            for m in mappings:
+                new["uri"] = finder(m).sub(lambda _h, m=m: m["replace"], new["uri"])
+        try:
+            page.insert_link(new)
+        except Exception:  # noqa: BLE001  a kind that cannot be written back
+            pass
 
 
 def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=False,
@@ -290,7 +346,9 @@ def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=F
     replaced = {m["find"]: 0 for m in mappings}
     per_page = {}
     overlaps = []
+    inside = 0
     for pno, page in enumerate(doc, 1):
+        chars = None
         # Two passes. All redaction annots are applied together, so two mappings
         # whose matches OVERLAP (e.g. "39532" nested inside "123 Main St, MS 39532")
         # would each draw into the same pixels and the page ends up with doubled
@@ -303,6 +361,12 @@ def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=F
             for rect in page.search_for(m["find"]):
                 if limit is not None and replaced[m["find"]] >= limit:
                     break
+                if not m.get("partial"):
+                    if chars is None:
+                        chars = _page_chars(page)
+                    if _part_of_a_word(chars, rect, m["find"]):
+                        inside += 1
+                        continue
                 clash = next((p for p in planned if (p[0] & rect).get_area() > 0), None)
                 if clash:
                     overlaps.append({"page": pno, "skipped": m["find"],
@@ -310,13 +374,19 @@ def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=F
                     continue
                 planned.append((rect, m))
                 replaced[m["find"]] += 1
+        links = [ln for ln in page.get_links()
+                 if any(pymupdf.Rect(ln["from"]).intersects(r) for r, _m in planned)]
         for rect, m in planned:
+            back, ink = _colours(page, rect)
             page.add_redact_annot(
                 rect, text=m["replace"], fontname="helv",
-                fontsize=max(6.0, rect.height * 0.72), fill=(1, 1, 1))
+                fontsize=max(6.0, rect.height * 0.72), fill=back, text_color=ink)
         if planned:
             per_page[str(pno)] = len(planned)
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE)
+            _put_links_back(page, links, mappings)
+    if inside:
+        notes.append("%d match(es) inside a longer word were left alone" % inside)
 
     toc_changed = 0
     if update_toc:
@@ -326,7 +396,7 @@ def apply_map(path, mappings, out, set_author=None, set_title=None, update_toc=F
             for lvl, title, pg in toc:
                 nt = title
                 for m in mappings:
-                    nt = re.sub(re.escape(m["find"]), m["replace"], nt, flags=re.I)
+                    nt = finder(m).sub(lambda _h, m=m: m["replace"], nt)
                 if nt != title:
                     toc_changed += 1
                 new_toc.append([lvl, nt, pg])

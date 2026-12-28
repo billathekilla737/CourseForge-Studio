@@ -207,7 +207,8 @@ def run(args, cfg) -> int:
                           % (result["phrase"], result["look"]),
                           url="%s/courses/%s/pages" % (cfg.base_url, cid),
                           count=result["written_count"], kind="a11y.push",
-                          undo={"route": "/a11y/%s/html/restore" % cid, "body": {}})
+                          undo={"route": "/a11y/%s/html/restore" % cid,
+                                "body": {"apply": True, "stamp": result["stamp"]}})
         print("\nPUSH COMPLETE: %d written, %d error(s), %d live check(s) failed."
               % (result["written_count"], len(result["errors"]), result["live_fails"]))
         for rec in result["live"]:
@@ -244,6 +245,8 @@ def run(args, cfg) -> int:
                           "Put back the previous bodies of %s" % result["phrase"],
                           url="%s/courses/%s/pages" % (cfg.base_url, cid),
                           count=result["written_count"], kind="a11y.restore")
+        for it in result["edited"]:
+            print("  left alone, edited since the push: %s" % it["label"])
         print("\nRESTORE COMPLETE: %d written, %d error(s), %d live check(s) failed."
               % (result["written_count"], len(result["errors"]), result["live_fails"]))
         return 1 if (result["errors"] or result["live_fails"]) else 0

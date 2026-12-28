@@ -397,15 +397,34 @@
   }
 
   /* ------------------------------------------------------------- restore */
-  function runRestore(cid) {
+  function runRestore(cid, stamp, overwrite) {
     runJobConfirmed('Restore previous bodies',
-      token => api(base(cid) + '/restore', { body: { apply: true, confirm: token } }),
+      token => api(base(cid) + '/restore',
+        { body: { apply: true, stamp: stamp || '', overwrite: overwrite || [], confirm: token } }),
       res => {
         setStatus('restored ' + (res.written_count || 0) + ' bodies'
           + (res.live_fails ? ', ' + res.live_fails + ' live check(s) failed' : ''), res.live_fails ? 'err' : 'ok');
         refreshHtml(cid);
+        if ((res.edited || []).length) pickEdited(cid, res);
       },
       { title: 'Put the previous bodies back?', verb: 'Yes, restore them' });
+  }
+
+  /* Items somebody edited after the push were left alone. Putting one back
+     loses that edit, so each is ticked by hand. */
+  function pickEdited(cid, res) {
+    openModal('<h3 id="edTitle">' + esc(res.edited.length) + ' left alone</h3>'
+      + '<p>Edited in Canvas after the restyle was pushed. Tick any whose edit you can lose.</p>'
+      + res.edited.map(r => '<p><label><input type="checkbox" value="' + esc(r.key) + '"> '
+        + esc(r.label) + '</label></p>').join('')
+      + '<div class="foot"><button class="btn" id="edNo" type="button">Leave them</button>'
+      + '<button class="btn danger" id="edYes" type="button">Put the ticked ones back</button></div>');
+    $('#edNo').onclick = closeModal;
+    $('#edYes').onclick = () => {
+      const keys = [...document.querySelectorAll('#modalHost input:checked')].map(i => i.value);
+      closeModal();
+      if (keys.length) runRestore(cid, res.stamp, keys);
+    };
   }
 
   /* ---------------------------------------------------- bold as structure */

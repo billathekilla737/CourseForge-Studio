@@ -282,7 +282,15 @@
         const undo = row.undo;
         runMaybeJob('Rolling back: ' + clamp(row.sentence, 60),
           token => api(undo.route, { body: { ...(undo.body || {}), confirm: token } }),
-          res => { setStatus('rolled back', 'ok'); if (opts.onChange) opts.onChange(res); },
+          res => {
+            if (res && res.dry_run) {
+              setStatus('not rolled back: this one has to be undone from its own page', 'err');
+              return;
+            }
+            const left = ((res && res.skipped) || []).filter(r => /edited/.test(r.reason || '')).length;
+            setStatus('rolled back' + (left ? `, except ${left} edited in Canvas since` : ''),
+              left ? 'err' : 'ok');
+            if (opts.onChange) opts.onChange(res); },
           { title: 'Roll this change back?', verb: 'Yes, roll it back' });
       };
     });
@@ -623,7 +631,7 @@
         res => { gw.result = res || null; announce('Applied to Canvas'); after(5)(res); },
         { title: spec.confirmTitle || 'Send this to Canvas?', verb: 'Yes, apply it' });
       else if (id === 'restore') runMaybeJob('Restoring previous bodies',
-        token => api(E.restore, { body: { ...body, confirm: token } }),
+        token => api(E.restore, { body: { ...body, apply: true, confirm: token } }),
         res => { gw.result = res || null; after(5)(res); },
         { title: 'Restore the previous bodies?', verb: 'Yes, restore them' });
       else if (id === 'back') goto(1);

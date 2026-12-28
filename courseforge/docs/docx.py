@@ -9,13 +9,13 @@ per-file human oversight.
               level skips, tables without a repeating header row - and extract
               every image to a workdir with a manifest the agent reads.
   2) apply  : take the agent-written fixes.json and write a remediated copy:
-              - alt text on every image ("" = decorative is NOT supported by
-                Word the way PPTX does it, so decorative images get alt "" only)
+              - alt text on every image ("" marks it decorative, with the same
+                extension Word's own "Mark as decorative" box writes)
               - optional paragraph -> Heading style promotion (agent-mapped;
                 changes appearance, so it is OPT-IN via fixes.json, never auto)
               - first-row header flag (w:tblHeader) on tables missing it
-  3) verify : re-scan; hard issues should be 0 (un-promoted heading candidates
-              downgrade to advisory when fixes.json chose not to promote).
+  3) verify : the fixed copy is the original plus what was asked for. What a
+              re-scan still finds is reported and does not hold the file back.
 
 HONEST SCOPE: alt text + table header rows + opt-in heading promotion. This is
 NOT full document tagging; reading order / contrast / list semantics stay the
@@ -50,7 +50,9 @@ import sys
 import tempfile
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.oxml.ns import qn
+from docx.shared import Pt
 
 MAX_ALT = 110
 FILENAME_RX = re.compile(r"\.(png|jpe?g|gif|bmp|svg|webp|tiff?)\s*$", re.I)
@@ -73,6 +75,43 @@ def iter_drawings(doc):
             blip = anc.find(".//" + qn("a:blip"))
         yield idx, docPr, blip
         idx += 1
+
+
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+DECOR_NS = "http://schemas.microsoft.com/office/drawing/2017/decorative"
+DECOR_URI = "{C183D7F6-B498-43B3-948B-1728B52AA6E4}"
+
+
+def _decor_mark(docPr):
+    for ext in docPr.iter(qn("a:ext")):
+        if ext.get("uri") == DECOR_URI:
+            return ext, ext.find("{%s}decorative" % DECOR_NS)
+    return None, None
+
+
+def is_decorative(docPr):
+    _ext, mark = _decor_mark(docPr)
+    return mark is not None and mark.get("val") in ("1", "true")
+
+
+def set_decorative(docPr, on=True):
+    ext, mark = _decor_mark(docPr)
+    if not on:
+        if mark is not None:
+            mark.set("val", "0")
+        return
+    docPr.set("descr", "")
+    if ext is None:
+        lst = docPr.find(qn("a:extLst"))
+        if lst is None:
+            lst = docPr.makeelement(qn("a:extLst"), {}, nsmap={"a": A_NS})
+            docPr.append(lst)
+        ext = lst.makeelement(qn("a:ext"), {"uri": DECOR_URI})
+        lst.append(ext)
+    if mark is None:
+        mark = ext.makeelement("{%s}decorative" % DECOR_NS, {}, nsmap={"adec": DECOR_NS})
+        ext.append(mark)
+    mark.set("val", "1")
 
 
 def get_image_blob(doc, blip):
@@ -129,17 +168,47 @@ def table_has_header_row(table):
     if not table.rows:
         return False
     trPr = table.rows[0]._tr.find(qn("w:trPr"))
-    return trPr is not None and trPr.find(qn("w:tblHeader")) is not None
+    mark = trPr.find(qn("w:tblHeader")) if trPr is not None else None
+    return mark is not None and mark.get(qn("w:val")) not in ("0", "false", "off")
 
 
 def set_table_header_row(table):
-    tr = table.rows[0]._tr
-    trPr = tr.find(qn("w:trPr"))
-    if trPr is None:
-        trPr = tr.makeelement(qn("w:trPr"), {})
-        tr.insert(0, trPr)
-    if trPr.find(qn("w:tblHeader")) is None:
-        trPr.append(tr.makeelement(qn("w:tblHeader"), {}))
+    # python-docx puts w:trPr after any w:tblPrEx, which is where the format
+    # wants it; first in the row, Word may call the file damaged.
+    trPr = table.rows[0]._tr.get_or_add_trPr()
+    mark = trPr.find(qn("w:tblHeader"))
+    if mark is not None:
+        mark.attrib.pop(qn("w:val"), None)
+        return
+    mark = trPr.makeelement(qn("w:tblHeader"), {})
+    after = [el for el in trPr if el.tag in (qn("w:ins"), qn("w:del"), qn("w:trPrChange"))]
+    if after:
+        after[0].addprevious(mark)
+    else:
+        trPr.append(mark)
+
+
+def _heading_style(doc, level):
+    """Word's own Heading style, added when this document never used one."""
+    name = "Heading %d" % level
+    try:
+        return doc.styles[name]
+    except KeyError:
+        pass
+    style = doc.styles.add_style(name, WD_STYLE_TYPE.PARAGRAPH, builtin=True)
+    try:
+        style.base_style = doc.styles["Normal"]
+        style.next_paragraph_style = doc.styles["Normal"]
+    except KeyError:
+        pass
+    style.font.bold = True
+    style.font.size = Pt({1: 16, 2: 14, 3: 12}.get(level, 11))
+    style.paragraph_format.keep_with_next = True
+    pPr = style.element.get_or_add_pPr()
+    outline = pPr.makeelement(qn("w:outlineLvl"), {qn("w:val"): str(level - 1)})
+    pPr.append(outline)
+    style.hidden, style.quick_style = False, True
+    return style
 
 
 def _table_preview(table):
@@ -168,10 +237,11 @@ def scan_report(path, workdir):
             with open(img_path, "wb") as f:
                 f.write(blob)
             digest = hashlib.sha1(blob).hexdigest()
-        problem = alt_problem(alt)
+        decorative = is_decorative(docPr)
+        problem = None if decorative else alt_problem(alt)
         images.append({"key": key, "path": img_path, "ext": ext or "", "hash": digest,
                        "current_alt": alt, "needs_alt": bool(problem),
-                       "decorative": False, "name": docPr.get("name") or ""})
+                       "decorative": decorative, "name": docPr.get("name") or ""})
         if problem:
             issues.append({"type": problem.split(":")[0], "detail": problem, "key": key})
 
@@ -248,11 +318,14 @@ def apply(path, fixes, out):
     for idx, docPr, _blip in iter_drawings(doc):
         key = "img%d" % idx
         if key in alts and alts[key] is not None:
-            docPr.set("descr", clip_alt(alts[key]))
+            text = clip_alt(alts[key])
+            set_decorative(docPr, on=not text)
+            if text:
+                docPr.set("descr", text)
             n_alt += 1
     for i, lv in headings.items():
         if 0 <= i < len(doc.paragraphs) and 1 <= lv <= 4:
-            doc.paragraphs[i].style = doc.styles["Heading %d" % lv]
+            doc.paragraphs[i].style = _heading_style(doc, lv)
             n_head += 1
     if fix_tables:
         for table in doc.tables:
@@ -323,7 +396,8 @@ def verify(original, fixed, fixes=None, workdir=None):
         missing = []
         for idx, docPr, _blip in iter_drawings(new):
             key = "img%d" % idx
-            if key in wanted and (docPr.get("descr") or "").strip() != wanted[key]:
+            if key in wanted and ((docPr.get("descr") or "").strip() != wanted[key]
+                                  or is_decorative(docPr) != (not wanted[key])):
                 missing.append(key)
         checks["alts_landed"] = not missing
         if missing:
@@ -350,9 +424,7 @@ def verify(original, fixed, fixes=None, workdir=None):
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
-    if remaining:
-        problems.append("%d Ally issue(s) still present" % len(remaining))
-    return {"ok": all(checks.values()) and not remaining, "checks": checks,
+    return {"ok": all(checks.values()), "checks": checks,
             "problems": problems, "remaining": remaining,
             "remaining_hard": len(remaining), "report_only": []}
 

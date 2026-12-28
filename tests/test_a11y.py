@@ -329,11 +329,12 @@ class PushGateTests(A11yBase):
         with self.assertRaises(push.PushRefused):
             push.push(self.client, self.cid, self.wd)
         self.assertEqual(self.client.writes, [], "a stale report must stop every write")
-        # a failing verify is refused too
+        # an item that fails its check stays behind, and the rest may go
         restyle.verify(self.wd)
-        with self.assertRaises(push.PushRefused) as ctx:
-            push.plan(self.wd)
-        self.assertIn("failing", str(ctx.exception))
+        p = push.plan(self.wd)
+        held = next(r for r in p["skipped"] if r["title"] == "Week 6 Lesson")
+        self.assertIn("failed its check", held["reason"])
+        self.assertTrue(p["rows"])
 
     def test_empty_body_guard_never_writes(self):
         self.fetch_restyle_verify("clean")
@@ -368,7 +369,9 @@ class PushApplyTests(A11yBase):
         self.assertEqual(p["look"], "hybrid")
         keys = {r["key"] for r in p["rows"]}
         self.assertEqual(keys, {"page_week-6-lesson", "page_start-here", "assignment_501",
-                                "discussion_77", "quiz_9", "syllabus"})
+                                "discussion_77", "syllabus"})
+        self.assertIn("unpublished quiz",
+                      next(r["reason"] for r in p["skipped"] if r["key"] == "quiz_9"))
         self.assertIn("2 pages", p["phrase"])
         self.assertIn("the syllabus", p["phrase"])
         for row in p["rows"]:
@@ -377,30 +380,28 @@ class PushApplyTests(A11yBase):
         self.assertIn("Test Course", sentence)
         self.assertIn("Visible text is verified unchanged", sentence)
         detail = json.loads(push.confirm_detail(p))
-        self.assertEqual(len(detail), 6)
+        self.assertEqual(len(detail), 5)
 
         originals = {it["id"]: it["body"] for it in self.client.items}
         result = push.push(self.client, self.cid, self.wd)
-        self.assertEqual(result["written_count"], 6)
+        self.assertEqual(result["written_count"], 5)
         self.assertEqual(result["errors"], [])
         self.assertEqual(result["live_fails"], 0, result["live"])
-        quiz = next(r for r in result["live"] if r["kind"] == "quiz")
-        self.assertIn("unpublished quiz", quiz["note"])
         live = self.client._find("page", "start-here")["body"]
         self.assertIn("#061E3F", live)                          # navy hero landed
         self.assertIn(restyle.visible_text(UNSTRUCTURED), restyle.visible_text(live))
         saved = load_push_result(self.wd)
-        self.assertEqual(saved["written_count"], 6)
+        self.assertEqual(saved["written_count"], 5)
         self.assertTrue((self.wd / saved["originals_dir"] / "originals.json").is_file())
         self.assertEqual(load_manifest(self.wd)["pushed_at"], saved["pushed_at"])
 
         # a re-fetch must not lose the way back
         dump.dump(self.client, self.cid, self.wd)
         rp = push.restore_plan(self.wd)
-        self.assertEqual(rp["count"], 6)
+        self.assertEqual(rp["count"], 5)
         self.client.writes.clear()
         rr = push.restore(self.client, self.cid, self.wd)
-        self.assertEqual(rr["written_count"], 6)
+        self.assertEqual(rr["written_count"], 5)
         self.assertEqual(rr["live_fails"], 0, rr["live"])
         for it in self.client.items:
             if it["id"] in ("blank",):
@@ -408,6 +409,100 @@ class PushApplyTests(A11yBase):
             self.assertEqual(restyle.visible_text(it["body"]),
                              restyle.visible_text(originals[it["id"]]))
         self.assertTrue(load_push_result(self.wd)["restored_at"])
+
+    def body(self, kind="page", ident="start-here"):
+        return self.client._find(kind, ident)["body"]
+
+    def test_the_originals_are_kept_before_each_write(self):
+        self.fetch_restyle_verify("clean")
+        real, seen = self.client.write_content_body, []
+
+        def write(cid, kind, ident, body):
+            if len(seen) == 2:
+                raise KeyboardInterrupt            # the app is closed mid-push
+            seen.append((kind, str(ident)))
+            return real(cid, kind, ident, body)
+        self.client.write_content_body = write
+        with self.assertRaises(KeyboardInterrupt):
+            push.push(self.client, self.cid, self.wd)
+        self.client.write_content_body = real
+        dump.dump(self.client, self.cid, self.wd)          # bodies/ is written over
+        out = push.restore(self.client, self.cid, self.wd)
+        self.assertEqual({(r["kind"], str(r["id"])) for r in out["written"]}, set(seen))
+        self.assertEqual(self.body(), UNSTRUCTURED)
+
+    def test_a_second_push_that_writes_nothing_keeps_the_undo(self):
+        self.fetch_restyle_verify("clean")
+        first = push.push(self.client, self.cid, self.wd)
+        again = push.push(self.client, self.cid, self.wd)
+        self.assertEqual(again["written_count"], 0)
+        self.assertEqual(push.restore_plan(self.wd)["stamp"], first["stamp"])
+        self.assertEqual(push.restore_plan(self.wd)["count"], 5)
+
+    def test_each_push_is_undone_on_its_own(self):
+        self.fetch_restyle_verify("clean")
+        a = push.push(self.client, self.cid, self.wd, kinds=["page"])
+        b = push.push(self.client, self.cid, self.wd, kinds=["syllabus"])
+        self.assertNotEqual(a["stamp"], b["stamp"])
+        self.assertEqual(set(b["pushed_keys"]), set(a["keys"]) | {"syllabus"})
+        out = push.restore(self.client, self.cid, self.wd, stamp=a["stamp"])
+        self.assertEqual({r["kind"] for r in out["written"]}, {"page"})
+        self.assertIn("<h2", self.body("syllabus", "999"))
+        self.assertEqual(push.restore_plan(self.wd)["stamp"], b["stamp"])
+
+    def test_restore_leaves_an_item_edited_since_unless_it_is_picked(self):
+        self.fetch_restyle_verify("clean")
+        push.push(self.client, self.cid, self.wd)
+        mine = "<h2>Rewritten</h2><p>A week of work went into this page.</p>"
+        self.client._find("page", "start-here")["body"] = mine
+        out = push.restore(self.client, self.cid, self.wd)
+        self.assertEqual([r["key"] for r in out["edited"]], ["page_start-here"])
+        self.assertEqual(out["written_count"], 4)
+        self.assertEqual(self.body(), mine)
+        push.restore(self.client, self.cid, self.wd, stamp=out["stamp"],
+                     overwrite=["page_start-here"])
+        self.assertEqual(self.body(), UNSTRUCTURED)
+
+    def test_a_very_short_original_goes_back_too(self):
+        self.client._find("discussion", 77)["body"] = "TBA"
+        self.fetch_restyle_verify("clean")
+        push.push(self.client, self.cid, self.wd)
+        self.assertNotEqual(self.body("discussion", 77), "TBA")
+        out = push.restore(self.client, self.cid, self.wd)
+        self.assertEqual(out["live_fails"], 0)
+        self.assertEqual(self.body("discussion", 77), "TBA")
+
+    def test_a_fetch_that_stops_partway_leaves_nothing_to_push(self):
+        self.fetch_restyle_verify("clean")
+        self.client._find("page", "start-here")["body"] = "<p>TEST MOVED TO MONDAY</p>"
+        real = self.client.iter_content_bodies
+
+        def drops(cid):
+            for n, entry in enumerate(real(cid)):
+                if n == 3:
+                    raise OSError("network")
+                yield entry
+        self.client.iter_content_bodies = drops
+        with self.assertRaises(OSError):
+            dump.dump(self.client, self.cid, self.wd)
+        push.push(self.client, self.cid, self.wd)
+        self.assertEqual(self.body(), "<p>TEST MOVED TO MONDAY</p>")
+
+    def test_the_undo_on_the_record_really_writes(self):
+        """The Roll back button sends the ledger's own body and a token."""
+        self.fetch_restyle_verify("clean")
+        self.app._gate = lambda *a, **k: None
+
+        def call(fn, body):
+            req = types.SimpleNamespace(app=self.app, params={"cid": self.cid}, body=body,
+                                        confirm="t", job=lambda kind, job: job(lambda *a, **k: None))
+            return fn(req)
+        call(routes.push_, {"apply": True})
+        row = json.loads((self.app.course_dir(self.cid) / "ledger.jsonl")
+                         .read_text(encoding="utf-8").splitlines()[-1])
+        out = call(routes.restore, {**row["undo"]["body"], "confirm": "t"})
+        self.assertFalse(out.get("dry_run"))
+        self.assertEqual(self.body(), UNSTRUCTURED)
 
     def test_first_403_aborts_as_write_locked(self):
         self.fetch_restyle_verify("clean")
@@ -428,7 +523,7 @@ class PushApplyTests(A11yBase):
         self.assertIn("changed in Canvas", reasons["discussion_77"])
         self.assertEqual(self.client._find("discussion", 77)["body"],
                          "<p>The instructor rewrote this after the fetch.</p>")
-        self.assertEqual(result["written_count"], 5)
+        self.assertEqual(result["written_count"], 4)
 
     def test_excluded_items_are_not_pushed(self):
         self.fetch_restyle_verify("clean")
@@ -589,13 +684,58 @@ class StateAndHubTests(A11yBase):
 
         push.push(self.client, self.cid, self.wd)
         st = routes.build_state(self.app, self.cid)
-        self.assertEqual(st["counts"]["pushed"], 6)
+        self.assertEqual(st["counts"]["pushed"], 5)
         self.assertEqual({it["key"] for it in st["items"] if it["state"] == "pushed"},
                          set(load_push_result(self.wd)["keys"]))
         self.assertIn("pushed", routes.hub_status(self.app, self.cid)["lines"][0])
 
 
+class CleanLook(unittest.TestCase):
+    """What "no use of colour" does to a body somebody coloured by hand."""
+
+    def verify(self, body, note="wrapped"):
+        new = restyle.wrap_body(body, "T", "C", "clean") if note == "wrapped" \
+            else restyle.transform_components(body, "clean")[0]
+        return new, restyle.verify_item(body, new, note, "clean")[0]
+
+    def test_a_link_picked_for_a_dark_fill_is_readable_on_white(self):
+        body = ('<div style="background: #061E3F;"><h2 style="color:#fff">Go</h2>'
+                '<a href="x" style="color: #ffffff; padding: 4px;">Start</a>'
+                '<a href="y" style="color: #236192;">Read</a></div>')
+        new, issues = self.verify(body, "styled")
+        self.assertEqual(issues, [])
+        self.assertNotIn("#ffffff", new)
+        self.assertIn("color: #236192", new)
+        self.assertIn("a link too pale to read on white", " ".join(
+            restyle.verify_item(body, body.replace("background: #061E3F;", ""), "styled", "clean")[0]))
+
+    def test_a_page_with_coloured_text_passes(self):
+        new, issues = self.verify('<p><span style="color: #ff0000; font-size: 14pt; '
+                                  'background-color: yellow;">Due Friday</span></p>')
+        self.assertEqual(issues, [])
+        self.assertIn('<span style="font-size: 14pt">Due Friday</span>', new)
+
+    def test_a_picture_behind_the_text_survives(self):
+        new, _n = restyle.strip_fills(
+            '<div style="background: url(&quot;a.png&quot;) #fff; padding: 2px">x</div>')
+        self.assertEqual(new, '<div style="background-image: url(&quot;a.png&quot;); padding: 2px">x</div>')
+
+    def test_a_border_colour_is_not_a_text_colour(self):
+        self.assertEqual(restyle.set_color('<p style="border-color:#fff">', "#000"),
+                         '<p style="border-color:#fff;color:#000">')
+
+
 class BatchTests(A11yBase):
+    def test_a_batch_waits_its_turn_and_records_only_what_it_wrote(self):
+        with routes._hold(self.cid):
+            row = batch.run(self.app, [self.cid], hold=routes._hold)["rows"][0]
+        self.assertIn("still running", row["error"])
+        for _ in range(2):
+            batch.run(self.app, [self.cid], apply=True, hold=routes._hold)
+        ledger = (self.app.course_dir(self.cid) / "ledger.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(len(ledger.splitlines()), 1)
+        self.assertEqual(push.restore_plan(self.wd)["count"], 5)
+
     def test_batch_dry_run_then_apply_with_gate(self):
         seen = {}
 

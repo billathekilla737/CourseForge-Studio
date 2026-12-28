@@ -85,11 +85,14 @@ def dump(client, course_id, wd, log=None, course_label: str = "",
 
     A fresh dump replaces the previous originals and clears the styled files
     and the verify report, since they described bodies that may have changed.
+    It is fetched beside the old one and swapped in whole: half of a new dump
+    under an old passing report let Push write old text over new.
     The originals that an earlier push replaced are kept under pushed/, so a
     re-fetch never loses the way to restore.
     """
     wd = Path(wd)
-    bodies = wd / "bodies"
+    bodies = wd / "bodies.new"
+    shutil.rmtree(bodies, ignore_errors=True)
     bodies.mkdir(parents=True, exist_ok=True)
     previous = load_manifest(wd) or {}
     items: list[dict] = []
@@ -124,14 +127,16 @@ def dump(client, course_id, wd, log=None, course_label: str = "",
         if log:
             log("fetched %s: %s (%d chars)" % (kind_label(kind), item["title"], len(body)),
                 len(items), None)
-    # Bodies of items that no longer exist would otherwise linger and confuse
-    # the review pane; the styled files and the report described old bodies.
-    keep = {Path(it["file"]).name for it in items}
-    for stale in bodies.glob("*.html"):
-        if stale.name not in keep:
-            stale.unlink(missing_ok=True)
-    shutil.rmtree(wd / "styled", ignore_errors=True)
+    # The report goes first. Push refuses without one, so stopping anywhere in
+    # here leaves nothing that can be sent.
     (wd / "verify-report.json").unlink(missing_ok=True)
+    shutil.rmtree(wd / "styled", ignore_errors=True)
+    shutil.rmtree(wd / "bodies", ignore_errors=True)
+    if (wd / "bodies").exists():                  # a file open in a viewer, on Windows
+        shutil.copytree(bodies, wd / "bodies", dirs_exist_ok=True)
+        shutil.rmtree(bodies, ignore_errors=True)
+    else:
+        bodies.rename(wd / "bodies")
     manifest = {
         "course_id": str(course_id),
         "base_url": base_url or getattr(client, "base", ""),

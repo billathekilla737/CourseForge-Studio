@@ -18,7 +18,9 @@ Rules that hold here:
   hash, and the answer is copied to every key.
 - The picture the model gets is a PNG or JPEG under the size the backends
   accept; anything else (EMF, WMF, SVG, TIFF the machine cannot convert) is
-  reported as "no picture available" so a person writes that one.
+  left undone and listed, so a person writes that one. It is never sent: asked
+  about a picture it cannot see, the model may answer "", and "" hides the
+  picture from a screen reader.
 - Batches of up to `BATCH` pictures per call, never more than one message
   carries (llm.MAX_IMAGES), and `PARALLEL` calls at a time.
 """
@@ -135,7 +137,7 @@ def dedupe(images: list[dict]) -> dict[str, list[dict]]:
 # --------------------------------------------------------------------------- prompts
 
 def build_prompt(entries: list[dict], doc_name: str, kind_label: str) -> str:
-    """One call's worth of pictures. `entries` are {n, image, has_picture}."""
+    """One call's worth of pictures. `entries` are {n, image}."""
     lines = [
         f"Write alternative text for {len(entries)} picture(s) from a {kind_label} file used in a "
         f"college course. The pictures are attached in the same order as the list below.",
@@ -168,9 +170,6 @@ def build_prompt(entries: list[dict], doc_name: str, kind_label: str) -> str:
             bits.append(f"current alt (data, rejected): {json.dumps(im['current_alt'][:120])}")
         if ctx:
             bits.append(f"text near it (data): {json.dumps(ctx[:300])}")
-        if not e.get("has_picture", True):
-            bits.append("NO PICTURE ATTACHED for this one: describe it from the text near it, "
-                        "or answer \"\" if you cannot tell")
         lines.append("; ".join(bits))
     lines += [
         "",
@@ -215,7 +214,8 @@ def parse_alts(data, count: int) -> dict[int, str]:
             continue
         if 1 <= n <= count:
             alt = row.get("alt")
-            out[n] = clip(alt if isinstance(alt, str) else "")
+            if isinstance(alt, str):       # "" means decorative; null means no answer
+                out[n] = clip(alt)
     return out
 
 
@@ -287,14 +287,14 @@ def describe_item(app, cid, kind: gateway.Kind, it: gateway.Item, log=gateway.QU
     name = it.meta.get("display_name") or it.id
     todo = alt_todo(it.report, it.fixes)
     groups = dedupe(todo)
-    reps = [ims[0] for ims in groups.values()]
     no_picture: list[str] = []
     entries_all = []
-    for im in reps:
-        png = picture_for_model(it.dir, im)
+    for ims in groups.values():
+        png = picture_for_model(it.dir, ims[0])
         if png is None:
-            no_picture.extend(x["key"] for x in groups[im["hash"]] if x.get("hash") == im.get("hash"))
-        entries_all.append({"image": im, "png": png, "has_picture": png is not None})
+            no_picture.extend(x["key"] for x in ims)
+        else:
+            entries_all.append({"image": ims[0], "png": png, "same": ims})
     batches = [entries_all[i:i + BATCH] for i in range(0, len(entries_all), BATCH)]
     cost = 0.0
     described: dict[str, str] = {}
@@ -304,7 +304,7 @@ def describe_item(app, cid, kind: gateway.Kind, it: gateway.Item, log=gateway.QU
         for n, e in enumerate(batch, 1):
             e["n"] = n
         prompt = build_prompt(batch, name, kind.label)
-        images = [e["png"] for e in batch if e["png"] is not None]
+        images = [e["png"] for e in batch]
         res = llm.run(prompt, model=model, system=SYSTEM, expect_json=True,
                       images=images, timeout_s=300)
         return batch, res
@@ -332,17 +332,15 @@ def describe_item(app, cid, kind: gateway.Kind, it: gateway.Item, log=gateway.QU
                 if alt is None:
                     errors.append(f"no answer for picture {e['image']['key']}")
                     continue
-                for im in groups.get(e["image"].get("hash"), [e["image"]]):
+                for im in e["same"]:
                     described[im["key"]] = alt
             done += len(batch)
             log(f"{name}: {done} of {len(entries_all)} pictures described", done, len(entries_all))
             log.item(name, "working", f"{done}/{len(entries_all)} pictures")
 
-    fixes = merge(it.fixes, described)
-
-    titles_written = 0
+    titles: dict[str, str] = {}
     if kind.id == "pptx":
-        untitled = [u for u in title_todo(it.report, fixes)]
+        untitled = [u for u in title_todo(it.report, it.fixes)]
         tb = [untitled[i:i + TITLE_BATCH] for i in range(0, len(untitled), TITLE_BATCH)]
         if tb:
             log(f"{name}: titling {len(untitled)} untitled slide(s)")
@@ -359,19 +357,25 @@ def describe_item(app, cid, kind: gateway.Kind, it: gateway.Item, log=gateway.QU
                 continue
             cost += float(getattr(res, "cost_usd", 0) or 0)
             got = parse_titles(getattr(res, "data", None), len(entries))
-            fixes = merge_titles(fixes, {str(e["slide"]): got[e["n"]] for e in entries if e["n"] in got})
-            titles_written += len(got)
+            titles.update({str(e["slide"]): got[e["n"]] for e in entries if e["n"] in got})
 
-    fixes["described_at"] = gateway.now_iso()
-    fixes["no_picture"] = sorted(set(no_picture))
-    gateway.write_json(it.fixes_path, fixes)
+    # Onto what is saved now. This took minutes, and somebody may have been
+    # typing descriptions in the meantime.
+    with gateway.fixes_lock(it.fixes_path):
+        fixes = merge(gateway.read_json(it.fixes_path), described)
+        if titles:
+            fixes = merge_titles(fixes, titles)
+        fixes["described_at"] = gateway.now_iso()
+        fixes["no_picture"] = sorted(set(no_picture))
+        gateway.write_json(it.fixes_path, fixes)
     it.fixes = fixes
     log.item(name, "done", "", finished=True)
     return {"file_id": it.id, "name": name, "described": len(described), "distinct": len(entries_all),
-            "titles": titles_written, "no_picture": sorted(set(no_picture)),
+            "titles": len(titles), "no_picture": sorted(set(no_picture)),
             "errors": errors, "cost_usd": round(cost, 4)}
 
 
+@gateway._alone
 def describe(app, cid, kind: gateway.Kind, file_ids=None, log=gateway.QUIET,
              model: str | None = None) -> dict:
     """Describe every fetched file of this kind (or the ones named)."""
@@ -380,6 +384,7 @@ def describe(app, cid, kind: gateway.Kind, file_ids=None, log=gateway.QUIET,
     todo = [it for it in gateway.items(app, cid, kind, file_ids)
             if it.report is not None and not it.legacy]
     results = []
+    errors: list[str] = []
     total_cost = 0.0
     for n, it in enumerate(todo, 1):
         name = it.meta.get("display_name") or it.id
@@ -387,11 +392,18 @@ def describe(app, cid, kind: gateway.Kind, file_ids=None, log=gateway.QUIET,
             log(f"{name}: nothing left to describe", n, len(todo))
             continue
         log(f"{name}", n, len(todo))
-        r = describe_item(app, cid, kind, it, log, model)
+        try:
+            r = describe_item(app, cid, kind, it, log, model)
+        except llm.NotLoggedIn:
+            raise
+        except Exception as exc:  # noqa: BLE001  one bad file, and the rest still get done
+            errors.append(f"{name}: {type(exc).__name__}: {exc}")
+            log.item(name, "error", str(exc)[:80], finished=True)
+            continue
         total_cost += r["cost_usd"]
         results.append(r)
     return {"files": results, "described": sum(r["described"] for r in results),
             "titles": sum(r["titles"] for r in results),
             "no_picture": sum(len(r["no_picture"]) for r in results),
-            "errors": [e for r in results for e in r["errors"]],
+            "errors": errors + [e for r in results for e in r["errors"]],
             "cost_usd": round(total_cost, 4)}

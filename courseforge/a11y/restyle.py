@@ -294,7 +294,7 @@ def add_prop(open_tag, prop):
 
 def set_color(open_tag, color):
     def repl(m):
-        style = re.sub(r"color\s*:\s*#[0-9a-fA-F]{3,6}\s*;?", "", m.group(1), flags=re.I)
+        style = re.sub(r"(?<![-\w])color\s*:\s*#[0-9a-fA-F]{3,6}\s*;?", "", m.group(1), flags=re.I)
         return 'style="' + style.rstrip().rstrip(";") + ";color:" + color + '"'
     return re.sub(r'style\s*=\s*"([^"]*)"', repl, open_tag, count=1, flags=re.I)
 
@@ -331,6 +331,51 @@ COLOR_DECL = re.compile(r"(?<![-a-zA-Z])color\s*:\s*[^;\"']+;?", re.I)
 OPEN_TAG = re.compile(r"<(\w+)\b([^>]*?)>", re.S)
 
 
+def _declarations(style):
+    """The declarations of a style attribute, entities decoded. Splitting the
+    raw text at ";" cut `url(&quot;a.png&quot;)` in half."""
+    out, part, quote, depth = [], "", "", 0
+    for ch in html.unescape(style):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "\"'":
+            quote = ch
+        elif ch in "()":
+            depth += 1 if ch == "(" else -1
+        elif ch == ";" and depth <= 0:
+            out.append(part)
+            part = ""
+            continue
+        part += ch
+    out.append(part)
+    return [d.strip() for d in out if d.strip()]
+
+
+def _style_attr(decls):
+    return "; ".join(decls).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+
+
+def _on_white(color):
+    """Whether text this colour can be read on the white page. A colour that
+    is not a hex or a plain name is taken to be fine."""
+    from .contrast import ratio
+    color = color.replace("!important", "").strip().lower()
+    m = re.match(r"rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)", color)
+    if m:
+        color = "#%02x%02x%02x" % tuple(min(255, int(v)) for v in m.groups())
+    color = _PALE.get(color, color)
+    try:
+        return ratio(color[:7], "#ffffff") >= 4.5
+    except ValueError:
+        return True
+
+
+_PALE = {"white": "#ffffff", "yellow": "#ffff00", "gold": "#ffd700", "orange": "#ffa500",
+         "ivory": "#fffff0", "beige": "#f5f5dc", "silver": "#c0c0c0", "lightgray": "#d3d3d3",
+         "lightgrey": "#d3d3d3", "lightblue": "#add8e6", "aqua": "#00ffff", "cyan": "#00ffff",
+         "lime": "#00ff00", "pink": "#ffc0cb", "whitesmoke": "#f5f5f5", "transparent": "#ffffff"}
+
+
 def strip_fills(h):
     """CLEAN look, per the field-proven spec in ada-remediation.md:
       - NO background fills anywhere (Ally flags every fill, even white)
@@ -338,7 +383,8 @@ def strip_fills(h):
       - ALL other text drops its color declaration -> default black
         (chromatic non-heading text is itself a 'use of color' flag, and
         orphaned gold-on-white is a hard CONTRAST failure)
-      - links (<a>) keep their color (house style pairs it with underline)
+      - links (<a>) keep their color (house style pairs it with underline),
+        unless it was picked for a dark fill that is now gone: white on white
     Borders are never touched (headings + borders are Ally-exempt)."""
     n = 0
 
@@ -349,14 +395,22 @@ def strip_fills(h):
 
         def per_style(sm):
             nonlocal n
-            s = sm.group(1)
-            n += len(re.findall(r"background(?:-color)?\s*:", s, re.I))
-            s = re.sub(r"background(?:-color)?\s*:\s*[^;\"']+;?", "", s, flags=re.I)
+            keep = []
+            for decl in _declarations(sm.group(1)):
+                name, _, value = decl.partition(":")
+                name = name.strip().lower()
+                if name in ("background", "background-color"):
+                    n += 1
+                    # A picture behind the text is content, not a fill.
+                    keep += ["background-image: " + u for u in re.findall(
+                        r"url\([^)]*\)", value if name == "background" else "", re.I)[:1]]
+                elif name != "color":
+                    keep.append(decl)
+                elif tag == "a":
+                    keep.append(decl if _on_white(value) else "color:" + C["blue"])
             if tag in ("h2", "h3"):
-                s = COLOR_DECL.sub("", s).rstrip().rstrip(";") + ";color:" + NAVY
-            elif tag != "a":
-                s = COLOR_DECL.sub("", s)
-            return 'style="%s"' % s.strip().strip(";")
+                keep.append("color:" + NAVY)
+            return 'style="%s"' % _style_attr(keep)
 
         attrs2 = re.sub(r'style\s*=\s*"([^"]*)"', per_style, attrs, count=1, flags=re.I)
         return "<%s%s>" % (m.group(1), attrs2)
@@ -395,7 +449,7 @@ def transform_components(h, look):
                                  C["on_navy_text"])
             # DETECTOR_NOTE applies: this matches the template's own
             # dark text colours so they can be lifted off a navy fill.
-            rest = re.sub(r"color:\s*#(061e3f|2c3a4d|4b5563|1565c0|236192)",
+            rest = re.sub(r"(?<![-\w])color:\s*#(061e3f|2c3a4d|4b5563|1565c0|236192)",
                           "color:" + C["on_navy_muted"], rest, flags=re.I)
         else:
             open_tag = add_prop(open_tag, "background:" + FILLS[c])
@@ -417,8 +471,11 @@ def wrap_body(h, title, eyebrow, look):
     clean-look output FAILED ITS OWN VERIFY and could never be pushed (only
     wrapped bodies were affected, which is why templated courses never hit
     it). Clean now drops both the fill and the colour and inherits Canvas's
-    default text colour, which is what "no use of colour" means anyway."""
+    default text colour, which is what "no use of colour" means anyway. The
+    same goes for the body itself: text somebody coloured with the Canvas
+    button failed verify too."""
     if look == "clean":
+        h, _removed = strip_fills(h)
         hero = HERO_CLEAN.format(eyebrow=esc(eyebrow), title=esc(title))
         wrap_open = WRAP_OPEN.replace("; color: " + C["body_text"], "")
         card_open = (CARD_OPEN
@@ -573,17 +630,23 @@ def verify_item(orig, new, transform_note, look):
     if any(ord(c) >= 128 for c in new):
         issues.append("non-ASCII survived (emoji-500 risk)")
     if look == "clean":
-        if re.search(r"background\s*:", new, re.I):
+        if re.search(r"background(?:-color)?\s*:", new, re.I):
             issues.append("clean look still has a fill")
         # full clean spec: NO color declaration outside h2/h3/a. A stray
         # chromatic non-heading color is a use-of-color flag, and orphaned
         # light text (gold/white) on the now-white page is a contrast FAIL.
         for mm in OPEN_TAG.finditer(new):
             tg = mm.group(1).lower()
-            if tg in ("h2", "h3", "a"):
+            if tg in ("h2", "h3"):
                 continue
             st = re.search(r'style\s*=\s*"([^"]*)"', mm.group(2), re.I)
-            if st and COLOR_DECL.search(st.group(1)):
+            said = COLOR_DECL.search(st.group(1)) if st else None
+            if said and tg == "a":
+                if not _on_white(said.group(0).split(":", 1)[1].rstrip("; ")):
+                    issues.append("clean look: a link too pale to read on white")
+                    break
+                continue
+            if said:
                 issues.append("clean look: colored non-heading <%s> text survived" % tg)
                 break
     # dark-on-navy: inside every navy-FILLED div (exact span, nesting-aware),
@@ -625,6 +688,7 @@ def verify(workdir, log=None):
         report.append({"key": item_key(it), "kind": it["kind"], "id": it["id"],
                        "name": it.get("name"), "ok": ok, "issues": issues,
                        "a11y_after": after, "styled_file": it["styled_file"],
+                       "original_sha256": hashlib.sha256(orig.encode("utf-8")).hexdigest(),
                        "styled_sha256": hashlib.sha256(new.encode("utf-8")).hexdigest()})
         if log:
             log("[%s] %s %s%s" % ("PASS" if ok else "FAIL", it["kind"], it.get("name") or "",

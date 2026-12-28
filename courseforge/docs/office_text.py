@@ -2,27 +2,26 @@
 
 Generalizes the one-off cleanup that removed a former instructor's name from a
 course's .docx/.pptx/.xlsx files into a reusable tool. OOXML files are ZIP
-containers of XML parts; working on the raw XML catches places library-level
-APIs miss: docProps/core.xml (Author / Last Modified By), slide masters and
-layouts, headers/footers, notes, and comments.
+containers of XML parts; reading every part catches places library-level APIs
+miss: docProps/core.xml (Author / Last Modified By), slide masters and layouts,
+headers/footers, notes, and comments. Only words are touched. Tag names, ids
+and styles are left alone, so replacing "Mark" cannot rename a bookmark.
 
 SUBCOMMANDS
-  scan   regex search over every XML part of each file (binary parts skipped).
+  scan   regex search over the words in every XML part (binary parts skipped).
          Reports file, internal part, and context. Legacy binary Office files
          (.doc/.ppt/.xls, OLE magic) are flagged UNSUPPORTED, never silently
          skipped. Read-only.
-  apply  replace literal strings across all XML parts. Replacement text is
-         XML-escaped automatically; when a find string contains & < > it is
-         ALSO matched in its XML-escaped form. Verifies afterward: the output
-         must contain zero occurrences of any find string, and the rewritten
-         archive must pass a zip integrity check.
+  apply  replace literal strings, as whole words: "Ann" leaves "Planning"
+         alone unless the mapping says "partial": true. Verifies afterward: no
+         find string may be left, the markup must be the original's, and the
+         rewritten archive must pass a zip integrity check.
 
 HONEST SCOPE
-  - Matching is literal, against the raw XML. Word frequently SPLITS a run of
-    text across multiple <w:t>/<a:t> elements (spell-check marks, formatting
-    changes mid-phrase), and a split phrase will NOT match. `scan` sees exactly
-    what `apply` sees, so scan first and copy exact strings; a mapping that
-    never matches is reported, not ignored.
+  - Matching is literal, against the text of a whole paragraph (or cell, or
+    property). Word often SPLITS a phrase across several runs; those are joined
+    for matching, and the replacement takes the formatting of the run where the
+    match begins. A mapping that never matches is reported, not ignored.
   - This edits character data. It does not restructure documents, fix styles,
     or do accessibility work (that is remediate_docx.py / remediate_pptx.py).
   - Legacy .doc/.ppt/.xls cannot be edited - convert to OOXML first (Word:
@@ -37,7 +36,7 @@ USAGE
 Library surface (what the Studio's gateway calls; nothing here prints):
   scan_file(path, pattern) -> dict         {"kind", "hits", "unsupported", "parts"}
   apply_map(path, mappings, out, set_author=None, set_lastmodifiedby=None) -> dict
-  verify_file(out, mappings) -> dict       {"ok", "residual", "zip_ok"}
+  verify_file(out, mappings, original=None) -> dict       {"ok", "residual", "zip_ok"}
 
 EXIT CODES  0 ok | 1 usage/IO | 2 verification failed | 4 unsupported format
 """
@@ -48,6 +47,8 @@ import os
 import re
 import sys
 import zipfile
+
+from lxml import etree
 
 BINARY_EXT = {".png", ".jpg", ".jpeg", ".gif", ".emf", ".wmf", ".bin", ".bmp",
               ".tiff", ".tif", ".mp3", ".mp4", ".wav", ".m4a", ".ttf", ".otf",
@@ -60,10 +61,160 @@ def xml_escape(s):
     return (s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
 
 
-def find_variants(find):
-    """The literal find string, plus its XML-escaped form when they differ."""
-    esc = xml_escape(find)
-    return [find] if esc == find else [find, esc]
+# ---------- where the words are ----------
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+CHART = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
+
+# An element whose text reads as one run of words, and the elements inside it
+# that hold the words.
+_BLOCKS = {
+    "{%s}p" % W: ("{%s}t" % W, "{%s}delText" % W),
+    "{%s}p" % A: ("{%s}t" % A,),
+    "{%s}si" % S: ("{%s}t" % S,),
+    "{%s}is" % S: ("{%s}t" % S,),
+    "{%s}text" % S: ("{%s}t" % S,),
+}
+# Words on their own: a field's code (a link's address is in there), a chart's
+# saved label, a header or footer in a sheet, a comment's author.
+_ALONE = {"{%s}instrText" % W, "{%s}v" % CHART, "{%s}author" % S,
+          *("{%s}%s" % (S, n) for n in ("oddHeader", "oddFooter", "evenHeader", "evenFooter",
+                                        "firstHeader", "firstFooter"))}
+# Attributes that hold words. Everything else in a tag is machinery.
+_WORD_ATTRS = {"{%s}author" % W, "{%s}initials" % W, "descr", "title", "tooltip",
+               "author", "name@cmAuthor", "initials@cmAuthor"}
+
+
+class _Slot:
+    """One place words are kept, to read and to write."""
+
+    def __init__(self, el, attr=None):
+        self.el, self.attr = el, attr
+
+    def get(self) -> str:
+        return (self.el.get(self.attr) if self.attr else self.el.text) or ""
+
+    def set(self, value: str) -> None:
+        if self.attr:
+            self.el.set(self.attr, value)
+            return
+        self.el.text = value
+        if value != value.strip() and etree.QName(self.el).localname in ("t", "delText"):
+            self.el.set(XML_SPACE, "preserve")
+
+
+def _groups(root, part: str):
+    """Lists of slots. The slots of one list read as one text."""
+    props = part.startswith(("docProps/", "customXml/"))
+    rels = part.endswith(".rels")
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        holders = _BLOCKS.get(el.tag)
+        if holders:
+            # A text box holds paragraphs inside a paragraph; each word belongs
+            # to the nearest one.
+            slots = [_Slot(x) for x in el.iter(*holders)
+                     if next((p for p in x.iterancestors() if p.tag in _BLOCKS), None) is el]
+            if slots:
+                yield slots
+        elif el.tag in _ALONE or (props and len(el) == 0 and (el.text or "").strip()):
+            yield [_Slot(el)]
+        local = etree.QName(el).localname
+        for name in el.attrib:
+            if name in _WORD_ATTRS or "%s@%s" % (name, local) in _WORD_ATTRS:
+                yield [_Slot(el, name)]
+        if rels and el.get("TargetMode") == "External":
+            yield [_Slot(el, "Target")]
+
+
+def _parse(raw: bytes):
+    """The part as a tree, or None when it is not XML."""
+    try:
+        return etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True,
+                                                     huge_tree=True))
+    except (etree.XMLSyntaxError, ValueError):
+        return None
+
+
+def _iter_trees(zf):
+    for item in zf.infolist():
+        if os.path.splitext(item.filename)[1].lower() in BINARY_EXT:
+            continue
+        root = _parse(zf.read(item.filename))
+        if root is not None:
+            yield item, root
+
+
+def _part_text(root, part: str) -> str:
+    return "\n".join("".join(s.get() for s in g) for g in _groups(root, part))
+
+
+def finder(m) -> "re.Pattern":
+    """The mapping as a pattern: whole words, any case."""
+    find = m["find"]
+    head = r"(?<!\w)" if re.match(r"\w", find) and not m.get("partial") else ""
+    tail = r"(?!\w)" if re.search(r"\w$", find) and not m.get("partial") else ""
+    return re.compile(head + re.escape(find) + tail, re.I)
+
+
+def left_over(text: str, m) -> int:
+    """How often the find string is still there, not counting the copies the
+    replacement itself put in ("John" to "John Doe", "canvas" to "Canvas")."""
+    if m["replace"]:
+        text = text.replace(m["replace"], "\x00")
+    return len(finder(m).findall(text))
+
+
+def _replace_in(slots, m) -> int:
+    """Replace in one run of words that may be split across several elements."""
+    texts = [s.get() for s in slots]
+    whole = "".join(texts)
+    hits = list(finder(m).finditer(whole))
+    if not hits:
+        return 0
+    ends, at = [], 0
+    for x in texts:
+        at += len(x)
+        ends.append(at)
+    out = [[] for _ in texts]
+    pos = 0
+
+    def keep(a, b):
+        start = 0
+        for i, end in enumerate(ends):
+            lo, hi = max(a, start), min(b, end)
+            if lo < hi:
+                out[i].append(whole[lo:hi])
+            start = end
+
+    for hit in hits:
+        keep(pos, hit.start())
+        out[next(i for i, end in enumerate(ends) if hit.start() < end)].append(m["replace"])
+        pos = hit.end()
+    keep(pos, len(whole))
+    for slot, old, new in zip(slots, texts, map("".join, out)):
+        if new != old:
+            slot.set(new)
+    return len(hits)
+
+
+def _shape(root):
+    """Everything about a part except its words."""
+    rows = []
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        local = etree.QName(el).localname
+        rows.append((el.tag, tuple(sorted(
+            (k, v) for k, v in el.attrib.items()
+            if k != XML_SPACE and k not in _WORD_ATTRS
+            and "%s@%s" % (k, local) not in _WORD_ATTRS
+            and not (k == "Target" and el.get("TargetMode") == "External")))))
+    return rows
 
 
 def classify(path):
@@ -80,17 +231,6 @@ def classify(path):
     return "other"
 
 
-def iter_text_parts(zf):
-    for item in zf.infolist():
-        if os.path.splitext(item.filename)[1].lower() in BINARY_EXT:
-            continue
-        data = zf.read(item.filename)
-        try:
-            yield item, data.decode("utf-8"), data
-        except UnicodeDecodeError:
-            yield item, None, data
-
-
 def _normalize(mappings):
     """Accept [{find, replace}] or {find: replace}; drop empty finds."""
     if isinstance(mappings, dict):
@@ -100,7 +240,8 @@ def _normalize(mappings):
         find = (m.get("find") or "")
         if not find:
             continue
-        out.append({"find": find, "replace": m.get("replace") or ""})
+        out.append({"find": find, "replace": m.get("replace") or "",
+                    "partial": bool(m.get("partial"))})
     return out
 
 
@@ -120,9 +261,8 @@ def scan_file(path, pattern):
         return res
     rx = re.compile(pattern, re.I)
     with zipfile.ZipFile(path) as zf:
-        for item, text, _raw in iter_text_parts(zf):
-            if text is None:
-                continue
+        for item, root in _iter_trees(zf):
+            text = _part_text(root, item.filename)
             res["parts"] += 1
             for m in rx.finditer(text):
                 s = max(0, m.start() - 70)
@@ -167,8 +307,9 @@ def set_core_prop(text, tag, value):
     return text, False
 
 
-def verify_file(out, mappings):
-    """Archive intact and zero residual across every text part."""
+def verify_file(out, mappings, original=None):
+    """Archive intact, nothing left to replace, and with `original` given, the
+    markup of every part exactly what it was."""
     mappings = _normalize(mappings)
     residual = {m["find"]: 0 for m in mappings}
     try:
@@ -178,13 +319,20 @@ def verify_file(out, mappings):
                 "problems": ["output is not a zip: %s" % exc]}
     with zv:
         bad_entry = zv.testzip()
-        for item, text, _raw in iter_text_parts(zv):
-            if text is None:
-                continue
+        shapes = {}
+        for item, root in _iter_trees(zv):
+            text = _part_text(root, item.filename)
+            if original:
+                shapes[item.filename] = _shape(root)
             for m in mappings:
-                for variant in find_variants(m["find"]):
-                    residual[m["find"]] += len(re.findall(re.escape(variant), text, re.I))
+                residual[m["find"]] += left_over(text, m)
     problems = []
+    if original:
+        with zipfile.ZipFile(original) as zo:
+            before = {item.filename: _shape(root) for item, root in _iter_trees(zo)}
+        moved = sorted(k for k in set(before) | set(shapes) if before.get(k) != shapes.get(k))
+        if moved:
+            problems.append("the markup changed, not only the words, in " + ", ".join(moved[:4]))
     if bad_entry is not None:
         problems.append("zip integrity failed at %r" % bad_entry)
     left = {k: v for k, v in residual.items() if v}
@@ -218,8 +366,8 @@ def apply_map(path, mappings, out, set_author=None, set_lastmodifiedby=None):
     changed_parts = {}
     notes = []
     buf = io.BytesIO()
-    # single pass over EVERY part: binary parts copy through byte-for-byte,
-    # text parts get the replacements. (A second bookkeeping pass over the
+    # single pass over EVERY part: a part with nothing to replace copies
+    # through byte-for-byte, the others get the replacements. (A second bookkeeping pass over the
     # half-written archive is unreadable mid-write - central directory only
     # exists after close - and cost a real crash before this comment existed.)
     with zipfile.ZipFile(path) as zin, zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zout:
@@ -228,36 +376,36 @@ def apply_map(path, mappings, out, set_author=None, set_lastmodifiedby=None):
             if os.path.splitext(item.filename)[1].lower() in BINARY_EXT:
                 zout.writestr(item, raw)
                 continue
-            try:
-                text = raw.decode("utf-8")
-            except UnicodeDecodeError:
+            root = _parse(raw)
+            if root is None:
                 zout.writestr(item, raw)
                 continue
             total = 0
-            for m in mappings:
-                repl = xml_escape(m["replace"])
-                for variant in find_variants(m["find"]):
-                    text, n = re.subn(re.escape(variant), repl, text, flags=re.I)
+            for slots in _groups(root, item.filename):
+                for m in mappings:
+                    n = _replace_in(slots, m)
                     total += n
                     replaced[m["find"]] += n
-            if item.filename == CORE_PROPS:
-                if set_author is not None:
-                    text, ok = set_core_prop(text, "dc:creator", set_author)
-                    changed_parts.setdefault(item.filename, 0)
-                    if not ok:
-                        notes.append("no <dc:creator> element to set in core.xml")
-                if set_lastmodifiedby is not None:
-                    text, ok = set_core_prop(text, "cp:lastModifiedBy", set_lastmodifiedby)
-                    changed_parts.setdefault(item.filename, 0)
-                    if not ok:
-                        notes.append("no <cp:lastModifiedBy> element to set in core.xml")
             if total:
-                changed_parts[item.filename] = changed_parts.get(item.filename, 0) + total
-            zout.writestr(item, text.encode("utf-8"))
+                changed_parts[item.filename] = total
+                raw = etree.tostring(root.getroottree(), xml_declaration=True,
+                                     encoding="UTF-8", standalone=True)
+            if item.filename == CORE_PROPS:
+                text = raw.decode("utf-8")
+                for tag, value in (("dc:creator", set_author),
+                                   ("cp:lastModifiedBy", set_lastmodifiedby)):
+                    if value is None:
+                        continue
+                    text, ok = set_core_prop(text, tag, value)
+                    changed_parts.setdefault(item.filename, 0)
+                    if not ok:
+                        notes.append("no <%s> element to set in core.xml" % tag)
+                raw = text.encode("utf-8")
+            zout.writestr(item, raw)
     with open(out, "wb") as f:
         f.write(buf.getvalue())
 
-    ver = verify_file(out, mappings)
+    ver = verify_file(out, mappings, original=path)
     never = [k for k, v in replaced.items() if v == 0]
     return {"ok": ver["ok"], "refused": False, "input": str(path), "output": str(out),
             "replacements": replaced, "residual": ver["residual"],
@@ -281,8 +429,7 @@ def cmd_apply(args):
         flag = "" if left == 0 else "   RESIDUAL=%d !!" % left
         print("%-52s x%d%s" % (k[:52], v, flag))
     if res["unmatched_mappings"]:
-        print("NEVER MATCHED (word may have split the text across runs - check with "
-              "`scan`): %s" % ", ".join(repr(n) for n in res["unmatched_mappings"]))
+        print("NEVER MATCHED (check the wording with `scan`): %s" % ", ".join(repr(n) for n in res["unmatched_mappings"]))
     if not res["zip_ok"]:
         print("ZIP INTEGRITY FAILED")
     for p, n in sorted(res["parts_changed"].items()):

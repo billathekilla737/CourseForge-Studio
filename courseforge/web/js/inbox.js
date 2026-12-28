@@ -395,7 +395,10 @@
       <div id="ibInsight"></div>
       <div class="ibMsgs">${(t.transcript || []).map(m => `
         <div class="ibMsg${m.from === 'you' ? ' mine' : ''}">
-          <div class="ibFrom">${esc(m.from === 'you' ? 'You' : nameFor(t, m.from))}</div>
+          <div class="ibFrom">${esc(m.from === 'you' ? 'You' : nameFor(t, m.from))}${
+            m.private ? ` <span class="hint">${m.from === 'you'
+              ? 'only to ' + esc(m.private.map(tag => nameFor(t, tag)).join(', '))
+              : 'only to you'}</span>` : ''}</div>
           ${m.body ? `<div class="ibBody">${esc(m.body)}</div>` : ''}
           ${fileHtml(t, m)}
         </div>`).join('')}</div>
@@ -504,6 +507,12 @@
     $('#ibAskNo').onclick = () => { host.innerHTML = ''; host.dataset.open = '0'; };
   }
 
+  function isOpen(t) {
+    const view = $('#viewInbox');
+    return String(mem().open) === String(t.id) && !!$('#ibDraft')
+      && !!view && !view.classList.contains('hidden');
+  }
+
   function readThread(t, instructions) {
     mem().told[t.id] = instructions || '';
     runJob(instructions ? 'Drafting to your instruction' : 'Drafting a reply',
@@ -512,6 +521,12 @@
       if (!out) return;
       mem().read[t.id] = out;
       mem().drafts[t.id] = out.draft || '';
+      if (!isOpen(t)) {
+        /* The job was docked and another thread is on the screen. Drawing here
+           would put this student's draft under that one. */
+        setStatus(`the draft for "${t.subject}" is ready; open that thread to read it`, 'ok');
+        return;
+      }
       drawInsight(t, out);
       drawDraft(t, out.draft || '');
       setStatus('drafted; nothing sent', 'ok');
@@ -536,6 +551,10 @@
   function drawDraft(t, text) {
     const host = $('#ibDraft');
     if (!host) return;
+    const all = t.with || [];
+    const some = t.reply_to || all;
+    const names = list => list.map(p => studentLabel(p) || p.tag).join(', ');
+    const split = some.length < all.length;
     host.innerHTML = `<div class="ibDraftBox" id="ibDraftBox">
       <label class="srOnly" for="ibReply">Your reply</label>
       <textarea id="ibReply" rows="6"
@@ -549,9 +568,12 @@
         <button class="btn" type="button" id="ibRedo">Draft it again…</button>
         <button class="btn" type="button" id="ibClear">Discard</button>
         <span class="spacer"></span>
-        <span class="hint">Goes to ${esc((t.with || []).map(p => studentLabel(p) || p.tag).join(', '))}
+        <span class="hint">Goes to <span id="ibGoes">${esc(names(some))}</span>
           as you, from your Canvas account.</span>
       </div>
+      ${split ? `<label class="hint"><input type="checkbox" id="ibAll">
+        Send it to all ${all.length} people in this thread. The message being answered
+        was only to you.</label>` : ''}
       <p class="hint ibAttachHint">Paste a picture into the reply, or drop files on this
         box, to attach them. They stay on this computer until you send.</p>
     </div>`;
@@ -559,6 +581,10 @@
     box.oninput = () => { mem().drafts[t.id] = box.value; };
     drawFiles(t);
     wireAttach(t, box);
+    const toAll = $('#ibAll');
+    if (toAll) toAll.onchange = () => {
+      $('#ibGoes').textContent = names(toAll.checked ? all : some);
+    };
     $('#ibRedo').onclick = () => askFirst(t);
     $('#ibClear').onclick = () => {
       delete mem().drafts[t.id];
@@ -575,10 +601,12 @@
         return;
       }
       const attachments = files.map(f => f.id);
+      const everyone = !!(toAll && toAll.checked);
+      const people = everyone || !split ? all : some;
       runJobConfirmed(attachments.length ? 'Sending the reply and its attachments'
         : 'Sending the reply',
         (token) => api('/inbox/' + encodeURIComponent(t.id) + '/reply',
-          { body: { body, attachments, confirm: token } }),
+          { body: { body, attachments, everyone, confirm: token } }),
         out => {
           if (!out) return;
           delete mem().drafts[t.id];
@@ -586,11 +614,13 @@
           dropFiles(t.id);
           setStatus(out.warning || ('sent to ' + (out.sent_to || []).join(', ')),
             out.warning ? 'err' : 'ok');
-          openInbox(t.id);
+          if (isOpen(t)) openInbox(t.id);
         },
-        { title: 'Send this to a student?',
+        { title: people.length > 1 ? `Send this to ${people.length} people?`
+            : 'Send this to a student?',
           verb: 'Yes, send it',
-          note: 'This goes to the student from your Canvas account, under your name. '
+          note: (people.length > 1 ? `This goes to ${people.length} people` : 'This goes to the student')
+              + ' from your Canvas account, under your name. '
               + 'A sent message cannot be taken back.' });
     };
   }

@@ -157,7 +157,9 @@
           ? `<span class="muted">${esc((c.waiting || []).some(w => w.listed)
               ? 'not scanned yet' : 'never looked at')}</span>`
           : esc(c.before)}</td>
-        <td class="num">${c.after == null ? '' : esc(c.after)}</td>
+        <td class="num">${c.after == null ? '' : esc(c.after)}${c.not_sent
+          ? `<br><span class="muted">${esc(c.ready)} once ${esc(c.not_sent)} fixed
+            ${c.not_sent === 1 ? 'copy is' : 'copies are'} uploaded</span>` : ''}</td>
         <td class="num">${c.gain == null ? '' : (c.gain > 0 ? '+' + esc(c.gain) : esc(c.gain))}</td>
         <td class="num">${esc(c.files)}</td>
         <td>${waitCell(c)}</td>
@@ -181,8 +183,8 @@
     if (!todo.length) return '';
     const n = todo.length;
     return `<div class="callout rpTodo">
-      <b>${esc(n)} course${n === 1 ? ' has' : 's have'} no score, because
-        ${n === 1 ? 'its' : 'their'} files have not been looked at.</b>
+      <b>${esc(n)} course${n === 1 ? ' has' : 's have'} files that have not been looked at,
+        and the score leaves them out.</b>
       <p>The report only reads what is already on this computer, so running it
         again will not change these. Scanning downloads a copy of each file and
         looks at it. It uploads nothing and changes nothing in Canvas.</p>

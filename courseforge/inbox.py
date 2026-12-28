@@ -43,14 +43,22 @@ MAX_BODY = 4000          # of one message, before it is handed to a model
 MAX_THREADS = 60
 
 
+# HTML, and only HTML. A student's "#include <iostream>" and "a < b && c > d"
+# have the same marks in them, and they are what the question is about.
+_TAG = re.compile(
+    r"<!--.*?-->|</?(?:a|abbr|b|blockquote|br|center|code|dd|div|dl|dt|em|font|h[1-6]|hr|i|"
+    r"iframe|img|li|ol|p|pre|s|small|source|span|strike|strong|sub|sup|table|tbody|td|tfoot|"
+    r"th|thead|tr|u|ul|video|audio)"
+    r"(?:\s+[\w:-]+(?:\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s\"'<>]+))?)*\s*/?>", re.I | re.S)
+
+
 def _text(raw: str) -> str:
     """Canvas message bodies are plain text with the odd entity. Flatten.
 
     Tags come out, which is what used to drop every picture. Files are lifted
     off the message first (see message_assets) and shown beside this text.
     """
-    out = html.unescape(str(raw or ""))
-    out = re.sub(r"<[^>]+>", " ", out)
+    out = html.unescape(_TAG.sub(" ", str(raw or "")))
     return re.sub(r"[ \t]+\n", "\n", re.sub(r"[ \t]{2,}", " ", out)).strip()
 
 
@@ -395,8 +403,27 @@ class Thread:
                           lambda m: f"{m.group(1)}{m.group(2)}{tag}", text)
         return text
 
-    def unmask(self, text: str) -> str:
-        return self.names.unmask(text or "")
+    def unmask(self, text: str, legal: bool = False) -> str:
+        return self.names.unmask(text or "", legal)
+
+    def private_to(self, msg: dict) -> list[dict] | None:
+        """The people a message was between, when that is not all of them.
+
+        In a group thread Canvas lets a student answer only the instructor.
+        """
+        among = {str(u) for u in (msg.get("participating_user_ids") or [])}
+        if not among:
+            return None
+        some = [p for p in self.people if str(p.get("id")) in among]
+        return some if some and len(some) < len(self.people) else None
+
+    def answer_to(self) -> list[dict] | None:
+        """Who a reply goes to unless somebody says otherwise: the people on
+        the newest message from a student. None means the whole thread."""
+        for msg in self.row.get("messages") or []:          # newest first
+            if str(msg.get("author_id") or "") not in ("", self.me_id):
+                return self.private_to(msg)
+        return None
 
     def view(self) -> dict:
         """The thread as the screen draws it: real names, this machine only."""
@@ -438,7 +465,9 @@ class Thread:
                 if mask:
                     shown["name"] = self.mask(shown.get("name") or "")
                 files.append(shown)
+            private = self.private_to(msg)
             out.append({
+                "private": [self.tag(p.get("id")) for p in private] if private else None,
                 "id": msg.get("id"),
                 "from": "you" if author == self.me_id else self.tag(author),
                 "at": msg.get("created_at"),
@@ -483,6 +512,7 @@ def thread(app, conversation_id) -> dict:
     t = Thread(app, row, app.me_id)
     out = t.view()
     out["transcript"] = t.transcript(row, mask=False, base=canvas_base(app))
+    out["reply_to"] = out_people(t, t.answer_to())
     return out
 
 
@@ -551,7 +581,8 @@ def read_thread(app, conversation_id, model: str | None = None,
     lines = ["Course: %s" % (course or "not a course message"),
              "Subject: %s" % t.mask(t.row.get("subject") or "(no subject)"), ""]
     for m in msgs:
-        lines.append("%s wrote:\n%s\n" % (m["from"], m["body"]))
+        lines.append("%s wrote%s:\n%s\n" % (
+            m["from"], " privately" if m.get("private") else "", m["body"]))
         names = [f.get("name") or "file" for f in (m.get("files") or [])]
         if names:
             lines.append("Attached (the instructor can already see these): %s\n" % ", ".join(names))
@@ -607,10 +638,11 @@ def read_thread(app, conversation_id, model: str | None = None,
         # Both forms: the tagged one is what was actually generated, and the
         # readable one is what goes in the box. Sending re-resolves from the
         # box, so an edit is never lost to the tag round trip.
-        "draft": t.unmask(draft),
+        "draft": t.unmask(draft, legal=True),
         "draft_tagged": draft,
         "instructions": instructions or "",
         "with": out_people(t),
+        "reply_to": out_people(t, t.answer_to()),
         "note": "Nothing has been sent. This draft exists only on this computer.",
     }
 
@@ -630,10 +662,14 @@ def fetch_file(app, conversation_id, key: str):
         raise ValueError("That file is not on this thread.")
     root = Path(app.store.root) / ".inbox-cache"
     root.mkdir(parents=True, exist_ok=True)
+    _sweep_outbox(root)
     safe_cid = re.sub(r"[^A-Za-z0-9_-]", "", str(conversation_id))[:40] or "thread"
     stem = re.sub(r"[^A-Za-z0-9._-]+", "-", asset.get("name") or "file").strip(".-")[:80] or "file"
     dest = root / ("%s-%s-%s" % (safe_cid, key, stem))
-    app.client.download(asset["url"], dest)
+    # Seeking in a video asks for the file again and again. Written over while it
+    # is being read, it fails on Windows.
+    if not (dest.is_file() and dest.stat().st_size):
+        app.client.download(asset["url"], dest)
     # The type comes from the name and never from Canvas, which repeats what the
     # sender declared: "essay.pdf" sent as XML ran its script in this app.
     mime = _kind_mime(asset.get("name") or "")
@@ -653,9 +689,9 @@ def _kind_mime(name: str) -> str:
     return known.get(ext, "application/octet-stream")
 
 
-def out_people(t: "Thread") -> list[dict]:
+def out_people(t: "Thread", some: list[dict] | None = None) -> list[dict]:
     return [{"tag": t.tag(p.get("id")), "name": p.get("name") or "",
-             "user_id": str(p.get("id"))} for p in t.people]
+             "user_id": str(p.get("id"))} for p in (t.people if some is None else some)]
 
 
 # ---------------------------------------------------------------- attaching
@@ -920,12 +956,15 @@ def _attached_count(app, conversation_id, out) -> int | None:
 
 # ------------------------------------------------------------------ sending
 def send_reply(app, conversation_id, body: str, confirm_token: str | None = None,
-               log=lambda *_a, **_k: None, attachments=None) -> dict:
+               log=lambda *_a, **_k: None, attachments=None, everyone: bool = False) -> dict:
     """Send one reply, to one thread, after the gate has been through twice.
 
     No batch form and no rule that sends on its own. Whatever a queue of
     unattended replies would save, it is not worth the morning somebody finds
     out their tool told a student something it had no business saying.
+
+    In a group thread, a message one student sent only to you is answered to
+    that student. `everyone` sends it to the whole thread instead.
 
     `attachments` are ids from `stage_file`. They are named in the sentence,
     bound into the confirmation by what they hash to, and uploaded only after
@@ -938,14 +977,17 @@ def send_reply(app, conversation_id, body: str, confirm_token: str | None = None
     files = staged(app, conversation_id, attachments)
     row = app.client.conversation(conversation_id, mark_read=False)
     t = Thread(app, row, app.me_id)
-    who = ", ".join(p["name"] or p["tag"] for p in out_people(t)) or "this thread"
+    some = None if everyone else t.answer_to()
+    people = out_people(t, some)
+    who = ", ".join(p["name"] or p["tag"] for p in people) or "this thread"
     subject = t.row.get("subject") or "(no subject)"
 
     # A tag left in the text would reach the student as "Student-14". Resolve
     # from the box, so an edit the instructor made is what goes out.
-    final = t.unmask(body)
+    final = t.unmask(body, legal=True)
 
-    gated = {"conversation_id": str(conversation_id), "body": final}
+    gated = {"conversation_id": str(conversation_id), "body": final,
+             "to": sorted(p["user_id"] for p in people)}
     if files:
         # The hash, not the name: swapping a picture for another of the same
         # name after the review screen must not ride on the same Yes.
@@ -955,16 +997,18 @@ def send_reply(app, conversation_id, body: str, confirm_token: str | None = None
               'Send this reply to %s in Canvas about "%s"%s'
               % (who, subject, _files_phrase(files)),
               confirm_token,
-              detail=final[:1200],
+              detail=(("Only %s. The other %d in this thread will not see it.\n\n"
+                       % (who, len(t.people) - len(some)) if some else "") + final)[:1200],
               what="replying to a student")
+    only = {"recipients": [p["user_id"] for p in people]} if some else {}
 
     ids, sent = _upload(app, files, log)
     if ids:
         log("sending the reply", len(ids), len(ids) + 1)
-        out = app.client.reply_to_conversation(conversation_id, final, attachment_ids=ids)
+        out = app.client.reply_to_conversation(conversation_id, final, attachment_ids=ids, **only)
     else:
         log("sending the reply")
-        out = app.client.reply_to_conversation(conversation_id, final)
+        out = app.client.reply_to_conversation(conversation_id, final, **only)
     attached = _attached_count(app, conversation_id, out) if ids else 0
     _drop_staged(app, files)
 
@@ -989,7 +1033,7 @@ def send_reply(app, conversation_id, body: str, confirm_token: str | None = None
     audit.record(
         app.course_dir(t.course_id) if t.course_id else app.store.root,
         "inbox", "replied", said,
-        students=[audit.person(p["user_id"], p["name"]) for p in out_people(t)],
+        students=[audit.person(p["user_id"], p["name"]) for p in people],
         count=1, course_id=t.course_id or "", detail=detail)
     log("sent")
     try:
@@ -997,7 +1041,7 @@ def send_reply(app, conversation_id, body: str, confirm_token: str | None = None
     except Exception as exc:  # noqa: BLE001
         log("sent, but the unread mark could not be cleared (%s)" % exc)
     result = {"ok": True, "conversation_id": str(conversation_id),
-              "sent_to": [p["name"] or p["tag"] for p in out_people(t)],
+              "sent_to": [p["name"] or p["tag"] for p in people],
               "body": final, "canvas": out}
     if files:
         result.update(files=[f["name"] for f in files], attached=attached)

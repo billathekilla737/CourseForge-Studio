@@ -170,13 +170,28 @@ def _key(user_id: str) -> str:
     return f"students/{user_id}.json"
 
 
-def _sync_payload(app, user_id: str) -> dict:
+def _sync_payload(app, user_id: str, fresh: bool = False) -> dict:
+    """What is saved about this student. `fresh` asks Canvas first, so a note
+    written on the other computer is the one shown."""
     uid = str(user_id)
     key = _key(uid)
     sync = getattr(app, "state_sync", None)
     if sync is None or not hasattr(sync, "get"):
         return {"user_id": uid, "notes": "", "history": []}
     env = sync.get(key)
+    theirs = None
+    if fresh and getattr(sync, "enabled", False) and hasattr(sync, "hydrate"):
+        mine = (env or {}).get("payload") if isinstance(env, dict) else None
+        try:
+            got = sync.hydrate(key, mine or {})
+            if isinstance(got, dict) and isinstance(got.get("payload"), dict):
+                env = {**(env or {}), **got}
+            if got.get("action") == "diverged":
+                other = (got.get("remote") or {}).get("payload") or {}
+                if str(other.get("notes") or "") != str((mine or {}).get("notes") or ""):
+                    theirs = str(other.get("notes") or "")
+        except Exception:  # noqa: BLE001  the copy here is still worth showing
+            pass
     payload = (env or {}).get("payload") if isinstance(env, dict) else None
     if not isinstance(payload, dict):
         payload = {}
@@ -188,6 +203,7 @@ def _sync_payload(app, user_id: str) -> dict:
         "rev": (env or {}).get("rev") if isinstance(env, dict) else None,
         "written_at": (env or {}).get("written_at") if isinstance(env, dict) else None,
         "synced": sync is not None,
+        "theirs": theirs,
     }
 
 
@@ -345,11 +361,11 @@ def inbox_with(app, user_id: str) -> list[dict]:
 def grades_here(app, user_id: str, course_id) -> dict | None:
     if not course_id:
         return None
-    found = identity.known(app, user_id)
-    if not found:
-        return None
-    tag, _row = found
     try:
+        # This course's own tag. The one from another course is somebody else here.
+        tag = identity.for_course(app, course_id).tag_for(user_id)
+        if not tag:
+            return None
         return tagged.student_view(app, course_id, tag)
     except Exception:  # noqa: BLE001
         return None
@@ -366,9 +382,9 @@ def dossier(app, user_id: str, course_id=None) -> dict:
     row = person(app, uid)
     legal = row.get("name") or ""
     nick = nicknames.lookup(uid, root=getattr(app.store, "root", None))
-    saved = _sync_payload(app, uid)
+    saved = _sync_payload(app, uid, fresh=True)
     history = merge_history(saved.get("history") or [], local_history(app, uid))
-    if history != (saved.get("history") or []):
+    if history != (saved.get("history") or []) and saved.get("theirs") is None:
         remembered = remember(app, uid, saved.get("notes") or "", history)
         if remembered.get("conflict"):
             saved["conflict"] = True
@@ -392,7 +408,8 @@ def dossier(app, user_id: str, course_id=None) -> dict:
             "synced": bool(saved.get("synced")),
             "rev": saved.get("rev"),
             "written_at": saved.get("written_at"),
-            "conflict": bool(saved.get("conflict")),
+            "conflict": bool(saved.get("conflict")) or saved.get("theirs") is not None,
+            "theirs": saved.get("theirs"),
         },
         "history": history,
         "watch_notes": watchnotes.for_student(app.store.root, uid),
@@ -612,9 +629,15 @@ def _flatten_submissions(items) -> list[dict]:
     return out
 
 
+# Handed over in class, or not at all, so Canvas never sees it turned in.
+_NOT_THROUGH_CANVAS = {"none", "on_paper", "not_graded", ""}
+
+
 def _turned_in(sub: dict) -> bool:
     if sub.get("submitted_at"):
         return True
+    if sub.get("missing"):            # a zero typed in for work that never came
+        return False
     return sub.get("workflow_state") in ("submitted", "graded", "pending_review")
 
 
@@ -639,9 +662,12 @@ def work_items(submissions, now: datetime | None = None) -> list[dict]:
         due = _when(sub.get("cached_due_date") or assignment.get("due_at"))
         past = due is not None and due <= now
         turned_in = _turned_in(sub)
+        kinds = assignment.get("submission_types")
+        on_paper = (isinstance(kinds, list) and bool(kinds)
+                    and set(map(str, kinds)) <= _NOT_THROUGH_CANVAS)
         # A due date that is still ahead wins over a stale missing flag,
         # which is what an extension looks like before Canvas clears it.
-        if (past and not turned_in) or (sub.get("missing") and not turned_in and (due is None or past)):
+        if (past and not turned_in and not on_paper) or (sub.get("missing") and not turned_in and (due is None or past)):
             kind = "missing"
             seconds = int((now - due).total_seconds()) if due else 0
         elif sub.get("late") or (turned_in and _seconds(sub.get("seconds_late")) > 0):

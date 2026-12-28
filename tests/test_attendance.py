@@ -175,6 +175,73 @@ class OnDisk(unittest.TestCase):
                      {"sha256": _digest(book.clean_book(stored))})
         self.assertEqual(book.outstanding(self.app), [])
 
+    def test_a_named_course_folder_is_still_that_course(self):
+        from courseforge.statesync import _digest, save_sidecar
+        stored = book.apply_marks(book.empty_book(), "2026-09-02", [
+            {"user_id": "101", "status": "absent"}])
+        book.save(self.app, "734975", stored)
+        old = self.tmp / "734975"
+        old.rename(self.tmp / "734975 - Example Course")
+        self.assertEqual(book.outstanding(self.app), ["734975"])
+        save_sidecar(self.tmp, book.sync_key("734975"),
+                     {"sha256": _digest(book.clean_book(stored))})
+        self.assertEqual(book.outstanding(self.app), [])
+
+    def _canvas(self, reads):
+        """A stand-in for the sync. `reads` are the answers, in order."""
+        from unittest import mock
+        puts = []
+
+        class Conflict(Exception):
+            pass
+
+        class Sync:
+            enabled, folder = True, "f"
+            conflict = False
+
+            def put(self, key, payload, force=False):
+                if self.conflict and not force:
+                    raise Conflict()
+                puts.append(payload)
+                return {"did": "sent"}
+
+        self.app.state_sync, self.app.client = Sync(), object()
+        self.addCleanup(lambda: setattr(self.app, "state_sync", None))
+        patch = mock.patch("courseforge.statesync.pull", side_effect=reads)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return puts
+
+    def _marked(self, uid):
+        return book.apply_marks(book.empty_book(), "2026-09-02", [
+            {"user_id": uid, "status": "absent"}])
+
+    def test_a_failed_read_sends_nothing(self):
+        book.save(self.app, "734975", self._marked("101"))
+        puts = self._canvas([OSError("down")])
+        out = book.reconcile(self.app, "734975")
+        self.assertIn("101", out["marks"]["2026-09-02"])
+        self.assertEqual(puts, [])
+
+    def test_a_save_from_the_other_computer_in_between_is_merged(self):
+        from unittest import mock
+        book.save(self.app, "734975", self._marked("101"))
+        puts = self._canvas([None, {"payload": self._marked("205")}])
+        self.app.state_sync.conflict = True
+        with mock.patch.object(book, "nudge"):
+            book.reconcile(self.app, "734975")
+        self.assertEqual(set(puts[-1]["marks"]["2026-09-02"]), {"101", "205"})
+        self.assertEqual(set(book.load(self.app, "734975")["marks"]["2026-09-02"]),
+                         {"101", "205"})
+
+    def test_the_rest_present_leaves_an_absent_in_the_same_request(self):
+        out = book.apply_marks(
+            book.empty_book(), "2026-09-02",
+            [{"user_id": "205", "status": "absent", "updated": "2026-09-02T15:00:00+00:00"}],
+            roster_ids=["101", "205"], fill="present")
+        cell = out["marks"]["2026-09-02"]
+        self.assertEqual((cell["101"]["status"], cell["205"]["status"]), ("present", "absent"))
+
     def test_a_status_click_saves_without_calling_canvas(self):
         from unittest import mock
         from courseforge.attendance import routes

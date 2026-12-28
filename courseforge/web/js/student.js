@@ -609,7 +609,7 @@ async function openStudent(userId, courseId) {
         <div class="foot" style="margin:.6rem 0 1.2rem">
           <button class="btn" id="stSave">Save note</button>
           <span id="stSaveMsg" class="muted">${data.notes && data.notes.conflict
-            ? 'Canvas has a newer copy — reload before saving over it.'
+            ? 'Your other computer saved a different note. Combine them, then save.'
             : (data.notes && data.notes.written_at
               ? ('last written ' + esc(data.notes.written_at)) : '')}</span>
         </div>
@@ -646,6 +646,19 @@ async function openStudent(userId, courseId) {
     }
   };
 
+  const showTheirs = theirs => {
+    let box = $('#stNotesTheirs');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'stNotesTheirs';
+      box.className = 'callout';
+      $('#stNotes').after(box);
+    }
+    box.innerHTML = `<b>From your other computer</b><div class="prose">${
+      esc(theirs || '(it was cleared there)')}</div>`;
+  };
+  if (data.notes && data.notes.theirs != null) showTheirs(data.notes.theirs);
+
   const save = $('#stSave');
   if (save) save.onclick = async () => {
     const msg = $('#stSaveMsg');
@@ -659,17 +672,7 @@ async function openStudent(userId, courseId) {
     } catch (err) {
       if (msg) msg.textContent = err.message;
       const theirs = err.body && err.body.theirs;
-      if (theirs != null) {
-        let box = $('#stNotesTheirs');
-        if (!box) {
-          box = document.createElement('div');
-          box.id = 'stNotesTheirs';
-          box.className = 'callout';
-          $('#stNotes').after(box);
-        }
-        box.innerHTML = `<b>From your other computer</b><div class="prose">${
-          esc(theirs || '(it was cleared there)')}</div>`;
-      }
+      if (theirs != null) showTheirs(theirs);
     }
   };
 
@@ -795,7 +798,7 @@ function studentPageOpen() {
 }
 
 function setNote(line) {
-  ['stCourseNote', 'stLateNote', 'stuLateNote'].forEach(id => {
+  ['stCourseNote', 'stLateNote'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.textContent = line;
   });
@@ -829,8 +832,9 @@ function lateListHtml(courses) {
       : (course.unread
         ? '<p class="muted">This class was not read.</p>'
         : `<ul class="stWork">${rows}</ul>`);
-    const remind = items.length && course.course_id
+    const remind = missing && course.course_id
       ? `<button type="button" class="btn sm stRemind" data-course="${esc(course.course_id)}"
+          title="Send a Canvas message listing the ${missing} missing"
           data-name="${esc(name)}">Remind</button>`
       : '';
     return `<details class="stLateClass">
@@ -848,10 +852,13 @@ function paintLateList(courses, message) {
   lateReminderItems = {};
   (courses || []).forEach(course => {
     if (!course || course.course_id == null) return;
+    // Only what never came in. Late work is here, and telling a student it is
+    // missing is wrong.
     lateReminderItems[String(course.course_id)] = (course.items || [])
+      .filter(item => item.kind === 'missing')
       .map(item => item.title || 'Assignment');
   });
-  ['stLateBody', 'stuLateBody'].forEach(id => {
+  ['stLateBody'].forEach(id => {
     const host = document.getElementById(id);
     if (!host) return;
     host.innerHTML = message
@@ -1141,55 +1148,5 @@ async function paintStudentLive(userId, pageGen) {
   }
 }
 
-let latePanelGen = 0;
-
-async function loadStudentLate(userId) {
-  const gen = ++latePanelGen;
-  const body = document.getElementById('stuLateBody');
-  const note = document.getElementById('stuLateNote');
-  if (!body) return;
-  const still = () => gen === latePanelGen && document.getElementById('stuLateBody') === body;
-  const startedAt = Date.now();
-  if (note) note.textContent = 'Reading each class…';
-  let started;
-  try {
-    started = await api('/student/' + encodeURIComponent(userId) + '/work',
-      { method: 'POST', body: {} });
-  } catch (err) {
-    if (!still()) return;
-    const message = err && err.status === 404
-      ? 'Close CourseForge Studio and open it again, then reload this page.'
-      : ((err && err.message) || 'Could not read late and missing work.');
-    if (note) note.textContent = err && err.status === 404 ? 'Needs a restart' : 'Could not read';
-    body.innerHTML = `<p class="muted">${esc(message)}</p>`;
-    return;
-  }
-  if (!still()) return;
-  try {
-    const info = await watchJob(started.job, startedAt, step => {
-      if (still()) setCourseBusy(step, startedAt);
-    }, still);
-    if (!info || !still()) return;
-    if (info.state === 'error') {
-      if (note) note.textContent = 'Could not read';
-      body.innerHTML = `<p class="err">${esc(info.error || 'The read failed.')}</p>`;
-      return;
-    }
-    const result = info.result || {};
-    const work = result.work || [];
-    const term = result.term || 'this term';
-    const n = countLateRows(work);
-    if (note) note.textContent = n
-      ? (n + (n === 1 ? ' item is' : ' items are') + ' late or missing for ' + term + '.')
-      : ('Nothing is late or missing for ' + term + '.');
-    body.innerHTML = lateListHtml(result.work || []);
-  } catch (err) {
-    if (!still()) return;
-    if (note) note.textContent = 'Could not read';
-    body.innerHTML = `<p class="err">${esc(err.message || 'The read failed.')}</p>`;
-  }
-}
-
 window.openStudent = openStudent;
 window.openStudents = openStudents;
-window.loadStudentLate = loadStudentLate;

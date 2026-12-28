@@ -57,6 +57,9 @@ def score_many(req):
         scored = [r for r in rows if r["before"] is not None]
         before = round(sum(r["before"] for r in scored) / len(scored), 1) if scored else None
         after = round(sum(r["after"] for r in scored) / len(scored), 1) if scored else None
+        ready = round(sum(r["ready"] for r in scored) / len(scored), 1) if scored else None
+        not_sent = sum(r["not_sent"] for r in scored)
+        partly = sum(1 for r in scored if any(p.get("left") for p in r["parts"]))
         # The courses a scan would actually change, and the passes it would
         # have to run. Without this the report can only say "not scanned" and
         # leave you to work out where to go next, which is what it did.
@@ -64,6 +67,7 @@ def score_many(req):
         first = rows[0] if rows else {}
         return {
             "courses": rows, "failed": failed, "before": before, "after": after,
+            "ready": ready, "not_sent": not_sent,
             "files": sum(r["files"] for r in rows),
             "unscanned": [{"course_id": r["course_id"], "course": r.get("course"),
                            "waiting": r.get("waiting") or []} for r in pending],
@@ -72,6 +76,10 @@ def score_many(req):
                 "Across %d course%s: %.0f now, %.0f before."
                 % (len(scored), "" if len(scored) == 1 else "s", after, before)
                 if scored else "Nothing in these courses has been scanned yet.")
+            + (" %d fixed cop%s not in Canvas yet; uploading would make it %.0f."
+               % (not_sent, "y is" if not_sent == 1 else "ies are", ready) if not_sent else "")
+            + (" %d course%s only partly checked."
+               % (partly, " was" if partly == 1 else "s were") if partly else "")
             + (" %d course%s could not be read." % (len(failed), "" if len(failed) == 1 else "s")
                if failed else ""),
             "method": first.get("method", ""),

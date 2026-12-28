@@ -181,6 +181,7 @@ class ReportsSurviveOneBadCourse(unittest.TestCase):
     def test_the_failing_course_is_named_and_the_rest_are_scored(self):
         from courseforge.reports import routes
         good = {"course_id": "1", "before": 60.0, "after": 90.0, "gain": 30.0,
+                "ready": 90.0, "not_sent": 0, "parts": [],
                 "files": 2, "needs_scan": False, "scan_kinds": [], "waiting": [],
                 "method": "m", "method_note": "n"}
 

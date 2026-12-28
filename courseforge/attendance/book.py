@@ -219,15 +219,14 @@ def save(app, course_id, book: dict) -> dict:
 
 
 def _remote(app, course_id) -> dict:
+    """The Canvas copy, {} when there is none. A read that fails raises: taken
+    for "no copy", it let this computer write over the other one's marks."""
     sync = getattr(app, "state_sync", None)
     client = getattr(app, "client", None)
     if sync is None or client is None or not getattr(sync, "enabled", False):
         return {}
-    try:
-        from ..statesync import pull
-        env = pull(client, sync_key(course_id), sync.folder)
-    except Exception:  # noqa: BLE001
-        return {}
+    from ..statesync import pull
+    env = pull(client, sync_key(course_id), sync.folder)
     payload = env.get("payload") if isinstance(env, dict) else None
     return payload if isinstance(payload, dict) else {}
 
@@ -240,11 +239,15 @@ def _push(app, course_id, book: dict) -> dict:
     try:
         return sync.put(sync_key(course_id), payload) or {"did": "sent"}
     except Exception as exc:  # noqa: BLE001
-        name = type(exc).__name__
-        if name != "Conflict" and not name.endswith("Conflict"):
+        if not type(exc).__name__.endswith("Conflict"):
             return {"did": "error", "error": str(exc)[:200]}
+    # The other computer saved in between. Both sets of marks go up, and both
+    # are kept here.
     try:
-        return sync.put(sync_key(course_id), payload, force=True) or {"did": "sent"}
+        merged = merge_books(payload, _remote(app, course_id))
+        with _disk_lock:
+            save(app, course_id, merge_books(load(app, course_id), merged))
+        return sync.put(sync_key(course_id), merged, force=True) or {"did": "sent"}
     except Exception as exc:  # noqa: BLE001
         return {"did": "error", "error": str(exc)[:200]}
 
@@ -305,7 +308,11 @@ def reconcile(app, course_id) -> dict:
 
 
 def _reconcile(app, course_id) -> dict:
-    remote = _remote(app, course_id)
+    try:
+        remote = _remote(app, course_id)
+    except Exception:  # noqa: BLE001  Canvas could not be read, so nothing is sent
+        with _disk_lock:
+            return load(app, course_id)
     with _disk_lock:
         local = load(app, course_id)
         merged = merge_books(local, remote)
@@ -360,9 +367,9 @@ def outstanding(app) -> list[str]:
         stored = load(app, cid)
         if not _has_anything(stored):
             continue
-        side = load_sidecar(root, sync_key(child.name))
+        side = load_sidecar(root, sync_key(cid))
         if (side.get("sha256") or "") != _payload_sha(stored):
-            found.append(child.name)
+            found.append(cid)
     return sorted(found)
 
 
@@ -451,16 +458,6 @@ def apply_marks(book: dict, day: str, marks, roster_ids=None, fill: str = "") ->
         if stamp > last:
             last = stamp
 
-    if fill == "present":
-        stamp = _now()
-        for uid in roster_ids or []:
-            uid = str(uid).strip()
-            if not _UID.match(uid):
-                continue
-            current = cell.get(uid) or {}
-            if current.get("status"):
-                continue
-            take(uid, "present", 0, "", stamp)
     for raw in marks or []:
         if not isinstance(raw, dict):
             continue
@@ -484,6 +481,20 @@ def apply_marks(book: dict, day: str, marks, roster_ids=None, fill: str = "") ->
         if minutes is None:
             minutes = previous.get("minutes") or 0
         take(uid, status, minutes, note, incoming or _now())
+    # After the marks, and never over one of them: an Absent clicked just
+    # before "mark the rest present" travels in the same request.
+    named = {str(raw.get("user_id") or "").strip() for raw in marks or []
+             if isinstance(raw, dict)}
+    if fill == "present":
+        stamp = _now()
+        for uid in roster_ids or []:
+            uid = str(uid).strip()
+            if not _UID.match(uid) or uid in named:
+                continue
+            current = cell.get(uid) or {}
+            if current.get("status"):
+                continue
+            take(uid, "present", 0, "", stamp)
     if not changed:
         return book
     if cell:

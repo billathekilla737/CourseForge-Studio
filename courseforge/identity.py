@@ -269,12 +269,12 @@ class NameMap:
     def tag_for(self, user_id) -> str:
         return self.by_user.get(str(user_id), "")
 
-    def name_for(self, tag: str) -> str:
+    def name_for(self, tag: str, legal_only: bool = False) -> str:
         """The spelling the instructor's screen uses. Tags stay in the file."""
         row = self.by_tag.get(tag) or {}
         legal = (row.get("name") or "").strip()
-        if not legal:
-            return ""
+        if not legal or legal_only:
+            return legal
         try:
             from . import nicknames
             return nicknames.shown(legal, row.get("user_id"))
@@ -540,12 +540,13 @@ class NameMap:
                                        key=lambda kv: (kv[1].get("sortable_name")
                                                        or kv[1].get("name") or "").lower())]
 
-    def unmask(self, text: str) -> str:
+    def unmask(self, text: str, legal: bool = False) -> str:
         """Tags back into names, for the page only. Never for anything stored,
-        and never for anything on its way out."""
+        and never for anything on its way out. `legal` is for words a student
+        will read: a nickname is on the instructor's screen and nowhere else."""
         if not text or not self.by_tag:
             return text or ""
-        return TAG.sub(lambda m: self.name_for(m.group(0)) or m.group(0), str(text))
+        return TAG.sub(lambda m: self.name_for(m.group(0), legal) or m.group(0), str(text))
 
     def hold_len(self, text: str) -> int:
         """How much of the end of a streamed chunk might still become a tag.

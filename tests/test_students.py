@@ -128,7 +128,31 @@ class NoNameGetsOut(Base):
             students.assert_clean({"note": "ask Jordan Alvarez"}, ["Jordan Alvarez"])
 
 
+    def test_a_classmate_in_a_comment_becomes_their_tag(self):
+        self.draft(comment="Same mesh as Dana Wu turned in.")
+        out = students.student_view(self.app, 77, "Student-1")
+        self.assertEqual(out["work"][0]["comment"], "Same mesh as Student-2 turned in.")
+
+    def test_a_name_that_is_a_word_does_not_stop_the_answer(self):
+        self.app.client = type("C", (), {"students": staticmethod(lambda cid: ROSTER + [
+            {"id": 300, "name": "Mark Hill", "sortable_name": "Hill, Mark"}])})()
+        self.draft(comment="Mark seams before you unwrap.")
+        out = students.student_view(self.app, 77, "Student-1")
+        self.assertEqual(out["work"][0]["comment"], "Mark seams before you unwrap.")
+        with self.assertRaises(RuntimeError):
+            students.assert_clean({"n": "ask Mark Hill"}, ["Mark Hill"])
+
+
 class WhatItSays(Base):
+    def test_a_folder_with_the_assignment_name_on_it_is_read(self):
+        self.draft()
+        real = FakeStore.draft
+        (self.tmp / "77" / "900").rename(self.tmp / "77" / "900 - Project 2")
+        with mock.patch.object(FakeStore, "draft", lambda s, cid, aid: real(
+                s, cid, "900 - Project 2") if str(aid) == "900" else {}):
+            out = students.student_view(self.app, 77, "Student-1")
+        self.assertEqual(out["work"][0]["assignment_id"], "900")
+
     def test_a_flagged_student_says_so_and_why(self):
         self.draft(needs_human=True, needs_human_reason="rubric row is ambiguous")
         out = students.student_view(self.app, 77, "Student-1")

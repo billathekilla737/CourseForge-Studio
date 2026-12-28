@@ -27,20 +27,34 @@ can rely on a year from now.
 """
 from __future__ import annotations
 
+import json
+import re
 from pathlib import Path
 
-from . import audit, folders, identity, pseudonym
+from . import audit, folders, identity, nicknames, pseudonym
 
 
 class NotOnThisRoster(KeyError):
     """The tag names nobody in this course."""
 
 
-def _scrub(text: str, name: str = "") -> str:
-    """Structured identifiers out, and the student's own name with them."""
+def _people(names) -> list[tuple]:
+    """(name, tag, nickname) for the whole class, the longest name first."""
+    book = nicknames.current()
+    nicks = nicknames.plain(book.read()) if book else {}
+    rows = [(who.get("name") or "", tag, nicks.get(str(who.get("user_id")), ""))
+            for tag, who in names.by_tag.items() if who.get("name")]
+    return sorted(rows, key=lambda r: -len(r[0]))
+
+
+def _scrub(text: str, name: str = "", people=()) -> str:
+    """Structured identifiers out, and everybody's name: the student's, and a
+    classmate's that somebody typed into a comment."""
     if not text:
         return ""
     out = str(text)
+    if people:
+        out = pseudonym._names_out(out, list(people), name)
     for pattern, repl in pseudonym.PATTERNS:
         out = pattern.sub(repl, out)
     if name:
@@ -53,12 +67,16 @@ def assert_clean(payload, names: list[str]) -> None:
 
     A last gate rather than a comment saying it cannot happen. If this ever
     raises, the answer is to fix what put the name there -- not to relax it.
+
+    Whole words only, and not a part of a name that is a word as well: "Mark
+    the seams" is not Mark Hill.
     """
-    import json
     blob = json.dumps(payload, default=str)
     for name in names:
-        for part in [name] + [p for p in str(name).split() if len(p) >= 4]:
-            if part and part in blob:
+        parts = [p for p in str(name).split()
+                 if len(p) >= 4 and p.lower() not in pseudonym._WORDS_TOO]
+        for part in [name if len(str(name).split()) > 1 else "", *parts]:
+            if part and re.search(r"(?<!\w)" + re.escape(json.dumps(part)[1:-1]) + r"(?!\w)", blob):
                 raise RuntimeError(
                     "A real name reached a pseudonymised payload and it was not "
                     "sent. This is a bug in courseforge/students.py.")
@@ -76,11 +94,12 @@ def _drafts(app, course_id):
     except OSError:
         return out
     for child in children:
-        draft = app.store.draft(course_id, child.name) or {}
+        aid = folders.id_of(child)
+        draft = app.store.draft(course_id, aid) or {}
         if draft.get("students"):
-            out.append((child.name,
-                        draft.get("assignment_name") or names.get(child.name, "")
-                        or ("assignment " + child.name),
+            out.append((aid,
+                        draft.get("assignment_name") or names.get(aid, "")
+                        or ("assignment " + aid),
                         draft))
     return out
 
@@ -148,6 +167,7 @@ def student_view(app, course_id, tag: str) -> dict:
             "%s is not a student in this course. Tags here run %s-1 to %s-%d."
             % (tag or "(nothing)", identity.PREFIX, identity.PREFIX, len(names)))
     uid, real = who["user_id"], who.get("name", "")
+    people = _people(names)
 
     work, totals = [], []
     for aid, name, draft in _drafts(app, course_id):
@@ -161,17 +181,17 @@ def student_view(app, course_id, tag: str) -> dict:
             totals.append(pct)
         work.append({
             "assignment_id": aid,
-            "assignment": name,
+            "assignment": _scrub(name, "", people),
             "score": entry.get("total"),
             "out_of": possible,
             "percent": pct,
             "where_it_came_from": entry.get("source") or "",
             "pushed_to_canvas": bool(entry.get("synced_at")),
             "needs_a_person": bool(entry.get("needs_human")),
-            "why": _scrub(entry.get("needs_human_reason") or "", real),
-            "flags": [_scrub(str(f), real) for f in (entry.get("flags") or [])],
-            "comment": _scrub(entry.get("comment") or "", real),
-            "rationales": {k: _scrub(str(v), real)
+            "why": _scrub(entry.get("needs_human_reason") or "", real, people),
+            "flags": [_scrub(str(f), real, people) for f in (entry.get("flags") or [])],
+            "comment": _scrub(entry.get("comment") or "", real, people),
+            "rationales": {k: _scrub(str(v), real, people)
                            for k, v in (entry.get("rationales") or {}).items()},
         })
 
@@ -181,7 +201,7 @@ def student_view(app, course_id, tag: str) -> dict:
     # is a worse outcome than answering without the name.
     cdir = Path(app.course_dir(course_id))
     record = [{"at": r.get("at"), "area": r.get("area"),
-               "what": _scrub(r.get("sentence") or "", real)}
+               "what": _scrub(r.get("sentence") or "", real, people)}
               for r in audit.read(cdir, limit=25, student=uid)]
 
     out = {

@@ -189,7 +189,7 @@ class FixingSomethingNeverLowersItsScore(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.app = self.App(self.tmp)
 
-    def _course(self, class_before, compliant):
+    def _course(self, class_before, compliant, uploaded=True):
         wd = self.tmp / "77" / "pdf"
         sub = wd / "900"
         sub.mkdir(parents=True, exist_ok=True)
@@ -201,12 +201,62 @@ class FixingSomethingNeverLowersItsScore(unittest.TestCase):
         (wd / "validation.json").write_text(json.dumps(
             {"per_file": [{"dir": "900", "compliant": compliant}]}), encoding="utf-8")
         (wd / "alt-todo.json").write_text("{}", encoding="utf-8")
+        if uploaded:
+            (wd / "push.json").write_text(json.dumps(
+                {"files": {"900": {"new_id": 901}}}), encoding="utf-8")
         return score.pdfs(self.app, 77)["rows"][0]
 
     def test_an_already_tagged_pdf_that_fails_ua_does_not_lose_points(self):
         row = self._course("tagged", False)
         self.assertGreaterEqual(row["after"], row["before"])
         self.assertFalse(row["ua_counted"], "it counted a verdict it cannot compare")
+
+    def test_a_fixed_copy_that_is_not_in_canvas_earns_nothing_yet(self):
+        row = self._course("text-untagged", True, uploaded=False)
+        self.assertEqual(row["after"], row["before"])
+        self.assertEqual(row["ready"], 100.0)
+        out = score.forecast(self.app, 77)
+        self.assertEqual((out["gain"], out["not_sent"]), (0, 1))
+        self.assertIn("not in Canvas", out["headline"])
+
+    def test_a_repair_nobody_checked_is_not_credited_with_passing(self):
+        proven = self._course("text-untagged", True)["after"]
+        row = self._course("text-untagged", None)
+        self.assertLess(row["after"], proven)
+        self.assertGreater(row["after"], row["before"])
+
+    def test_one_pdf_of_forty_says_so_and_offers_the_rest(self):
+        self._course("text-untagged", True)
+        wd = self.tmp / "77" / "pdf"
+        (wd / "files.json").write_text(json.dumps(
+            {"files": [{"id": str(i), "display_name": "h.pdf"} for i in range(900, 940)]}),
+            encoding="utf-8")
+        out = score.forecast(self.app, 77)
+        self.assertIn("1 of 40 PDFs", out["headline"])
+        self.assertIn("39 of 40 PDFs", out["caveat"])
+        self.assertIn("pdf", out["scan_kinds"])
+        self.assertTrue(out["needs_scan"])
+
+    def test_a_page_counts_once_it_passed_and_went_up(self):
+        from courseforge.a11y import workdir as wdmod
+        wd = Path(wdmod.workdir(self.app.course_dir(78)))
+        wd.mkdir(parents=True, exist_ok=True)
+        issues = ["no semantic heading", "table without header"]
+
+        def write(ok, after, keys):
+            (wd / "manifest.json").write_text(json.dumps({"dumped_at": "d", "items": [
+                {"key": "page_1", "kind": "Page", "issues": issues}]}), encoding="utf-8")
+            (wd / "verify-report.json").write_text(json.dumps(
+                [{"key": "page_1", "ok": ok, "a11y_after": after}]), encoding="utf-8")
+            (wd / "push-result.json").write_text(json.dumps(
+                {"dumped_at": "d", "keys": keys}), encoding="utf-8")
+            return score.html(self.app, 78)["rows"][0]
+
+        row = write(False, [], [])
+        self.assertEqual((row["before"], row["after"], row["ready"]), (75, 75, 75))
+        row = write(True, ["table without header"], [])
+        self.assertEqual((row["after"], row["ready"]), (75, 90))
+        self.assertEqual(write(True, ["table without header"], ["page_1"])["after"], 90)
 
     def test_an_untagged_pdf_that_now_passes_gains_a_lot(self):
         """PDF/UA-1 needs a tag tree, so an untagged original certainly failed.

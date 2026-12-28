@@ -84,6 +84,28 @@ class HistoryFollowsTheCanvasCopy(unittest.TestCase):
         self.assertTrue(any(h.get("title") == "Pitch" for h in again["history"]))
 
 
+class NotesFromTheOtherComputer(unittest.TestCase):
+    def app(self, out):
+        app = _App(Path(tempfile.mkdtemp()))
+        app.state_sync.enabled = True
+        app.state_sync.hydrate = lambda key, payload: out
+        return app
+
+    def test_a_newer_note_in_canvas_is_the_one_shown(self):
+        app = self.app({"action": "pull", "payload": {"notes": "theirs", "history": []}})
+        app.state_sync.saved[assemble._key("7")] = {"notes": "mine", "history": []}
+        out = assemble._sync_payload(app, "7", fresh=True)
+        self.assertEqual((out["notes"], out["theirs"]), ("theirs", None))
+        self.assertEqual(assemble._sync_payload(app, "7")["notes"], "mine")
+
+    def test_two_different_notes_are_both_shown(self):
+        app = self.app({"action": "diverged", "payload": {"notes": "mine"},
+                        "remote": {"payload": {"notes": "theirs"}}})
+        app.state_sync.saved[assemble._key("7")] = {"notes": "mine", "history": []}
+        out = assemble._sync_payload(app, "7", fresh=True)
+        self.assertEqual((out["notes"], out["theirs"]), ("mine", "theirs"))
+
+
 class ExtrasStayInThisTerm(unittest.TestCase):
     def test_past_courses_are_not_opened(self):
         app = _App(Path(tempfile.mkdtemp()))
@@ -148,6 +170,30 @@ class ReminderNote(unittest.TestCase):
 
 
 class LateAndMissing(unittest.TestCase):
+    def test_paper_work_is_not_missing_and_a_typed_zero_still_is(self):
+        from datetime import datetime, timezone
+        now = datetime(2026, 10, 20, 12, 0, tzinfo=timezone.utc)
+
+        def row(aid, kinds, **more):
+            return {"assignment_id": aid, "submitted_at": None, **more,
+                    "assignment": {"name": str(aid), "published": True,
+                                   "submission_types": kinds,
+                                   "due_at": "2026-10-08T12:00:00Z"}}
+        rows = assemble.work_items([
+            row(1, ["on_paper"]), row(2, ["none"]), row(3, ["online_upload"]),
+            row(4, ["on_paper"], missing=True),
+            row(5, ["online_upload"], missing=True, workflow_state="graded", score=0),
+        ], now)
+        self.assertEqual({(r["title"], r["kind"]) for r in rows},
+                         {("3", "missing"), ("4", "missing"), ("5", "missing")})
+
+    def test_only_missing_work_goes_in_a_reminder(self):
+        src = (Path(__file__).resolve().parents[1] / "courseforge/web/js/student.js"
+               ).read_text(encoding="utf-8")
+        at = src.index("lateReminderItems[String(course.course_id)] =")
+        self.assertIn("item.kind === 'missing'", src[at:at + 120])
+        self.assertIn("const remind = missing &&", src)
+
     def test_each_class_names_how_long_and_skips_the_rest(self):
         from datetime import datetime, timezone
         now = datetime(2026, 10, 20, 12, 0, tzinfo=timezone.utc)

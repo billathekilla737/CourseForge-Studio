@@ -21,6 +21,11 @@ expect the two numbers to match.
 is measured from the file as it arrived, not modelled from what was wrong with
 it. That is the part of this worth trusting most.
 
+**"Now" means in Canvas now.** A repaired copy that is only on this computer
+is not something a student can open, so it earns nothing until it is uploaded.
+What it would earn is `ready`, reported beside the score and never as it. A
+repair whose check failed, or was never run, is not credited with passing.
+
 **What has not been looked at is not scored.** A course where nobody has run
 the PDF pass has no PDF score, and the report says so rather than averaging
 over an assumption. This is the difference between "94 out of what we checked"
@@ -87,10 +92,12 @@ def _noun(kind: str, n: int) -> str:
     return "%d %s file%s" % (n, kind, "" if n == 1 else "s")
 
 
-def _part(kind, rows, listed, has_listing) -> dict:
+def _part(kind, rows, listed, has_listing, unreadable: int = 0) -> dict:
     """One kind of file in one course, with an honest word for its state."""
+    left = max(0, listed - unreadable - len(rows)) if rows else 0
     if rows:
-        state, note = SCORED, ""
+        state = SCORED
+        note = ("%d of %s not scanned yet" % (left, _noun(kind, listed))) if left else ""
     elif not has_listing:
         state = UNLISTED
         note = "never looked at"
@@ -101,6 +108,7 @@ def _part(kind, rows, listed, has_listing) -> dict:
         state = WAITING
         note = "%s, not scanned yet" % _noun(kind, listed)
     return {"kind": kind, "rows": rows, "checked": len(rows), "listed": listed,
+            "left": left,
             "state": state, "note": note}
 
 
@@ -163,6 +171,7 @@ def pdfs(app, course_id) -> dict:
     compliant_dirs = {str(r.get("dir")): bool(r.get("compliant"))
                       for r in (validation.get("per_file") or [])}
     per_dir, _todo = core._alt_map(wd)
+    pushed = core._pushed(wd)
 
     rows = []
     for meta in listed:
@@ -178,20 +187,24 @@ def pdfs(app, course_id) -> dict:
         before = score_defects(_pdf_defects(
             result, False if comparable else None, waiting))
         fixed = (sub / "fixed.pdf").is_file()
-        after = before
+        ready = before
         if fixed:
             # A fixed PDF is tagged by definition, so the two big deductions are
-            # gone. What can survive is a veraPDF failure and figures still on a
-            # placeholder description.
+            # gone. What can survive is a veraPDF failure, or no veraPDF run to
+            # say it passed, and figures still on a placeholder description.
             after_defects = []
-            if comparable and compliant_dirs.get(fid) is False:
+            if comparable and compliant_dirs.get(fid) is not True:
                 after_defects.append("pdf_no_ua")
             after_defects += ["pdf_figure_no_alt"] * waiting
-            after = score_defects(after_defects)
+            ready = score_defects(after_defects)
+        in_canvas = fixed and bool(pushed.get(fid))
+        after = ready if in_canvas else before
         rows.append({
             "id": fid, "name": meta.get("display_name") or fid,
             "was": str(result.get("class_before") or "unknown"),
-            "before": before, "after": after, "fixed": fixed,
+            "before": before, "after": after, "ready": ready,
+            "fixed": fixed, "in_canvas": in_canvas,
+            "ua_unproven": fixed and comparable and compliant_dirs.get(fid) is None,
             "compliant": compliant_dirs.get(fid),
             "ua_counted": comparable,
             "figures_waiting": waiting,
@@ -222,7 +235,12 @@ def office(app, course_id, kind_id: str) -> dict:
     names = listed.get("files") or []
 
     rows = []
+    unreadable = 0
     for item in gateway.items(app, course_id, kind):
+        report = item.report or {}
+        if item.legacy or report.get("unsupported") or report.get("unreadable"):
+            unreadable += not item.meta.get("missing")
+            continue                       # nothing here can open it: no scan will
         if not item.report:
             continue                       # never scanned: not scored, not assumed
         summary = kind.adapter.summary(item.report, item.fixes) or {}
@@ -235,25 +253,29 @@ def office(app, course_id, kind_id: str) -> dict:
         before = score_defects(_office_defects(undescribed, untitled, headerless))
 
         fixed = item.fixed.is_file()
-        after = before
+        ready = before
         if fixed:
             # Only a title written for a slide the scan found untitled fixes a
             # defect; renaming a slide that already had one earns nothing.
             untitled_slides = {str(u.get("slide")) for u in (item.report.get("untitled") or [])}
             titled = sum(1 for k, v in (fixes.get("titles") or {}).items()
                          if (v or "").strip() and str(k) in untitled_slides)
-            after = score_defects(_office_defects(
+            ready = score_defects(_office_defects(
                 int(summary.get("alt_todo") or 0),
                 max(0, untitled - titled),
                 0 if fixes.get("table_headers", True) else headerless))
+        # The upload Canvas has was made from these very fixes.
+        in_canvas = fixed and bool(item.push) and item.push.get("fixes_sha") == item.fixes_sha
+        after = ready if in_canvas else before
         rows.append({
             "id": item.id, "name": item.meta.get("display_name") or item.id,
             "was": "%d picture%s without a description"
                    % (undescribed, "" if undescribed == 1 else "s"),
-            "before": before, "after": after, "fixed": fixed,
+            "before": before, "after": after, "ready": ready,
+            "fixed": fixed, "in_canvas": in_canvas,
             "figures_waiting": int(summary.get("alt_todo") or 0),
         })
-    return _part(kind.label, rows, len(names), has_listing)
+    return _part(kind.label, rows, len(names), has_listing, unreadable)
 
 
 # -------------------------------------------------------------------- HTML
@@ -284,6 +306,7 @@ def _html_defects(issues: list) -> list[str]:
 def html(app, course_id) -> dict:
     """Before and after for the course's pages, from the a11y scan on disk."""
     from .a11y import workdir as wdmod
+    from .a11y.restyle import item_key
     wd = wdmod.workdir(app.course_dir(course_id))
     has_listing = (wd / "manifest.json").is_file()
     manifest = _load(wd / "manifest.json")
@@ -302,23 +325,30 @@ def html(app, course_id) -> dict:
     if not isinstance(manifest, dict):
         manifest = {}
 
+    last_push = wdmod.load_push_result(wd) or {}
+    sent = (set(map(str, last_push.get("keys") or []))
+            if last_push.get("dumped_at") == manifest.get("dumped_at")
+            and not last_push.get("restored_at") else set())
+
     rows = []
     for item in (manifest.get("items") or []):
         issues = item.get("issues")
         if issues is None:
             continue                       # never scanned
         before = score_defects(_html_defects(issues))
-        done = verified.get(str(item.get("key")))
-        # A restyle fixes structure, not missing alt text: a picture with no
-        # description still has none afterwards, and saying otherwise would be
-        # the report flattering the tool.
-        kept = [d for d in _html_defects(issues)
-                if d in ("html_img_no_alt", "html_alt_filename")]
-        after = score_defects(kept) if done else before
+        key = item_key(item)
+        done = verified.get(key)
+        # Only a page that passed its check, scored on what the check still
+        # found in it. The push refuses one that failed.
+        fixed = bool(done and done.get("ok"))
+        ready = score_defects(_html_defects(done.get("a11y_after"))) if fixed else before
+        in_canvas = fixed and key in sent
+        after = ready if in_canvas else before
         rows.append({
-            "id": str(item.get("key")), "name": item.get("title") or item.get("key"),
+            "id": key, "name": item.get("name") or item.get("title") or key,
             "kind": item.get("kind") or "page",
-            "before": before, "after": after, "fixed": bool(done),
+            "before": before, "after": after, "ready": ready,
+            "fixed": fixed, "in_canvas": in_canvas,
         })
     return _part("Pages", rows, len(manifest.get("items") or []), has_listing)
 
@@ -355,6 +385,10 @@ def forecast(app, course_id) -> dict:
     every = [r for p in parts for r in p["rows"]]
     before = round(sum(r["before"] for r in every) / len(every), 1) if every else None
     after = round(sum(r["after"] for r in every) / len(every), 1) if every else None
+    ready = round(sum(r["ready"] for r in every) / len(every), 1) if every else None
+    not_sent = sum(1 for r in every if r["fixed"] and not r["in_canvas"])
+    unproven = sum(1 for r in every if r.get("ua_unproven"))
+    partly = [p for p in parts if p.get("left")]
 
     # A kind with nothing of it in the course is not a gap, and listing it as
     # one sends somebody looking for PDFs that were never there.
@@ -362,7 +396,7 @@ def forecast(app, course_id) -> dict:
     not_looked = [p["kind"] for p in waiting]
     none_here = [p["kind"] for p in parts if p.get("state") == EMPTY]
     # Pages come from a different pass, so the file scan would not touch them.
-    scannable = [p for p in waiting if p["kind"] != "Pages"]
+    scannable = [p for p in waiting + partly if p["kind"] != "Pages"]
     worst = sorted(every, key=lambda r: r["after"])[:8]
 
     if before is None and not any(p.get("listed") for p in parts):
@@ -378,21 +412,40 @@ def forecast(app, course_id) -> dict:
         headline = ("By the measures Ally uses, this course scores %.0f where it "
                     "scored %.0f before the Studio touched it, across %d file%s."
                     % (after, before, len(every), "" if len(every) == 1 else "s"))
-    elif any(r.get("fixed") for r in every):
-        fixed_n = sum(1 for r in every if r.get("fixed"))
+    elif any(r["in_canvas"] for r in every):
+        fixed_n = sum(1 for r in every if r["in_canvas"])
         headline = ("Scored %.0f across %d file%s. %d file%s fixed here, but "
                     "nothing that was fixed is among the defects this score "
                     "counts, so before and after are the same number."
                     % (after, len(every), "" if len(every) == 1 else "s",
                        fixed_n, " was" if fixed_n == 1 else "s were"))
     else:
-        headline = ("Scored %.0f across %d file%s. Nothing has been fixed here "
+        headline = ("Scored %.0f across %d file%s. Nothing fixed here is in Canvas "
                     "yet, so before and after are the same number."
                     % (after, len(every), "" if len(every) == 1 else "s"))
+    if not_sent:
+        headline += (" %d fixed cop%s here and not in Canvas. Uploading would make it %.0f."
+                     % (not_sent, "y is" if not_sent == 1 else "ies are", ready))
+    if partly:
+        headline += " Checked %s." % ", ".join(
+            "%d of %s" % (p["checked"], _noun(p["kind"], p["listed"])) for p in partly)
+
+    caveat = []
+    if not_looked:
+        caveat.append("Not counted: %s, because nothing here has scanned %s yet."
+                      % (", ".join(not_looked), "them" if len(not_looked) > 1 else "it"))
+    if partly:
+        caveat.append("Not counted: %s." % ", ".join(p["note"] for p in partly))
+    if caveat:
+        caveat.append("The score is out of what was checked.")
+    if unproven:
+        caveat.append("%d repaired PDF%s not been through veraPDF, so the points for "
+                      "passing it are held back."
+                      % (unproven, " has" if unproven == 1 else "s have"))
 
     return {
         "course_id": str(course_id),
-        "before": before, "after": after,
+        "before": before, "after": after, "ready": ready, "not_sent": not_sent,
         "gain": round(after - before, 1) if before is not None else None,
         "files": len(every),
         "parts": parts,
@@ -405,7 +458,7 @@ def forecast(app, course_id) -> dict:
         "scan_kinds": sorted({_KIND_ID[p["kind"]] for p in scannable
                               if p["kind"] in _KIND_ID}),
         "waiting": [{"kind": p["kind"], "listed": p["listed"],
-                     "state": p["state"], "note": p["note"]} for p in waiting],
+                     "state": p["state"], "note": p["note"]} for p in waiting + partly],
         "headline": headline,
         "method": ("The Studio's own score, not Anthology's. It counts the same "
                    "defects Ally penalises -- a scanned PDF with no text layer, a "
@@ -414,10 +467,7 @@ def forecast(app, course_id) -> dict:
                    "score.py. Before is measured from the originals kept on this "
                    "computer, not estimated. Expect it to move with your Ally "
                    "score; do not expect it to match."),
-        "caveat": (("Not counted: %s, because nothing here has scanned %s yet. "
-                    "The score is out of what was checked."
-                    % (", ".join(not_looked), "them" if len(not_looked) > 1 else "it"))
-                   if not_looked else ""),
+        "caveat": " ".join(caveat),
         "method_note": ("It counts PDFs, PowerPoint decks, Word documents and "
                         "pages -- whichever of those this computer has "
                         "actually looked at."),

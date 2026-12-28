@@ -6,9 +6,11 @@ RISK-INDEX, the .stRisk rules in web/css/student.css, and
 docs/RISK-INDEX.md. Delete data/risk-index.json and the Canvas user file
 courseforge-studio/state/risk-index.json. Nothing here is sent to Claude.
 
-The assignment list is read every time, so a new due date is noticed.
-Submissions are read only for assignments that are due and were not in the
-last scan. scanned_at is that cursor. It is saved locally and copied to
+The assignment list and the enrollments are read every time, so a new due date
+is noticed, a grade is today's, and somebody who dropped is gone. Submissions
+are read for assignments that came due since the last scan, and for the ones
+that scan left open: somebody had not turned it in, or had no grade yet.
+scanned_at is that cursor. It is saved locally and copied to
 Canvas user files, and loaded from there before a scan uses it.
 """
 from __future__ import annotations
@@ -151,24 +153,60 @@ def _days_since(moment, now) -> int | None:
     return max(0, (now - moment).days)
 
 
-def due_unscanned(assignments, scanned_ids, now) -> list[dict]:
-    """Assignments that are due now and were not part of an earlier check."""
-    seen = {str(x) for x in (scanned_ids or [])}
+def _due(assignments, now) -> list[dict]:
+    """Assignments that are due now for somebody."""
     out = []
     for assignment in assignments or []:
         if not isinstance(assignment, dict) or assignment.get("published") is False:
             continue
         due = _when(assignment.get("due_at"))
-        if due is None or due > now:
+        if due is not None and due > now and not assignment.get("has_overrides"):
             continue
-        aid = str(assignment.get("id") or "")
-        if aid and aid not in seen:
+        if due is None and not assignment.get("has_overrides"):
+            continue
+        if assignment.get("id"):
             out.append(assignment)
     return out
 
 
+# Nothing is turned in through Canvas for these, so nothing can be missing
+# unless Canvas itself says so.
+_NOT_HANDED_IN = {"none", "on_paper", "not_graded", ""}
+
+
+def _handed_in_here(assignment: dict) -> bool:
+    kinds = assignment.get("submission_types")
+    return not isinstance(kinds, list) or not kinds or not set(map(str, kinds)) <= _NOT_HANDED_IN
+
+
+def standing(assignment: dict, sub: dict, now) -> tuple[bool, bool, bool]:
+    """(missing, zero, still open) for one student on one assignment.
+
+    Open means a later look could say something else.
+    """
+    if sub.get("excused"):
+        return False, False, False
+    # Canvas gives the date this student has, extension and all.
+    due = _when(sub["cached_due_date"] if "cached_due_date" in sub else assignment.get("due_at"))
+    if due is not None and due > now:
+        return False, False, True
+    turned_in = bool(sub.get("submitted_at"))
+    graded = sub.get("workflow_state") == "graded" and sub.get("score") is not None
+    if not turned_in and not graded:
+        turned_in = sub.get("workflow_state") in ("submitted", "pending_review")
+    if sub.get("missing") or not (turned_in or graded):
+        missing = bool(sub.get("missing")) or (due is not None and _handed_in_here(assignment))
+        return missing, False, missing or not graded
+    try:
+        zero = (float(assignment.get("points_possible") or 0) > 0
+                and sub.get("score") is not None and float(sub["score"]) == 0)
+    except (TypeError, ValueError):
+        zero = False
+    return False, zero, zero or not graded
+
+
 def fold_stats(kept: dict | None, new_assignments, submissions, enrollment, now) -> dict:
-    """Add newly due items onto counts from the last scan. Old items stay put."""
+    """The items just read, over the counts from the last scan."""
     kept = kept or {}
     missing = {str(x) for x in (kept.get("missing_ids") or [])}
     zeros = {str(x) for x in (kept.get("zero_ids") or [])}
@@ -185,28 +223,16 @@ def fold_stats(kept: dict | None, new_assignments, submissions, enrollment, now)
         aid = str(assignment.get("id") or "")
         if not aid:
             continue
-        sub = by_assignment.get(aid) or {}
-        if sub.get("excused"):
-            continue
-        turned_in = bool(sub.get("submitted_at")) or sub.get("workflow_state") in (
-            "submitted", "graded", "pending_review")
-        submitted = _when(sub.get("submitted_at"))
-        if submitted and (last_submit is None or submitted > last_submit):
-            last_submit = submitted
-        if sub.get("missing") or not turned_in:
-            missing.add(aid)
-            zeros.discard(aid)
-            continue
         missing.discard(aid)
-        try:
-            possible = float(assignment.get("points_possible") or 0)
-            score = sub.get("score")
-            if possible > 0 and score is not None and float(score) == 0:
-                zeros.add(aid)
-            else:
-                zeros.discard(aid)
-        except (TypeError, ValueError):
-            pass
+        zeros.discard(aid)
+        sub = by_assignment.get(aid)
+        if sub is None:         # not assigned to this student
+            continue
+        is_missing, is_zero, _open = standing(assignment, sub, now)
+        if is_missing:
+            missing.add(aid)
+        elif is_zero:
+            zeros.add(aid)
     grade = kept.get("grade")
     activity = _when(kept.get("last_activity_at"))
     name = kept.get("name") or ""
@@ -214,11 +240,9 @@ def fold_stats(kept: dict | None, new_assignments, submissions, enrollment, now)
         grades = enrollment.get("grades") or {}
         try:
             fresh = grades.get("current_score")
-            fresh = float(fresh) if fresh is not None else None
+            grade = float(fresh) if fresh is not None else None     # 102% is a grade too
         except (TypeError, ValueError):
-            fresh = None
-        if fresh is not None and fresh <= 100:
-            grade = fresh
+            pass
         activity = _when(enrollment.get("last_activity_at")) or activity
         user = enrollment.get("user") or {}
         name = user.get("name") or user.get("sortable_name") or name
@@ -343,9 +367,11 @@ def scan(app, log=lambda *_a, **_k: None) -> dict:
         # not look complete while it is still being read.
         log(f"Reading class {index} of {total}: {str(label)[:40]}", index - 1, total)
         try:
-            built, new_ids, skipped = _read_course(
+            built, new_ids, skipped, still_open = _read_course(
                 app.client, cid, now, (ledger.get(cid) or {}))
         except Exception as exc:  # noqa: BLE001
+            if ledger.get(cid):         # what is known stays known
+                new_ledger[cid] = ledger[cid]
             failures.append({"course_id": cid, "name": label,
                              "error": f"{type(exc).__name__}: {exc}"})
             log(f"Could not read {str(label)[:40]}", index, total)
@@ -364,6 +390,7 @@ def scan(app, log=lambda *_a, **_k: None) -> dict:
         attend_map = attendance_counts(app, cid)
         new_ledger[cid] = {
             "assignments": sorted(set((ledger.get(cid) or {}).get("assignments") or []) | set(new_ids)),
+            "open": still_open,
             "students": {
                 uid: {k: stats.get(k) for k in (
                     "name", "grade", "missing_ids", "zero_ids",
@@ -477,8 +504,8 @@ def scan(app, log=lambda *_a, **_k: None) -> dict:
         "note": "This term only. Work is grades and missing assignments. "
                 "Attend is absences, with tardies counted lightly, and it is "
                 "a separate score. A later check reads assignments that came "
-                "due since the last scanned date, and leaves the rest as they "
-                "were. Not sent to Claude.",
+                "due since the last scanned date, and the ones somebody still "
+                "owed or had no grade on. Not sent to Claude.",
     }
     app.store.write(_path(app), snapshot)
     _backup(app, snapshot)
@@ -490,29 +517,35 @@ def scan(app, log=lambda *_a, **_k: None) -> dict:
         "counts", "note")}
 
 
-def _read_course(client, course_id: str, now, kept: dict) -> tuple[dict[str, dict], list[str], int]:
-    """Return student stats, newly scanned assignment ids, and how many were skipped.
+def _read_course(client, course_id: str, now,
+                 kept: dict) -> tuple[dict[str, dict], list[str], int, list[str]]:
+    """Student stats, newly scanned assignment ids, how many were left alone,
+    and the assignments to look at again next time.
 
-    The assignment list is always read, because that is how a new due date is
-    discovered. Submissions and enrollments are read only for assignments that
-    are due and were not in the last scan.
+    The assignment list and the active enrollments are always read. They are
+    one call each, and they are where a due date, a grade and a dropped student
+    are found.
     """
-    assignments = [a for a in client.paged(f"/courses/{course_id}/assignments", per_page=100)
+    assignments = [a for a in client.paged(f"/courses/{course_id}/assignments", per_page=100,
+                                           override_assignment_dates="false")
                    if isinstance(a, dict)]
+    enrollments = [e for e in client.paged(
+        f"/courses/{course_id}/enrollments",
+        type=["StudentEnrollment"], state=["active"], per_page=100)
+        if isinstance(e, dict)]
     scanned = [str(x) for x in (kept.get("assignments") or [])]
-    fresh = due_unscanned(assignments, scanned, now)
-    kept_students = kept.get("students") if isinstance(kept.get("students"), dict) else {}
+    # A scan from before `open` was kept: every item gets one more look.
+    was_open = {str(x) for x in (kept["open"] if "open" in kept else scanned)}
+    due = _due(assignments, now)
+    fresh = [str(a["id"]) for a in due if str(a["id"]) not in scanned]
+    look = [a for a in due if str(a["id"]) in was_open or str(a["id"]) not in scanned]
     submissions: list[dict] = []
-    enrollments: list[dict] = []
-    if fresh:
-        ids = [str(a.get("id")) for a in fresh if a.get("id")]
-        submissions = _flatten_submissions(client.paged(
+    for start in range(0, len(look), 20):
+        submissions += _flatten_submissions(client.paged(
             f"/courses/{course_id}/students/submissions",
-            student_ids=["all"], assignment_ids=ids, per_page=100))
-        enrollments = [e for e in client.paged(
-            f"/courses/{course_id}/enrollments",
-            type=["StudentEnrollment"], state=["active"], per_page=100)
-            if isinstance(e, dict)]
+            student_ids=["all"], enrollment_state="active",
+            assignment_ids=[str(a["id"]) for a in look[start:start + 20]], per_page=100))
+    kept_students = kept.get("students") if isinstance(kept.get("students"), dict) else {}
     by_user: dict[str, list] = {}
     for sub in submissions:
         uid = str(sub.get("user_id") or "")
@@ -525,13 +558,19 @@ def _read_course(client, course_id: str, now, kept: dict) -> tuple[dict[str, dic
         uid = str(enrollment.get("user_id") or (enrollment.get("user") or {}).get("id") or "")
         if uid:
             enroll_by[uid] = enrollment
-    uids = set(kept_students) | set(by_user) | set(enroll_by)
+    # Assignments that were taken down count against nobody.
+    here = {str(a.get("id")) for a in assignments if a.get("published") is not False}
+    by_id = {str(a["id"]): a for a in look}
+    still_open = {str(s.get("assignment_id")) for uid, subs in by_user.items() if uid in enroll_by
+                  for s in subs if str(s.get("assignment_id")) in by_id
+                  and standing(by_id[str(s.get("assignment_id"))], s, now)[2]}
     found: dict[str, dict] = {}
-    for uid in uids:
-        found[uid] = fold_stats(
-            kept_students.get(uid), fresh, by_user.get(uid) or [],
-            enroll_by.get(uid), now)
-    return found, [str(a.get("id")) for a in fresh if a.get("id")], len(scanned)
+    for uid, enrollment in enroll_by.items():
+        old = dict(kept_students.get(uid) or {})
+        for key in ("missing_ids", "zero_ids"):
+            old[key] = [x for x in (old.get(key) or []) if str(x) in here]
+        found[uid] = fold_stats(old, look, by_user.get(uid) or [], enrollment, now)
+    return found, fresh, len(scanned), sorted(still_open)
 
 
 def _backup(app, snapshot: dict) -> None:
@@ -558,7 +597,14 @@ def _backup(app, snapshot: dict) -> None:
         "note": snapshot.get("note"),
     }
     try:
-        sync.put(SYNC_KEY, payload)
+        # The later scan stands. load_for_use took Canvas's copy in at the
+        # start, so a conflict now is one saved while this was reading.
+        try:
+            sync.put(SYNC_KEY, payload)
+        except statesync.Conflict as clash:
+            theirs = (clash.remote or {}).get("payload") or {}
+            if str(theirs.get("scanned_at") or "") <= str(payload["scanned_at"] or ""):
+                sync.put(SYNC_KEY, payload, force=True)
     except Exception:  # noqa: BLE001
         pass
 

@@ -136,6 +136,7 @@ def reply(req):
 
     def job(log):
         return inbox.send_reply(req.app, cid, text, confirm_token=body.get("confirm"),
-                                log=log, attachments=files)
+                                log=log, attachments=files,
+                                everyone=bool(body.get("everyone")))
 
     return req.job("inbox.reply", job)

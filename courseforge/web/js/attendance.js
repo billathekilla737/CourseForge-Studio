@@ -165,6 +165,29 @@
       || now.skip_breaks !== (saved.skip_breaks !== false);
   }
 
+  /* Drawing the page again rebuilds the class-days form from what is saved.
+     Ticks made since it was drawn, still inside the wait before the autosave,
+     are carried across. */
+  let drawnPattern = null;
+
+  function editedPattern() {
+    const now = readPattern();
+    if (!now || !drawnPattern || drawnPattern.course !== String(mem().courseId)) return null;
+    return JSON.stringify(now) === drawnPattern.was ? null : now;
+  }
+
+  function patternDrawn(kept) {
+    drawnPattern = { course: String(mem().courseId), was: JSON.stringify(readPattern()) };
+    if (!kept) return;
+    document.querySelectorAll('#atPattern input[name="wd"]').forEach(el => {
+      el.checked = kept.weekdays.includes(el.value);
+    });
+    $('#atStart').value = kept.start;
+    $('#atEnd').value = kept.end;
+    $('#atSkip').checked = kept.skip_breaks;
+    if (patternDirty()) scheduleSave();
+  }
+
   function pendingPattern() {
     const now = readPattern();
     if (!now || !patternDirty()) return null;
@@ -526,8 +549,10 @@
     if (!mem().selected || mem().selected.slice(0, 7) !== month) {
       mem().selected = defaultDay(data, month);
     }
+    const kept = editedPattern();
     host.innerHTML = patternHtml(data) + calendarHtml(data, month)
       + dayHtml(data, mem().selected) + totalsHtml(data);
+    patternDrawn(kept);
     wire(host);
     if (keep) {
       const back = host.querySelector('[data-keep="' + CSS.escape(keep) + '"]');

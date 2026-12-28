@@ -169,8 +169,80 @@ class ScanThisTermOnly(unittest.TestCase):
         self.assertEqual(len(again["history"]), 1)
         self.assertEqual(again["new_due"], 0)
         submission_reads = [p for p in seen if p.endswith("/students/submissions")]
-        self.assertEqual(len(submission_reads), 1,
-                         "a second check must not re-read a scanned assignment")
+        self.assertEqual(len(submission_reads), 2,
+                         "it was still missing, so it has to be looked at again")
+
+
+class WhatItSaysIsStillTrue(unittest.TestCase):
+    """The scan runs at launch, usually before anything is graded."""
+
+    def setUp(self):
+        self.now = risk._when("2026-10-20T12:00:00Z")
+        self.assignments = [{"id": 1, "published": True, "due_at": "2026-10-01T00:00:00Z",
+                             "points_possible": 10, "submission_types": ["online_upload"]}]
+        self.subs, self.people, self.reads = [], [], 0
+
+    def paged(self, path, **params):
+        if path.endswith("/assignments"):
+            return self.assignments
+        if path.endswith("/enrollments"):
+            return self.people
+        self.assertEqual(params.get("enrollment_state"), "active")
+        self.reads += 1
+        return [s for s in self.subs if str(s["assignment_id"]) in params["assignment_ids"]]
+
+    def person(self, uid, grade, seen="2026-10-19T00:00:00Z"):
+        return {"type": "StudentEnrollment", "user_id": uid, "user": {"name": f"S{uid}"},
+                "grades": {"current_score": grade}, "last_activity_at": seen}
+
+    def scan(self, kept=None):
+        found, fresh, _n, still = risk._read_course(self, "9", self.now, kept or {})
+        return found, {"assignments": sorted(set((kept or {}).get("assignments") or []) | set(fresh)),
+                       "open": still, "students": found}
+
+    def test_late_work_clears_the_missing_mark(self):
+        self.people = [self.person(7, 55, "2026-10-01T00:00:00Z")]
+        self.subs = [{"user_id": 7, "assignment_id": 1, "missing": True,
+                      "workflow_state": "unsubmitted"}]
+        found, kept = self.scan()
+        self.assertEqual(found["7"]["missing"], 1)
+        self.people = [self.person(7, 102)]
+        self.subs = [{"user_id": 7, "assignment_id": 1, "workflow_state": "graded", "score": 9,
+                      "submitted_at": "2026-10-19T00:00:00Z"}]
+        found, kept = self.scan(kept)
+        self.assertEqual(risk.score_course(found["7"]), (0, []))
+        self.assertEqual(found["7"]["grade"], 102)
+        reads = self.reads
+        self.scan(kept)
+        self.assertEqual(self.reads, reads, "everybody has a grade; there is nothing to read")
+
+    def test_a_zero_given_later_is_counted(self):
+        self.people = [self.person(7, 80)]
+        self.subs = [{"user_id": 7, "assignment_id": 1, "workflow_state": "submitted",
+                      "submitted_at": "2026-10-01T00:00:00Z"}]
+        _found, kept = self.scan()
+        self.subs = [dict(self.subs[0], workflow_state="graded", score=0)]
+        found, _kept = self.scan(kept)
+        self.assertEqual((found["7"]["zeros"], found["7"]["missing"]), (1, 0))
+
+    def test_a_dropped_student_is_gone(self):
+        self.people = [self.person(7, 80), self.person(8, 40)]
+        _found, kept = self.scan()
+        self.people = [self.person(7, 80)]
+        self.assertEqual(set(self.scan(kept)[0]), {"7"})
+
+    def test_an_extension_and_work_on_paper_are_not_missing(self):
+        self.assignments.append({"id": 2, "published": True, "due_at": "2026-10-01T00:00:00Z",
+                                 "submission_types": ["on_paper"], "points_possible": 5})
+        self.people = [self.person(7, 80)]
+        self.subs = [{"user_id": 7, "assignment_id": 1, "workflow_state": "unsubmitted",
+                      "cached_due_date": "2026-11-01T00:00:00Z"},
+                     {"user_id": 7, "assignment_id": 2, "workflow_state": "unsubmitted",
+                      "cached_due_date": "2026-10-01T00:00:00Z"}]
+        found, kept = self.scan()
+        self.assertEqual(found["7"]["missing"], 0)
+        self.now = risk._when("2026-11-02T00:00:00Z")
+        self.assertEqual(self.scan(kept)[0]["7"]["missing"], 1)
 
 
 class CursorFromCanvas(unittest.TestCase):

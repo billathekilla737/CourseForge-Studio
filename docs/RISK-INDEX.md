@@ -12,9 +12,13 @@ Students page, with the last scanned date. The count is classes finished,
 not the class it is about to read.
 
 On **Students**, **Check this term** reads the assignment list for each class
-you are teaching now. Submissions are fetched only for items that are due and
-were not in the last scan. A later check leaves those alone and adds whatever
-has come due since `scanned_at`.
+you are teaching now. and who is enrolled. Submissions are fetched for items that have come due since
+`scanned_at`, and for the ones the last scan left open: somebody had not turned
+it in, had a zero, or had no grade. An item everybody has a grade on is not read
+again. Someone who dropped is off the list.
+
+An item is due when it is due for that student, extension included. Work done
+on paper or in class counts as missing only when Canvas says it is.
 
 Each student gets two scores from 0 to 100 in each class. Higher means they
 need a look sooner. **Work** is grades and missing assignments. **Attend** is
@@ -54,7 +58,7 @@ to Claude.
 at `courseforge-studio/state/risk-index.json`. Both hold the last scanned
 date, which assignments were already included, the scores, and the last few
 scans. The Canvas copy is loaded before a scan if it is newer, so another
-computer does not read those assignments again. Deleting both forgets the
+computer does not read the finished ones again. Deleting both forgets the
 history and the next check reads every due item once more.
 
 The check writes how many seconds it took into that file (`seconds`) and onto

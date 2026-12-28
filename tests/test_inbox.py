@@ -107,6 +107,56 @@ class Base(unittest.TestCase):
         self.app = FakeApp(self.tmp)
 
 
+class AGroupThread(Base):
+    """One student answering a message sent to a group. Canvas shows that
+    answer to the instructor alone, and the reply has to stay that private."""
+
+    ROW = {"id": 78, "subject": "Group", "context_code": "course_734975",
+           "participants": [{"id": 101, "name": "Jordan Alvarez"},
+                            {"id": 205, "name": "Dana Wu"},
+                            {"id": 9, "name": "Sam Teacher"}],
+           "messages": [
+               {"id": 2, "author_id": 101, "created_at": "2026-09-12T11:00:00Z",
+                "body": "I have been ill.", "participating_user_ids": [101, 9]},
+               {"id": 1, "author_id": 9, "created_at": "2026-09-12T10:00:00Z",
+                "body": "Reminder", "participating_user_ids": [101, 205, 9]}]}
+
+    def setUp(self):
+        super().setUp()
+        self.went = []
+
+        def reply(cid, body, recipients=None):
+            self.went.append(recipients)
+            return {"id": cid}
+        self.app.client.conversation = lambda cid, mark_read=False: self.ROW
+        self.app.client.reply_to_conversation = reply
+
+    def test_a_private_message_is_answered_to_that_student(self):
+        out = inbox.send_reply(self.app, 78, "Get well soon.", confirm_token="t")
+        self.assertEqual(self.went, [["101"]])
+        self.assertEqual(out["sent_to"], ["Jordan Alvarez"])
+        self.assertEqual(self.app.gated[0]["payload"]["to"], ["101"])
+        self.assertNotIn("Dana", self.app.gated[0]["sentence"])
+
+    def test_everybody_is_a_choice(self):
+        inbox.send_reply(self.app, 78, "Class moved.", confirm_token="t", everyone=True)
+        self.assertEqual(self.went, [None])
+        self.assertEqual(self.app.gated[0]["payload"]["to"], ["101", "205"])
+
+    def test_the_transcript_marks_what_was_private(self):
+        t = inbox.Thread(self.app, self.ROW, me_id=9)
+        private = {m["id"]: bool(m["private"]) for m in t.transcript(self.ROW, mask=False)}
+        self.assertEqual(private, {2: True, 1: False})
+
+
+class WhatAStudentTyped(unittest.TestCase):
+    def test_code_is_kept_and_markup_is_not(self):
+        code = "#include <iostream> and if (a < b && c > d) x<T> y;"
+        self.assertEqual(inbox._text(code), code)
+        self.assertEqual(inbox._text("<p>Hi <b>there</b></p>").split(), ["Hi", "there"])
+        self.assertEqual(inbox._text("&lt;p&gt; is a tag"), "<p> is a tag")
+
+
 class NothingLeavesWithAName(Base):
     def test_the_thread_name_opens_the_student_page(self):
         src = (Path(__file__).resolve().parents[1] / "courseforge" / "web" / "js"
@@ -589,10 +639,10 @@ class AttachingFiles(Base):
                            "sha256": hashlib.sha256(PNG).hexdigest()}])
 
     def test_a_plain_reply_is_confirmed_exactly_as_before(self):
-        """No files, no new key: a plain reply keeps the fingerprint it had."""
+        """No files, no files key: the words and who they go to."""
         with self.assertRaises(PermissionError):
             inbox.send_reply(self.app, 77, "ok")
-        self.assertEqual(set(self.app.gated[0]["payload"]), {"conversation_id", "body"})
+        self.assertEqual(set(self.app.gated[0]["payload"]), {"conversation_id", "body", "to"})
 
     def test_with_the_token_the_files_go_up_first_and_then_the_message(self):
         a = self.stage()
@@ -813,7 +863,7 @@ class ThePageAttaches(unittest.TestCase):
         return (self.WEB / "js" / "inbox.js").read_text(encoding="utf-8")
 
     def test_the_files_travel_inside_the_body_with_the_token(self):
-        self.assertIn("{ body: { body, attachments, confirm: token } }", self.src())
+        self.assertIn("{ body: { body, attachments, everyone, confirm: token } }", self.src())
 
     def test_text_on_the_clipboard_pastes_as_text(self):
         """Excel and Word put a picture of the copy beside its text."""

@@ -234,15 +234,18 @@ class PagesScoreReadsTheReportAsAList(ReviewBase):
         and forecast() swallowed that into "could not be read" for Pages on
         exactly the courses that had been verified."""
         wd = workdir(self.app.course_dir(self.cid))
-        manifest = {"items": [
+        manifest = {"dumped_at": "d", "items": [
             {"key": "page_a", "kind": "page", "id": "a", "title": "Week 1",
              "issues": ["no semantic heading (h2-h4)", "img missing alt"]},
             {"key": "page_b", "kind": "page", "id": "b", "title": "Week 2", "issues": []},
         ]}
         (wd / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         report = [{"key": "page_a", "kind": "page", "id": "a", "ok": True, "issues": [],
+                   "a11y_after": ["img missing alt"],
                    "styled_file": "styled/page_a.html", "styled_sha256": "0" * 64}]
         (wd / "verify-report.json").write_text(json.dumps(report), encoding="utf-8")
+        (wd / "push-result.json").write_text(
+            json.dumps({"dumped_at": "d", "keys": ["page_a"]}), encoding="utf-8")
         part = score.html(self.app, self.cid)
         self.assertEqual(part["state"], score.SCORED)
         self.assertEqual(part["checked"], 2)

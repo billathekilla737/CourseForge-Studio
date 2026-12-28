@@ -57,11 +57,20 @@
   async function openTools(cid, rest) {
     rest = Array.isArray(rest) ? rest : [];
     const sub = SUBS.some(s => s.id === rest[0]) ? rest[0] : 'dates';
+    if (String(S.tools.courseId) !== String(cid)) {
+      // A dry run, a source, a name or a framework picked for one course says
+      // nothing about the next one.
+      ['datesPlan', 'importMode', 'importDest', 'importPlan', 'importSource', 'importPath', 'importName',
+        'importAccount', 'clonePlan', 'cloneName', 'cloneCode', 'sloSlug', 'sloPlan', 'label']
+        .forEach(k => { delete S.tools[k]; });
+    }
     S.tools.courseId = cid;
     S.tools.sub = sub;
     showView('area');
     // The crumb must name this course, not the one looked at before it.
+    const here = pageGuard();
     if (typeof ensureCourse === 'function') await ensureCourse(cid);
+    if (!here()) return;
     crumbs([
       { label: 'Courses', href: '#/' },
       { label: courseTitle(S.course) || S.tools.label, href: '#/c/' + cid },
@@ -80,6 +89,7 @@
     let state;
     try {
       state = await api(base(cid) + '/state');
+      if (!body.isConnected) return;
     } catch (err) {
       body.innerHTML = '<div class="callout bad">Could not read the local state: '
         + esc(firstLine(err.message)) + '</div>';
@@ -147,6 +157,7 @@
       const plan = overrides
         ? await api(base(cid) + '/dates/plan', { body: Object.assign({}, overrides, tz()) })
         : await api(base(cid) + '/dates/plan' + qs(tz()));
+      if (!host.isConnected) return;
       S.tools.datesPlan = plan;
       paintDates(cid, host, plan, S.tools.state || {});
     } catch (err) {
@@ -221,7 +232,7 @@
         + esc((last.written || 0) + ' set, ' + (last.failed || 0) + ' failed.') + '</div>' : '')
       + '</section>';
 
-    $('#dtCompute').onclick = () => {
+    host.querySelector('#dtCompute').onclick = () => {
       // Send only what was typed. A box still showing the calendar's answer is
       // looked up again, so a new start date brings its own deadline and breaks.
       const typed = plan.overrides || {};
@@ -236,7 +247,7 @@
       Object.keys(overrides).forEach(k => { if (overrides[k] === '' && k !== 'breaks') delete overrides[k]; });
       loadDatesPlan(cid, host, overrides);
     };
-    const applyBtn = $('#dtApply');
+    const applyBtn = host.querySelector('#dtApply');
     if (applyBtn) applyBtn.onclick = () => applyDates(cid, host, plan);
     // A proposed date typed over by hand is something to write even when the
     // computed table already matched the course, so the first edit wakes the
@@ -247,6 +258,8 @@
         applyBtn.disabled = false;
         applyBtn.title = '';
         applyBtn.textContent = 'Apply the dates as edited';
+        input.title = input.value ? '' : 'Empty: this week keeps the date it has in Canvas';
+        input.closest('tr').classList.toggle('dtLeft', !input.value);
       };
     });
   }
@@ -254,15 +267,23 @@
   function applyDates(cid, host, plan) {
     const edited = (plan.rows || []).map((r, i) => {
       const input = host.querySelector('.dtProposed[data-row="' + i + '"]');
-      if (!input || !input.value) return r;
+      if (!input) return r;
+      // Emptied means "leave this week alone", and the plan's own date went anyway.
+      if (!input.value) return null;
       const value = input.value.length === 16 ? input.value + ':00' : input.value;
       return Object.assign({}, r, { due_local: value });
-    });
+    }).filter(Boolean);
+    const cleared = (plan.rows || []).length - edited.length;
+    if (!edited.some(r => r.due_local)) {
+      setStatus('every date is empty, so there is nothing to set', 'err');
+      return;
+    }
     runJobConfirmed('Setting due dates',
       token => api(base(cid) + '/dates/apply',
         { body: Object.assign({ rows: edited, confirm: token }, tz()) }),
       res => {
         setStatus((res.written || 0) + ' due dates set'
+          + (cleared ? ', ' + cleared + ' week(s) left as they were' : '')
           + (res.failed ? ', ' + res.failed + ' failed' : ''), res.failed ? 'err' : 'ok');
         announce((res.written || 0) + ' due dates written to Canvas.');
         reopen(cid);
@@ -304,14 +325,14 @@
       + '<section class="toolsSection"><h3>Earlier backups</h3>'
       + table('Every export taken from this course', ['File', 'When', 'What', 'Size', 'State', ''], rows)
       + '</section>';
-    $('#exRun').onclick = () => runJob('Exporting the course',
+    host.querySelector('#exRun').onclick = () => runJob('Exporting the course',
       () => api(base(cid) + '/export', { body: { type: val('exType') } }),
       res => {
         const e = (res && res.export) || {};
         setStatus('exported ' + (e.name || '') + ' (' + (e.kb || 0) + ' KB)', 'ok');
         reopen(cid);
       });
-    $('#exOpenDir').onclick = () => openFolder(cid, null);
+    host.querySelector('#exOpenDir').onclick = () => openFolder(cid, null);
     host.querySelectorAll('[data-open]').forEach(btn => {
       btn.onclick = () => openFolder(cid, btn.dataset.open);
     });
@@ -389,9 +410,15 @@
     host.querySelectorAll('[data-dest]').forEach(el => {
       el.onclick = () => { S.tools.importDest = el.dataset.dest; S.tools.importPlan = null; renderImport(cid, host, state); };
     });
-    $('#imDry').onclick = () => runImport(cid, host, state, false);
-    const go = $('#imGo');
+    host.querySelector('#imDry').onclick = () => runImport(cid, host, state, false);
+    const go = host.querySelector('#imGo');
     if (go) go.onclick = () => runImport(cid, host, state, true);
+    host.querySelectorAll('#imSource, #imPath, #imName, #imAccount').forEach(el => {
+      el.addEventListener('input', () => {
+        go.disabled = true;
+        go.title = 'The dry run above is for something else. Do it again';
+      });
+    });
   }
 
   function accountField(id, plan) {
@@ -417,7 +444,10 @@
   function importBody(cid, apply, token) {
     const mode = S.tools.importMode || 'course';
     const dest = S.tools.importDest || 'this';
-    const body = { force: on('imForce'), apply: !!apply, confirm: token };
+    // The tick box is only drawn beside a refusal, and once it is ticked the next
+    // dry run has none. The answer given there is the plan's own.
+    const plan = S.tools.importPlan || {};
+    const body = { force: on('imForce') || (!!apply && !!plan.force), apply: !!apply, confirm: token };
     if (mode === 'course') body.source_course = S.tools.importSource = val('imSource');
     else body.imscc_path = S.tools.importPath = val('imPath');
     if (dest === 'new') {
@@ -432,14 +462,19 @@
     if (!apply) {
       return runJob('Counting both sides',
         () => api(base(cid) + '/import/plan', { body: importBody(cid, false, null) }),
-        plan => { S.tools.importPlan = plan; renderImport(cid, host, state); });
+        plan => {
+          if (String(S.tools.courseId) !== String(cid)) return;
+          S.tools.importPlan = plan;
+          if (host.isConnected) renderImport(cid, host, state);
+        });
     }
+    const asked = importBody(cid, true, null);
     runJobConfirmed('Importing into the course',
-      token => api(base(cid) + '/import', { body: importBody(cid, true, token) }),
+      token => api(base(cid) + '/import', { body: Object.assign({}, asked, { confirm: token }) }),
       res => {
         const r = (res && res.result) || {};
         setStatus('imported into ' + (r.dest_name || 'the course'), 'ok');
-        S.tools.importPlan = null;
+        if (String(S.tools.courseId) === String(cid)) S.tools.importPlan = null;
         reopen(cid);
       },
       { title: 'Copy this content into the course?', verb: 'Yes, import it' });
@@ -488,8 +523,8 @@
       + '<button class="btn danger" id="clGo"' + (plan && !plan.refusal ? '' : ' disabled title="Do the dry run first"')
       + '>Create the shell and copy</button>'
       + '</div>';
-    $('#clDry').onclick = () => runClone(cid, host, state, false);
-    const go = $('#clGo');
+    host.querySelector('#clDry').onclick = () => runClone(cid, host, state, false);
+    const go = host.querySelector('#clGo');
     if (go) go.onclick = () => runClone(cid, host, state, true);
   }
 
@@ -507,14 +542,19 @@
     if (!apply) {
       return runJob('Counting this course',
         () => api(base(cid) + '/clone', { body: cloneBody(false, null) }),
-        plan => { S.tools.clonePlan = plan; renderClone(cid, host, state); });
+        plan => {
+          if (String(S.tools.courseId) !== String(cid)) return;
+          S.tools.clonePlan = plan;
+          if (host.isConnected) renderClone(cid, host, state);
+        });
     }
+    const asked = cloneBody(true, null);
     runJobConfirmed('Cloning the course',
-      token => api(base(cid) + '/clone', { body: cloneBody(true, token) }),
+      token => api(base(cid) + '/clone', { body: Object.assign({}, asked, { confirm: token }) }),
       res => {
         const r = (res && res.result) || {};
         setStatus('cloned into course ' + (r.dest || ''), 'ok');
-        S.tools.clonePlan = null;
+        if (String(S.tools.courseId) === String(cid)) S.tools.clonePlan = null;
         reopen(cid);
       },
       { title: 'Create the shell and copy into it?', verb: 'Yes, clone it' });
@@ -556,7 +596,7 @@
       + '<span class="toolsHint">No content is changed, and a hidden tab can be shown again '
       + 'from Settings.</span></div>'
       + '</section>';
-    const btn = $('#navApply');
+    const btn = host.querySelector('#navApply');
     if (btn) btn.onclick = () => runJobConfirmed('Trimming the navigation',
       token => api(base(cid) + '/nav', { body: { apply: true, confirm: token } }),
       res => {
@@ -609,15 +649,18 @@
           + '<td>' + (h.url ? '<a class="btn sm" href="' + esc(h.url) + '" target="_blank" rel="noopener">Open in Canvas</a>' : '')
           + '</td></tr>'))
       + '</section>';
-    const go = $('#qzGo');
-    if (go) go.onclick = () => runJobConfirmed('Backing up the quiz',
-      token => api(base(cid) + '/quiz-backup', { body: { quiz_id: val('qzPick'), confirm: token } }),
+    const go = host.querySelector('#qzGo');
+    if (go) go.onclick = () => {
+      const quiz_id = val('qzPick');
+      runJobConfirmed('Backing up the quiz',
+      token => api(base(cid) + '/quiz-backup', { body: { quiz_id, confirm: token } }),
       res => {
         setStatus('created ' + (res.title || 'the backup') + ' with '
           + (res.questions_copy || 0) + ' questions', res.ok ? 'ok' : 'err');
         reopen(cid);
       },
       { title: 'Create an unpublished copy of this quiz?', verb: 'Yes, copy it' });
+    };
   }
 
   /* ==================================================================
@@ -661,14 +704,14 @@
       + sloAlignPane(st, counts, rows)
       + sloReportPane(st, counts);
 
-    $('#sloResolve').onclick = () => runJob('Finding the program',
+    host.querySelector('#sloResolve').onclick = () => runJob('Finding the program',
       () => api(base(cid) + '/slo/resolve', { body: { course_code: val('sloCode') } }),
       res => { setStatus(firstLine(res.conclusion), res.resolved ? 'ok' : 'err'); refreshSlo(cid, host); });
-    const fetchBtn = $('#sloFetch');
+    const fetchBtn = host.querySelector('#sloFetch');
     if (fetchBtn) fetchBtn.onclick = () => runJob('Reading the framework and the course',
       () => api(base(cid) + '/slo/fetch', { body: { slug: pickedSlug(host), use_prior: on('sloPrior') } }),
       res => { setStatus((res.outcomes || 0) + ' outcomes read; nothing pushed', 'ok'); refreshSlo(cid, host); });
-    const alignBtn = $('#sloAlign');
+    const alignBtn = host.querySelector('#sloAlign');
     if (alignBtn) alignBtn.onclick = () => runJob('Judging the alignment with Claude',
       () => api(base(cid) + '/slo/align', { body: {} }),
       res => {
@@ -677,12 +720,12 @@
           : 'the alignment did not pass the check', res.ok ? 'ok' : 'err');
         renderSlo(cid, host, res.state);
       });
-    const dryBtn = $('#sloDry');
+    const dryBtn = host.querySelector('#sloDry');
     if (dryBtn) dryBtn.onclick = () => runJob('Writing the report',
       () => api(base(cid) + '/slo/report', { body: { apply: false } }),
       res => { S.tools.sloPlan = res; setStatus('report written on this machine; nothing pushed', 'ok');
         renderSlo(cid, host, res.state); });
-    const pushBtn = $('#sloPush');
+    const pushBtn = host.querySelector('#sloPush');
     if (pushBtn) pushBtn.onclick = () => runJobConfirmed('Adding the report to the course',
       token => api(base(cid) + '/slo/report', { body: { apply: true, confirm: token } }),
       res => {
@@ -696,11 +739,12 @@
     });
     /* The framework PDFs need PyMuPDF. Say what to install rather than failing
        halfway through the fetch. */
-    if ((st.needs || []).length && has('needCards')) needCards(st.needs, $('#sloNeeds'));
+    if ((st.needs || []).length && has('needCards')) needCards(st.needs, host.querySelector('#sloNeeds'));
     paintSloStats(counts);
   }
 
   async function refreshSlo(cid, host) {
+    if (!host.isConnected) return;
     try { renderSlo(cid, host, await api(base(cid) + '/slo/state')); }
     catch (err) { setStatus(firstLine(err.message), 'err'); }
   }

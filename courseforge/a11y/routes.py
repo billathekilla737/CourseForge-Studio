@@ -359,8 +359,13 @@ def push_(req):
     wd = _wd(app, cid)
     kinds = body.get("kinds") or None
     exclude = load_fixes(wd).get("excluded") or []
+    # The rows ticked on the page. A list with nothing in it means nothing, not
+    # everything.
+    only = body.get("keys")
+    if only is not None and not isinstance(only, list):
+        raise HTTPError(400, "`keys` must be a list of item keys.")
     try:
-        p = push.plan(wd, kinds=kinds, exclude=exclude)
+        p = push.plan(wd, kinds=kinds, exclude=exclude, only=only)
     except push.PushRefused as exc:
         raise HTTPError(409, str(exc))
     if not body.get("apply"):
@@ -379,7 +384,8 @@ def push_(req):
 
     def job(log):
         log("checking the verify report against the styled files", 0, 3)
-        plan_now = push.plan(wd, kinds=kinds, exclude=load_fixes(wd).get("excluded") or [])
+        plan_now = push.plan(wd, kinds=kinds, exclude=load_fixes(wd).get("excluded") or [],
+                             only=only)
         manifest = load_manifest(wd)
         label = _label(app, cid, manifest)
         app._gate("a11y.push",
@@ -389,7 +395,7 @@ def push_(req):
                   detail=push.confirm_detail(plan_now), what="restyling course content")
         log("writing %s" % plan_now["phrase"], 1, 3)
         result = push.push(app.content, cid, wd, log, kinds=kinds,
-                           exclude=load_fixes(wd).get("excluded") or [])
+                           exclude=load_fixes(wd).get("excluded") or [], only=only)
         if result["written_count"]:
             ledger.record(app.course_dir(cid), AREA,
                           "Replaced the bodies of %s with restyled versions (%s look)"

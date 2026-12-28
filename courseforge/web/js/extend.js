@@ -40,6 +40,8 @@
   async function open() {
     const nicks = (typeof loadNicks === 'function') ? loadNicks() : null;
     showView('inbox');                    // the wide full-width shell
+    S.still = pageGuard();
+    const still = S.still;
     const host = $('#viewInbox');
     defaultWindow();
     host.innerHTML = `<h2>Deadline extensions</h2>
@@ -54,18 +56,34 @@
         S.term = S.term || courses.default_term || '';
         S.loaded = true;
       } catch (err) {
+        if (!still()) return;
         host.innerHTML = `<h2>Deadline extensions</h2>`;
-        host.appendChild(emptyState('Could not read your courses',
-          esc(firstLine(err.message))));
+        host.appendChild(emptyState('Could not read your courses: '
+          + firstLine(err.message)));
         return;
       }
     }
     if (nicks) await nicks;
-    draw();
+    if (still()) draw();
+  }
+
+  /* Everything is redrawn on a change, so the control that was in use is found
+     again afterwards. Without that the keyboard is thrown to the top of the
+     page on every tick. */
+  function focusSpot() {
+    const el = document.activeElement;
+    if (!el || !$('#viewInbox').contains(el)) return null;
+    if (el.id) return '#' + el.id;
+    for (const [k, v] of Object.entries(el.dataset || {})) {
+      return `[data-${k}="${CSS.escape(v)}"]`;
+    }
+    return el.name ? `[name="${el.name}"][value="${el.value}"]` : null;
   }
 
   function draw() {
+    if (S.still && !S.still()) return;      // another screen has this view now
     const host = $('#viewInbox');
+    const spot = focusSpot();
     host.innerHTML = `
       <h2>Deadline extensions</h2>
       <div class="sub">Give named students longer on the work that fell during an
@@ -87,6 +105,23 @@
       <div id="exPlanHost">${S.plan ? planHtml(S.plan) : ''}</div>`;
     wire();
     if (S.plan) wirePlan();
+    const again = spot && host.querySelector(spot);
+    if (again) again.focus({ preventScroll: true });
+  }
+
+  /* The boxes above the plan can be changed after it was worked out. The move
+     is the one in the table, so say when the two no longer match. */
+  const changedSince = () => !!S.plan && !!S.planArgs
+    && JSON.stringify(args()) !== JSON.stringify(S.planArgs);
+  const staleText = () => changedSince()
+    ? 'You have changed the boxes above since this was worked out. These are still the '
+      + 'dates for the earlier choice; press Show me what would move to work them out again.'
+    : '';
+  function paintStale() {
+    const el = $('#exStale');
+    if (!el) return;
+    el.textContent = staleText();
+    el.hidden = !el.textContent;
   }
 
   /* ------------------------------------------------------------------ who */
@@ -100,7 +135,8 @@
          || studentLabel(s).toLowerCase().includes(q)
          || (s.sis_user_id || '').toLowerCase().includes(q));
     return (matches.slice(0, 40).map(s => `
-      <button class="exPick${S.picked.has(String(s.user_id)) ? ' on' : ''}"
+      <button type="button" class="exPick${S.picked.has(String(s.user_id)) ? ' on' : ''}"
+        aria-pressed="${S.picked.has(String(s.user_id))}"
         data-uid="${esc(s.user_id)}">
         <b>${esc(studentLabel(s))}</b>
         <span>${esc(s.courses.slice(0, 3).join(', '))}${
@@ -116,9 +152,9 @@
       <h3>Who was away</h3>
       ${chosen.length ? `<div class="exChosen">${chosen.map(s => `
         <button class="exChip" data-drop="${esc(s.user_id)}"
-          title="Remove from this extension">${esc(studentLabel(s))}
+          title="Remove from this extension" aria-label="Remove ${esc(studentLabel(s))}">${esc(studentLabel(s))}
           <span class="exX">×</span></button>`).join('')}</div>` : ''}
-      <input type="search" id="exSearch" placeholder="Search your students by name or ID"
+      <input type="search" id="exSearch" aria-label="Search your students" placeholder="Search your students by name or ID"
         value="${esc(S.query)}" autocomplete="off">
       <div class="exPool" id="exPool">${poolInner()}</div>
     </section>`;
@@ -176,10 +212,10 @@
       b.onclick = () => { S.picked.delete(String(b.dataset.drop)); draw(); };
     });
     const bind = (id, fn) => { const el = $(id); if (el) el.onchange = fn; };
-    bind('#exStart', e => { S.start = e.target.value; });
-    bind('#exEnd', e => { S.end = e.target.value; });
+    bind('#exStart', e => { S.start = e.target.value; paintStale(); });
+    bind('#exEnd', e => { S.end = e.target.value; paintStale(); });
     bind('#exDays', e => { S.days = Math.max(1, Math.min(90, +e.target.value || 1)); draw(); });
-    bind('#exSubmitted', e => { S.includeSubmitted = e.target.checked; });
+    bind('#exSubmitted', e => { S.includeSubmitted = e.target.checked; paintStale(); });
     $('#viewInbox').querySelectorAll('[name="exScope"]').forEach(r => {
       r.onchange = () => { S.scope = r.value; draw(); };
     });
@@ -187,6 +223,7 @@
       c.onchange = () => {
         if (c.checked) S.pickedCourses.add(c.dataset.cid);
         else S.pickedCourses.delete(c.dataset.cid);
+        paintStale();
       };
     });
     const go = $('#exPlan');
@@ -229,7 +266,8 @@
         // Rows for work already handed in arrive pre-unticked: they are shown
         // so you can see they were considered, not so they move by default.
         (r.rows || []).forEach(row => { if (row.submitted || row.already_extended) S.off.add(key(row)); });
-        draw();
+        if (S.still()) draw();
+        else setStatus('The dates are worked out. Open Deadline extensions to read them.', 'ok');
       }, { onFail: () => { S.running = false; } });
   }
 
@@ -255,6 +293,7 @@
       <h3>${esc(String(rows.length))} due date${rows.length === 1 ? '' : 's'}
         would move</h3>
       <div class="sub">${esc(p.summary)}</div>
+      <div class="callout warn" id="exStale" role="status"${changedSince() ? '' : ' hidden'}>${esc(staleText())}</div>
       ${scopeHtml(p)}
       <div class="callout exZone">Dates worked out in
         <b>${esc(String(p.zone || '').replace(/\.$/, ''))}</b>.
@@ -267,6 +306,7 @@
         </tr></thead><tbody>${items.map(r => `
           <tr class="${S.off.has(key(r)) ? 'exOffRow' : ''}">
             <td class="exTick"><input type="checkbox" data-row="${esc(key(r))}"
+              aria-label="Move ${esc(r.title)} for ${esc(studentLabel(r))}"
               ${S.off.has(key(r)) ? '' : 'checked'}></td>
             <td><b>${esc(r.title)}</b>${r.kind !== 'assignment'
               ? ` <span class="pill sm">${esc(r.kind)}</span>` : ''}

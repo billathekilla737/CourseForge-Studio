@@ -516,7 +516,27 @@ const TITLES = {
   students: 'Students · CourseForge Studio',
   student: 'Student · CourseForge Studio',
 };
+/* One number per page shown. Ask for a guard when a screen opens and check it
+   after every wait: an answer for a page that has been left must not draw on,
+   or navigate away from, the one that replaced it. */
+let PAGE = 0;
+function pageGuard() {
+  const at = PAGE;
+  return () => at === PAGE;
+}
+/* The areas share one body element. Each page gets its own, so anything still
+   holding the last one writes into a node that is no longer on the screen, and
+   body.isConnected says whether its page is still up. */
+function freshBody() {
+  const old = $('#areaBody');
+  if (old) old.replaceWith(old.cloneNode(false));
+}
 function route() {
+  // What the last page left running stops while its form is still there and
+  // its course is still the current one.
+  runLeave();
+  PAGE += 1;
+  freshBody();
   const r = parseRoute();
   const parts = r.parts;
   S.route = r;

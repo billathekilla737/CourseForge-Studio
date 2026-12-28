@@ -85,6 +85,8 @@
   .atMark.present:hover{color:#8fd4ae;background:#1e2f27}
   .atMark.tardy:hover{color:#e6c15a;background:#2e2718}
   .atMark.absent:hover{color:#ffb4ae;background:var(--danger-soft);border-color:#ffb4ae}
+  .atStat.absent,.atMark.absent[aria-pressed="true"],
+  .atMark.absent[aria-pressed="true"]:hover{color:var(--bg)}
   .atMark.excused:hover{color:#d2b4f0;background:#2a2038;border-color:#d2b4f0}
   .atMark.excused[aria-pressed="true"],
   .atMark.excused[aria-pressed="true"]:hover{background:#7c4daf;border-color:#d2b4f0;color:#fff}

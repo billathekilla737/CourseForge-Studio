@@ -1329,7 +1329,7 @@ header{border-top:3px solid var(--gold)}
 /* Filled buttons keep white text on the light palette; on the dark one the
    zone colours are light, so the text has to become the background. */
 @media (prefers-color-scheme:dark){
-  .btn.primary,.btn.ai{color:var(--bg)}
+  .btn.primary,.btn.ai,.reteachNum,.tgBadge{color:var(--bg)}
 }
 
 /* The hub and the area shell scroll on their own, like the picker does. */
@@ -1886,7 +1886,7 @@ a.behindItem,a.behindItem:visited{color:var(--ink)}
   letter-spacing:.06em;color:var(--muted)}
 .exPanel input[type=search],.exPanel input[type=date],.exPanel input[type=number]{
   font:inherit;padding:6px 9px;border:1px solid var(--line);
-  border-radius:var(--radius);background:var(--card);color:var(--ink)}
+  border-radius:var(--radius);background:var(--panel);color:var(--ink)}
 .exPanel input[type=search]{width:100%}
 
 .exChosen{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px}

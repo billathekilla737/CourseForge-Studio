@@ -50,8 +50,11 @@ def _ids(body) -> list | None:
     ids = body.get("file_ids")
     if ids in (None, "", []):
         ids = body.get("keys")
-    if ids in (None, "", []):
+    if ids in (None, ""):
         return None
+    if ids == []:
+        # An empty list is a filter that matched nothing. It used to mean all.
+        raise HTTPError(400, "No files are picked. Tick some, or change the filter.")
     if not isinstance(ids, list):
         ids = [ids]
     return [str(x) for x in ids]

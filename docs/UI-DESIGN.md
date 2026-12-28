@@ -20,8 +20,8 @@ server with a confirm token and shown as a plain sentence (`askConfirm`).
 | `#/c/<cid>/a/<aid>` | Grading workspace (existing, untouched) | grade.js |
 | `#/c/<cid>/a11y` and `/a11y/<kind>` | Accessibility: `html` `pptx` `docx` `pdf-text` `office-text` `triage` gateways, in two named groups | a11y.js |
 | `#/c/<cid>/a11y/pdf`, `/pdf/alt`, `/pdf/prove` | PDF fixer, alt-text grid, compliance census | a11y.js |
-| `#/c/<cid>/build`, `/build/new/<kind>`, `/build/manifest`, `/build/rubrics` | Build content | build.js |
-| `#/c/<cid>/tools/<sub>` | `dates` `export` `import` `clone` `nav` `quiz-backup` `slo` | tools.js |
+| `#/c/<cid>/build`, `/build/new/<kind>`, `/build/manifest`, `/build/rubrics` | Build content | content.js |
+| `#/c/<cid>/tools/<sub>` | `dates` `export` `import` `clone` `nav` `quiz-backup` `slo` | courseops.js |
 | `#/c/<cid>/assistant` | Assistant panel | assistant.js |
 | `#/c/<cid>/record` | Record of actions: the chain, where it is kept, filters by student | record.js |
 
@@ -94,15 +94,14 @@ name once, before the first tab that claims it, folding it into each tab's
 
 | Group | Tabs | Route id |
 |---|---|---|
-| Fix accessibility | Pages, PowerPoint, Word, PDFs | `html` `pptx` `docx` `pdf` |
+| Fix accessibility | Pages, PowerPoint, Word, PDFs, PDF triage | `html` `pptx` `docx` `pdf` `triage` |
 | Find and replace | in PDFs, in Office files | `pdf-text` `office-text` |
 
 `Word` (fix a .docx for a screen reader) and `in Office files` (change the
 words inside one) sat adjacent under the old names and read as the same idea
 twice. Every kind's first line now says which job it is doing and which it is
-not. `triage` is reachable but has no tab, because a seventh tab called "PDF
-triage" beside "PDFs" is the confusion this row was untangled from; the PDFs
-screen links to it instead.
+not. `triage` has its own tab, "PDF triage", in the first group: it only reports
+on the PDFs, and the PDFs tab is where they are fixed.
 
 ## 3. Shared area shell
 
@@ -182,7 +181,8 @@ model's description); "Claude describes it as" muted; "Why it asks"; on a call
 that reads student data, one line saying the name swap does not cover what
 Claude reads; the exact command in mono; Deny (focused by default) and Allow (`.btn.danger`, because it
 writes); a countdown that resolves to Deny. Escape does nothing. Leaving the
-view registers a dock pseudo-job so a pending card flips the chip to "needs you".
+view while a turn is running keeps asking for its pending questions every 4
+seconds, and a waiting one puts a "needs you" chip in the dock that opens it.
 
 Polling: `GET /api/assistant/<cid>/events?since=<seq>` at 700 ms while open.
 
@@ -232,7 +232,7 @@ tool reports `can_install`, which asks in the browser before running anything. D
 ```
 core.js       shared helpers, router, jobs, dock, area registry (from app.js 1-278 and 2416-2772)
 grade.js      the rest of app.js, byte-identical except two crumb hrefs
-hub.js  a11y.js  build.js  tools.js  assistant.js     each an IIFE exposing open<Area>() and calling registerArea
+hub.js  a11y.js  content.js  courseops.js  assistant.js     each an IIFE exposing open<Area>() and calling registerArea
 boot.js       boot();
 viewer.js     (module, unchanged)
 ```

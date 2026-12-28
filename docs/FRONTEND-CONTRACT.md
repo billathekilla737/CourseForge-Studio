@@ -27,12 +27,14 @@ viewer.js           (module)
 | `runJobConfirmed(title, start, onDone, opts)` | same, for jobs that write: `start(token)` is called with `null`, then again with the confirm token after the person agrees |
 | `postConfirmed(start, opts)` | the same handshake for a synchronous POST |
 | `askConfirm(info, proceed, opts)` | the confirmation modal (server sentence + detail list) |
-| `banner(id, html, kind)` / `hideBanner(id)` | persistent notices under the header |
+| `banner(kind, html)` / `hideBanner(id)` | the persistent notice under the header |
 | `setStatus(text, kind)` | the header status line (`kind` = `ok` or `err`) |
 | `crumbs([{label, href}])` | breadcrumbs |
 | `showView(which)` | `picker` `schedule` `work` `hub` `area`; hides the rest, stops pollers, sets `body.dataset.area` |
 | `registerArea({id, label, zone, open, badge})` | register an area (see below) |
 | `onLeave(fn)` | run `fn` when the user leaves the current view (stop your poller here) |
+| `pageGuard()` | returns a function that is true while this page is still the one on the screen |
+| `parkModal()` | lifts the open dialog out and returns the function that puts it back, typing and all |
 | `fmtDate`, `fmtDay`, `fmtTime`, `shownValue`, `firstLine`, `num` | formatting helpers |
 | `openModal(html)` / `closeModal()` | the single modal host, with focus trap and Escape |
 
@@ -53,6 +55,15 @@ viewer.js           (module)
                  badge: hub => hub?.pdf?.badge ?? null });
 })();
 ```
+
+Anything that waits must check that its page is still there before it draws. The
+areas share `#areaBody`, and every route gives it a new element, so
+`if (!body.isConnected) return;` after the wait is enough for an area that kept
+its `body`; anything else takes `const still = pageGuard()` before the wait and
+tests `still()` after it. A finished job reports with `setStatus` when its page
+has gone: it never navigates, because the person may be typing somewhere else.
+Look controls up inside the element you drew, never with a page-wide `$('#id')`
+after a wait.
 
 Routes: `#/c/<cid>/<area>[/...]` dispatch to `open(courseId, rest)` where `rest`
 is the remaining path parts. The Accessibility area bar tab points to `a11y`;

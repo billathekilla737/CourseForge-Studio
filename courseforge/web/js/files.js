@@ -61,6 +61,7 @@
     if (!S.termInfo) S.termInfo = await api('/terms').catch(() => ({ terms: [] }));
     if (state.term == null) state.term = (S.termInfo && S.termInfo.default) || '__all';
     const last = await api('/batch/files').catch(() => null);
+    if (!body.isConnected) return;
 
     const picked = new Set((state.picked || []).map(String));
     const shown = state.term === '__all' ? courses

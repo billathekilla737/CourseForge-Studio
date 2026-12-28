@@ -26,7 +26,7 @@
 (function () {
   'use strict';
 
-  S.inbox = S.inbox || { scope: '', threads: [], open: null, read: {}, drafts: {},
+  S.inbox = S.inbox || { scope: '', threads: [], open: null, read: {}, drafts: {}, made: {}, offered: {},
     told: {}, picked: new Set(), anchor: null, files: {} };
   const mem = () => S.inbox;
   const CHIP_MS = 120000;
@@ -320,6 +320,7 @@
     const ids = [...mem().picked];
     const spec = BULK[act];
     if (!ids.length || !spec) return;
+    const still = pageGuard();
     runJobConfirmed(`${spec.doing}: ${ids.length} thread${ids.length === 1 ? '' : 's'}`,
       token => api('/inbox/bulk', { body: {
         ids, action: act, scope: mem().scope, confirm: token } }),
@@ -332,7 +333,7 @@
         mem().picked.clear();
         mem().anchor = null;
         setStatus(out.sentence_done || 'done', (out.failed || []).length ? 'err' : 'ok');
-        openInbox(mem().open);
+        if (still()) openInbox(mem().open);
       },
       { title: spec.ask, verb: spec.verb,
         note: 'Nothing has been sent to anybody, and nothing will be.' });
@@ -346,11 +347,12 @@
     let t;
     try { t = await api('/inbox/' + encodeURIComponent(id)); }
     catch (err) {
+      if (!pane.isConnected || String(mem().open) !== String(id)) return;
       pane.innerHTML = '';
       pane.appendChild(emptyState('Could not open that thread: ' + firstLine(err.message)));
       return;
     }
-    if (String(mem().open) !== String(id)) return;
+    if (!pane.isConnected || String(mem().open) !== String(id)) return;
     markLocalRead(id);
     drawThread(t);
   }
@@ -520,7 +522,12 @@
         { body: { instructions: instructions || '' } }), out => {
       if (!out) return;
       mem().read[t.id] = out;
-      mem().drafts[t.id] = out.draft || '';
+      /* Words typed on this thread, before or while the draft was being
+         written, are never replaced by it. The draft is offered beside them. */
+      const typed = mem().drafts[t.id] || '';
+      const own = typed.trim() && typed !== mem().made[t.id];
+      if (own) mem().offered[t.id] = out.draft || '';
+      else keepDraft(t, out.draft || '');
       if (!isOpen(t)) {
         /* The job was docked and another thread is on the screen. Drawing here
            would put this student's draft under that one. */
@@ -528,9 +535,35 @@
         return;
       }
       drawInsight(t, out);
+      if (own) {
+        drawOffered(t);
+        setStatus('drafted beside what you typed; nothing sent', 'ok');
+        return;
+      }
       drawDraft(t, out.draft || '');
       setStatus('drafted; nothing sent', 'ok');
     });
+  }
+
+  function keepDraft(t, text) {
+    mem().drafts[t.id] = text;
+    mem().made[t.id] = text;
+    delete mem().offered[t.id];
+  }
+
+  function drawOffered(t) {
+    const host = $('#ibOffered');
+    const text = mem().offered[t.id];
+    if (!host || host.dataset.thread !== String(t.id)) return;
+    host.hidden = !text;
+    if (!text) { host.innerHTML = ''; return; }
+    host.innerHTML = `<div class="callout"><b>Claude's draft is ready.</b>
+        Your own words are still in the box.
+        <div class="ibBody">${esc(text)}</div>
+        <div class="row"><button class="btn sm" type="button" id="ibOfferedUse">Use this draft instead</button>
+          <button class="btn sm" type="button" id="ibOfferedNo">Keep mine</button></div></div>`;
+    $('#ibOfferedUse').onclick = () => { keepDraft(t, text); drawDraft(t, text); };
+    $('#ibOfferedNo').onclick = () => { delete mem().offered[t.id]; drawOffered(t); };
   }
 
   function drawInsight(t, out) {
@@ -556,6 +589,7 @@
     const names = list => list.map(p => studentLabel(p) || p.tag).join(', ');
     const split = some.length < all.length;
     host.innerHTML = `<div class="ibDraftBox" id="ibDraftBox">
+      <div id="ibOffered" data-thread="${esc(t.id)}" role="status" hidden></div>
       <label class="srOnly" for="ibReply">Your reply</label>
       <textarea id="ibReply" rows="6"
         placeholder="Nothing is sent until you press Send.">${esc(text || '')}</textarea>
@@ -579,6 +613,7 @@
     </div>`;
     const box = $('#ibReply');
     box.oninput = () => { mem().drafts[t.id] = box.value; };
+    drawOffered(t);
     drawFiles(t);
     wireAttach(t, box);
     const toAll = $('#ibAll');
@@ -588,6 +623,7 @@
     $('#ibRedo').onclick = () => askFirst(t);
     $('#ibClear').onclick = () => {
       delete mem().drafts[t.id];
+      delete mem().offered[t.id];
       dropFiles(t.id);
       host.innerHTML = '';
       setStatus('draft discarded; nothing was sent', 'ok');
@@ -611,6 +647,7 @@
           if (!out) return;
           delete mem().drafts[t.id];
           delete mem().read[t.id];
+          delete mem().offered[t.id];
           dropFiles(t.id);
           setStatus(out.warning || ('sent to ' + (out.sent_to || []).join(', ')),
             out.warning ? 'err' : 'ok');

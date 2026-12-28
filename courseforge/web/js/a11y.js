@@ -97,8 +97,9 @@
     const kind = rest[0] || 'html';
     S.a11y.courseId = cid;
     showView('area');
+    const here = pageGuard();
     await courseCrumbs(cid, [{ label: 'Accessibility' }]);
-    if (String(S.a11y.courseId) !== String(cid)) return;
+    if (!here()) return;
     $('#headerActions').innerHTML = '';
     areaHead('Accessibility', 'Two different jobs share this screen. Fix accessibility makes a file usable by a screen reader; Find and replace changes the words inside one. Nothing is pushed until you confirm.');
     areaTabs(KINDS.map(k => ({ id: k.id, label: k.label, group: k.group, title: k.title })), kind, id => {
@@ -361,7 +362,7 @@
       res => {
         const v = (res && res.verify) || {};
         setStatus('verified ' + (v.count || 0) + ' items, ' + (v.fails || 0) + ' failing; nothing pushed', v.fails ? 'err' : 'ok');
-        renderHtmlReview(host, (res && res.state) || state);
+        if (host.isConnected) renderHtmlReview(host, (res && res.state) || state);
       });
     host.querySelectorAll('.a11yItemBtn').forEach(btn => {
       btn.onclick = () => showItem(cid, btn.dataset.key, host);
@@ -405,7 +406,7 @@
         setStatus('restored ' + (res.written_count || 0) + ' bodies'
           + (res.live_fails ? ', ' + res.live_fails + ' live check(s) failed' : ''), res.live_fails ? 'err' : 'ok');
         refreshHtml(cid);
-        if ((res.edited || []).length) pickEdited(cid, res);
+        if (location.hash.indexOf('#/c/' + cid + '/a11y') === 0 && (res.edited || []).length) pickEdited(cid, res);
       },
       { title: 'Put the previous bodies back?', verb: 'Yes, restore them' });
   }
@@ -536,6 +537,7 @@
     }
     const last = await api('/batch/a11y').catch(() => null);
     if (!S.termInfo) S.termInfo = await api('/terms').catch(() => ({ terms: [] }));
+    if (!body.isConnected) return;
     const look = S.a11y.batchLook || 'clean';
     const picked = new Set(S.a11y.batchPicked || []);
     const live = courses.filter(c => !c.excluded);

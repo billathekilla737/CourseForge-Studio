@@ -617,7 +617,13 @@
     }
 
     function act(id) {
-      const keys = keysFor();
+      // Applying sends what the dry run was about, whatever has been ticked or
+      // filtered since.
+      const keys = id === 'apply' && gw.planKeys ? gw.planKeys : keysFor();
+      if (!keys.length && /^(fetch|describe|fixes|dry|apply)$/.test(id)) {
+        setStatus('nothing is picked: tick some rows, or change the filter', 'err');
+        return;
+      }
       const body = { keys, kind: spec.kind };
       const after = step => res => { refresh().then(() => goto(step)); return res; };
       if (id === 'list') runMaybeJob(`Listing ${spec.label || 'items'}`, () => api(E.list, { body: {} }), after(1), { autoClose: true });
@@ -625,7 +631,7 @@
       else if (id === 'describe') runMaybeJob(spec.describeLabel || 'Describing images with Claude', () => api(E.describe, { body }), after(2));
       else if (id === 'fixes') runMaybeJob('Computing fixes', () => api(E.fixes, { body }), after(3), { autoClose: true });
       else if (id === 'dry') runMaybeJob('Dry run', () => api(E.push, { body: { ...body, apply: false } }),
-        res => { gw.plan = res || null; after(4)(res); }, { autoClose: true });
+        res => { gw.plan = res || null; gw.planKeys = keys; after(4)(res); }, { autoClose: true });
       else if (id === 'apply') runMaybeJob(spec.confirmTitle || `Applying ${plannedRows().length} changes`,
         token => api(E.push, { body: { ...body, apply: true, confirm: token } }),
         res => { gw.result = res || null; announce('Applied to Canvas'); after(5)(res); },
@@ -641,6 +647,7 @@
       if (!E.state) return;
       try {
         const state = await api(E.state);
+        if (!root.isConnected) return;
         gw.error = null;
         gw.state = state || {};
         gw.items = gwItems(gw.state);
@@ -668,6 +675,28 @@
     onLeave(gw.stop);
     return { refresh, goto, stop: gw.stop, get state() { return gw.state; }, get picked() { return [...gw.picked]; } };
   }
+
+  /* ------------------------------------------------------------- radios */
+  /* A radio group is one tab stop with the arrows moving inside it. The cards
+     that act as radios are buttons, so that has to be added. Picking one often
+     redraws the group, and the focus goes to the new copy of the picked card. */
+  document.addEventListener('keydown', ev => {
+    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[ev.key];
+    const radio = step && ev.target.closest && ev.target.closest('button[role="radio"]');
+    const group = radio && radio.closest('[role="radiogroup"]');
+    if (!group) return;
+    ev.preventDefault();
+    const list = [...group.querySelectorAll('button[role="radio"]:not([disabled])')];
+    const at = (list.indexOf(radio) + step + list.length) % list.length;
+    const name = group.getAttribute('aria-label');
+    list[at].focus();
+    list[at].click();
+    if (list[at].isConnected) return;
+    const again = [...document.querySelectorAll('[role="radiogroup"]')]
+      .find(g => g.getAttribute('aria-label') === name);
+    const on = again && again.querySelector('button[role="radio"][aria-checked="true"]');
+    if (on) on.focus();
+  });
 
   /* ------------------------------------------------------------ AltGrid */
   /* A card per figure: the picture, a kind pill, where it sits, an editable
@@ -709,6 +738,7 @@
             ${it.page ? `<span class="muted">page ${esc(it.page)}</span>` : ''}
             ${it.file ? `<span class="muted">${esc(clamp(it.file, 40))}</span>` : ''}</div>
           ${it.context ? `<div class="altCtx">${esc(clamp(it.context, 220))}</div>` : ''}
+          ${mode !== 'main' && opts.extrasReadOnly ? '' : `
           <label class="srOnly" for="alt-${esc(key)}">Description for figure ${i + 1}</label>
           <textarea class="altText" id="alt-${esc(key)}" rows="2" data-alt="${esc(key)}"
             ${ro || it.decorative ? 'disabled' : ''} aria-describedby="altc-${esc(key)}"
@@ -718,7 +748,7 @@
             ${pill(src, 'src-' + esc(String(it.source || 'none').toLowerCase()))}
             <label class="tick altDeco"><input type="checkbox" data-deco="${esc(key)}" ${it.decorative ? 'checked' : ''} ${ro ? 'disabled' : ''}> Decorative</label>
             ${ro ? `<button class="btn sm" type="button" data-replace="${esc(key)}" title="Edit this description even though it was left alone">Replace anyway</button>` : ''}
-          </div>
+          </div>`}
         </figcaption>
       </figure>`;
     };
@@ -737,8 +767,10 @@
       </div>
       ${total ? '' : '<div class="empty"><p>No figures found. Nothing has been pushed.</p></div>'}
       ${main.length ? `<div class="altGrid">${main.map((it, i) => card(it, i, 'main')).join('')}</div>` : ''}
-      ${section('No picture available', noPic, 'nopic', 'The description can still be written from the context.')}
-      ${section('Left alone', alone, 'alone', 'Their alt text is only a filename. They are not changed unless you replace them.')}`;
+      ${section('No picture available', noPic, 'nopic', opts.extrasReadOnly || 'The description can still be written from the context.')}
+      ${section('Left alone', alone, 'alone', opts.extrasReadOnly
+        ? 'Their alt text is only a filename the author typed. Change it in the program the file was made in.'
+        : 'Their alt text is only a filename. They are not changed unless you replace them.')}`;
 
     const find = key => items.find((it, i) => String(it.key != null ? it.key : i) === key)
       || noPic.find(it => String(it.key) === key) || alone.find(it => String(it.key) === key);

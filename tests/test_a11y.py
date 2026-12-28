@@ -533,6 +533,14 @@ class PushApplyTests(A11yBase):
         self.assertNotIn("page_start-here", result["keys"])
         self.assertEqual(self.client._find("page", "start-here")["body"], UNSTRUCTURED)
 
+    def test_only_the_ticked_items_are_pushed(self):
+        self.fetch_restyle_verify("clean")
+        p = push.plan(self.wd, only=["page_start-here"])
+        self.assertEqual([r["key"] for r in p["rows"]], ["page_start-here"])
+        result = push.push(self.client, self.cid, self.wd, only=["page_start-here"])
+        self.assertEqual(result["keys"], ["page_start-here"])
+        self.assertEqual(result["written_count"], 1)
+
     def test_excluding_a_failing_item_lets_the_rest_push(self):
         self.fetch_restyle_verify("clean")
         m = load_manifest(self.wd)

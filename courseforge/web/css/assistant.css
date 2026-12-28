@@ -70,6 +70,7 @@
 .asstPerm .row{display:flex;gap:10px;align-items:center;margin-top:4px;flex-wrap:wrap}
 .asstPerm .row .btn{padding:9px 18px;font-size:13.5px}
 .asstPerm .row .btn.danger{background:var(--danger);color:#fff;font-weight:600}
+@media (prefers-color-scheme:dark){.asstPerm .row .btn.danger{color:var(--bg)}}
 .asstPerm .countdown{font-size:12px;color:var(--muted);margin-left:auto}
 .asstPerm .countdown b{font:600 12px var(--mono);color:var(--ink)}
 .asstPerm .countdown.soon b{color:var(--danger)}

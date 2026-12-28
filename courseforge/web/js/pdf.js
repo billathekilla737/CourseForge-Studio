@@ -91,11 +91,13 @@
     S.pdf.viaA11y = (location.hash || '').indexOf('/a11y/') >= 0;
 
     showView('area');
+    const here = pageGuard();
+    if (String(S.pdf.dirtyFor) !== String(cid)) { S.pdf.dirty = {}; S.pdf.dirtyFor = String(cid); }
     await courseCrumbs(cid, [
       { label: 'Accessibility', href: '#/c/' + cid + '/a11y/html' },
       { label: 'PDFs' },
     ]);
-    if (String(S.pdf.courseId) !== String(cid)) return;
+    if (!here()) return;
     if (!S.pdf.viaA11y && has('areaHead')) {
       areaHead('Accessibility', 'Back up, repair, describe, prove, upload. The originals stay on this computer.');
       if (has('areaTabs')) {
@@ -114,23 +116,41 @@
     try {
       st = await api(base(cid) + '/state');
     } catch (err) {
+      if (!here()) return;
       body.innerHTML = '<div class="callout bad">Could not read the PDF state: '
         + esc(firstLine(err.message)) + '</div>';
       return;
     }
+    if (!here()) return;
     S.pdf.state = st;
     S.pdf.courseLabel = st.course_label || S.pdf.courseLabel;
     paint(cid, st, sub);
 
     if (has('poll')) {
       onLeave(poll(async () => {
-        if (S.pdf.sub !== sub || String(S.pdf.courseId) !== String(cid)) return;
+        if (!here()) return;
         const fresh = await api(base(cid) + '/state');
+        if (!here()) return;
         if (signature(fresh) === signature(S.pdf.state)) { S.pdf.state = fresh; return; }
         S.pdf.state = fresh;
+        // Mid-description: redrawing the grid would take the box, the cursor
+        // and the picture away from under the typing. It waits for the save.
+        if (sub === 'alt' && hasDirty()) { renderVerbs(cid, fresh); return; }
         paint(cid, fresh, sub);
       }, 4000));
     }
+  }
+
+  const hasDirty = () => Object.keys(S.pdf.dirty || {}).length > 0;
+  /* Is this course's PDF screen the one that is up? */
+  const showing = cid => S.view === 'area' && String(S.pdf.courseId) === String(cid)
+    && S.route && String(S.route.courseId) === String(cid) && !!$('#pdfPane')
+    && (S.route.areaId === 'pdf' || S.route.areaId === 'a11y');
+  /* New state from a job. Drawn only if the page it belongs to is still up. */
+  function adopt(cid, st) {
+    if (!st || !showing(cid)) return;
+    S.pdf.state = st;
+    paint(cid, st, S.pdf.sub);
   }
 
   /* A cheap fingerprint so the poller repaints only when something moved. */
@@ -246,7 +266,7 @@
     go('pdfDescribe', () => job(cid, 'Describe images with Claude', '/describe', {}));
     go('pdfBackup', () => job(cid, 'Back up only', '/backup', {}));
     go('pdfProve', () => job(cid, 'Prove compliance', '/prove',
-      { profile: S.pdf.profile || 'ua1' }, () => { location.hash = hashFor(cid, 'prove'); }));
+      { profile: S.pdf.profile || 'ua1' }, () => { if (showing(cid)) location.hash = hashFor(cid, 'prove'); }));
     go('pdfUpload', () => uploadFlow(cid));
     go('pdfRoll', () => rollbackFlow(cid));
     const stop = $('#pdfStop');
@@ -263,7 +283,7 @@
     runJob(title, () => api(base(cid) + path, { body: body || {} }), res => {
       if (res && res.cancelled) setStatus('stopped; nothing was sent to Canvas', 'ok');
       else setStatus(title.toLowerCase() + ': done', 'ok');
-      if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, S.pdf.sub); }
+      if (res) adopt(cid, res.state);
       if (has('announce')) announce(title + ' finished.');
       if (after) after(res);
     });
@@ -376,8 +396,7 @@
         try {
           const fresh = await api(base(cid) + '/queue',
             { body: { dirs: [b.dataset.handled], handled: b.dataset.on === '1' } });
-          S.pdf.state = fresh;
-          paint(cid, fresh, S.pdf.sub);
+          adopt(cid, fresh);
         } catch (err) { setStatus(firstLine(err.message), 'err'); }
       };
     });
@@ -424,14 +443,23 @@
         + 'leave it empty and tick Decorative for a picture that carries no meaning.'
       : whyNoDescribing(st, 'The PDF engine is not installed, so nothing here can be read.')
         + ' Nothing is uploaded from here.';
-    S.pdf.dirty = {};
+    // What was typed and not saved yet survives a redraw.
+    const dirty = S.pdf.dirty;
+    items.forEach(it => {
+      if (!(it.key in dirty)) return;
+      it.alt = dirty[it.key].alt;
+      it.decorative = dirty[it.key].decorative;
+    });
+    guardUnsaved(() => host.isConnected && hasDirty());
     const save = $('#pdfAltSave');
     const mark = () => {
-      const n = Object.keys(S.pdf.dirty).length;
+      const all = Object.values(S.pdf.dirty);
+      const n = all.filter(d => !d.blank).length, blank = all.length - n;
       save.disabled = !n;
       save.textContent = n ? 'Save ' + n1(n, 'description') : 'Save descriptions';
       save.title = n ? 'Write these into the fixed PDFs and re-check them'
-        : 'Nothing has been edited yet';
+        : blank ? 'Write a description, or tick Decorative for a picture that carries no meaning'
+          : 'Nothing has been edited yet';
     };
     if (!has('AltGrid')) {
       $('#pdfAltGrid').innerHTML = '<div class="callout">The shared alt-text grid is not '
@@ -440,19 +468,29 @@
     }
     AltGrid($('#pdfAltGrid'), items, {
       noPicture: noPic, leftAlone: alone,
+      extrasReadOnly: 'No picture of these could be made, so nothing can be written for them here. '
+        + 'Add the description in the program the file was made in, or in Acrobat.',
       title: st.course_label,
       onChange: (it) => {
         if (it.noPicture || it.leftAlone) return;
-        S.pdf.dirty[it.key] = it.decorative ? '' : String(it.alt || '');
+        const text = String(it.alt || '').trim();
+        // Emptied without ticking Decorative is a description half rewritten.
+        // It is not a statement that the picture means nothing.
+        if (!text && !it.decorative) S.pdf.dirty[it.key] = { alt: '', decorative: false, blank: true };
+        else S.pdf.dirty[it.key] = { alt: it.decorative ? '' : text, decorative: !!it.decorative };
         mark();
       },
       onDescribeAll: () => job(cid, 'Describe images with Claude', '/describe', {}),
     });
     mark();
     save.onclick = () => {
-      const alt = S.pdf.dirty;
-      if (!Object.keys(alt).length) return;
+      const sent = Object.keys(S.pdf.dirty).filter(k => !S.pdf.dirty[k].blank);
+      const alt = Object.fromEntries(sent.map(k => [k, S.pdf.dirty[k].alt]));
+      if (!sent.length) return;
       runJob('Save descriptions', () => api(base(cid) + '/alt', { body: { alt } }), res => {
+        sent.forEach(k => {
+          if (S.pdf.dirty[k] && S.pdf.dirty[k].alt === alt[k]) delete S.pdf.dirty[k];
+        });
         const bad = (res && res.reverify_failed) || [];
         const short = res && res.sent > res.saved;
         setStatus(bad.length
@@ -460,7 +498,7 @@
           : short ? res.saved + ' of ' + res.sent + ' written into the fixed PDFs; the rest hold '
             + 'words the author wrote, which are left alone'
           : 'descriptions written into the fixed PDFs', bad.length || short ? 'err' : 'ok');
-        if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, 'alt'); }
+        if (res) adopt(cid, res.state);
       });
     };
   }
@@ -591,7 +629,7 @@
           setStatus('uploaded ' + up.length + (bad.length ? ', ' + bad.length + ' failed: '
             + bad[0].error : '') + (left.length ? ', stopped before ' + n1(left.length, 'file') : ''),
             bad.length ? 'err' : 'ok');
-          if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, S.pdf.sub); }
+          if (res) adopt(cid, res.state);
         },
         { title: 'Upload these PDFs over the originals in Canvas?', verb: 'Yes, upload them' });
     };
@@ -633,8 +671,10 @@
         token => api(base(cid) + '/rollback', { body: { apply: true, confirm: token } }),
         res => {
           const back = (res && res.restored) || [];
-          setStatus('restored ' + back.length, 'ok');
-          if (res && res.state) { S.pdf.state = res.state; paint(cid, res.state, S.pdf.sub); }
+          const bad = (res && res.failed) || [];
+          setStatus('restored ' + back.length + (bad.length ? ', ' + bad.length + ' failed: '
+            + (bad[0].error || bad[0].name || '') : ''), bad.length ? 'err' : 'ok');
+          if (res) adopt(cid, res.state);
         },
         { title: 'Put the originals back over Canvas?', verb: 'Yes, restore them' });
     };

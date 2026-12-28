@@ -88,7 +88,7 @@
       // Regrade graded starts off every time the plan opens: left on, the
       // next Grade all would quietly replace finished grades.
       const state = { picked: new Set(rows.map(a => String(a.id))), text: plan.instructions || '',
-                      regrade: false };
+                      regrade: false, notes: {} };
       paintPick(dialog, cid, plan, state);
     })();
   }
@@ -244,7 +244,7 @@
       <tr class="gaNotesRow" data-notes-for="${esc(a.id)}" hidden><td colspan="3">
         <label class="gaLbl" for="gaNotes-${esc(a.id)}">Instructions for ${esc(a.name)} only.
           Saved to the assignment, the same box as on its page.</label>
-        <textarea id="gaNotes-${esc(a.id)}" class="gaNotes" rows="3" maxlength="8000">${esc(a.notes || '')}</textarea>
+        <textarea id="gaNotes-${esc(a.id)}" class="gaNotes" rows="3" maxlength="8000">${esc(state.notes[a.id] != null ? state.notes[a.id] : (a.notes || ''))}</textarea>
         <div class="gaNotesFoot"><button class="btn sm" type="button" data-notes-save="${esc(a.id)}">Save notes</button>
           <span class="hint" data-notes-said="${esc(a.id)}"></span></div>
       </td></tr>`).join('')}</tbody></table>
@@ -259,7 +259,17 @@
     const start = $('#gaStart');
     const late = $('#gaLate');
     wireNotes(dialog, cid, poolOf(plan, state));
-    $('#gaBack').onclick = () => { state.text = box.value; paintPick(dialog, cid, plan, state); };
+    // Notes typed into an assignment's own box and not saved yet. They are
+    // kept across Back, and saved before the run so it goes by them.
+    const typedNotes = () => chosen.map(a => {
+      const el = dialog.querySelector(`#gaNotes-${CSS.escape(String(a.id))}`);
+      return el && el.value !== String(a.notes || '') ? { a, text: el.value } : null;
+    }).filter(Boolean);
+    $('#gaBack').onclick = () => {
+      state.text = box.value;
+      state.notes = Object.fromEntries(typedNotes().map(x => [x.a.id, x.text]));
+      paintPick(dialog, cid, plan, state);
+    };
     $('#gaPlanCancel').onclick = () => closeModal();
 
     /* Claude reads the box once per wording, a moment after typing stops.
@@ -307,10 +317,22 @@
       clearTimeout(timer);
       timer = setTimeout(readNow, 900);
     };
-    start.onclick = () => {
+    start.onclick = async () => {
       if (start.disabled) return;
       clearTimeout(timer);
       const text = box.value.trim();
+      start.disabled = true;
+      for (const { a, text: note } of typedNotes()) {
+        try {
+          const out = await api(base(cid) + '/notes', { body: { assignment_id: String(a.id), text: note } });
+          a.notes = out.notes;
+        } catch (err) {
+          setStatus(`Not started: the notes for ${a.name} could not be saved (${firstLine(err.message)})`, 'err');
+          start.disabled = false;
+          return;
+        }
+      }
+      if (!dialog.isConnected) return;          // cancelled while they saved
       closeModal();
       startRun(cid, ids, n, chosen.length, text, state.regrade);
     };
@@ -372,9 +394,12 @@
   }
 
   function startRun(cid, ids, n, m, instructions, regrade) {
+    const still = pageGuard();
     const after = () => {
       if (stillHere(cid)) load(cid);
-      else location.hash = `#/c/${cid}/grade/all`;
+      else if (still()) location.hash = `#/c/${cid}/grade/all`;
+      // Somewhere else by now, perhaps mid-sentence: say it, don't go there.
+      else setStatus('Grade all finished. The grades are in the review queue under Grade.', 'ok');
     };
     runJob(`${regrade ? 'Grade all, regrading' : 'Grade all'}: ${howMany(n, m)}`,
       () => api(base(cid) + '/run', { body: { assignment_ids: ids, instructions: instructions || '',
@@ -541,8 +566,8 @@
         <p><b>Nothing in the queue.</b> Grade all syncs every assignment with work
           waiting, grades what is new or handed in again, and lists it here for you
           to read and approve.</p>
-        <button class="btn primary" id="gaStart" type="button">Grade all…</button></div>`;
-      $('#gaStart').onclick = () => openGradeAllPlan(cid);
+        <button class="btn primary" id="gaEmptyStart" type="button">Grade all…</button></div>`;
+      $('#gaEmptyStart').onclick = () => openGradeAllPlan(cid);
       return;
     }
 
@@ -799,7 +824,11 @@
     });
   }
 
+  /* The approved card leaves and the next one slides under the pointer, so the
+     second half of a double-click would approve a student nobody has read. */
+  let settled = 0;
   async function approve(cid, items, reviewed, btn) {
+    if (Date.now() < settled) return;
     if (btn) btn.disabled = true;
     const pane = $('#viewArea');
     const y = pane ? pane.scrollTop : 0;
@@ -814,6 +843,7 @@
       if (!stillHere(cid)) return;
       S.ga.data = out.queue;
       paint(cid);
+      settled = Date.now() + 600;
       if (pane) pane.scrollTop = y;
       const n = out.marked || 0;
       const changed = out.changed || [];

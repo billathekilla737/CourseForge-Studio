@@ -1,4 +1,4 @@
-"""The grading loop driven in a real browser, against invented students.
+"""The Studio's screens driven in a real browser, against invented students.
 
 Skipped where Node or Playwright is missing: nothing else in the Studio needs
 either. To run it: install Node, then `npm install -g playwright` and
@@ -43,6 +43,11 @@ class GradingInABrowser(unittest.TestCase):
             server.terminate()
             server.wait(10)
             server.stdout.close()
+
+    def test_the_other_screens(self):
+        out = subprocess.run([NODE, str(HERE / "screens.js")], capture_output=True, text=True,
+                             timeout=300, cwd=HERE, check=False)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
 
 
 if __name__ == "__main__":

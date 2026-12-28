@@ -460,6 +460,7 @@ async function openStudent(userId, courseId) {
   $('#areaActions').innerHTML = '<a class="btn sm" href="#/students">All students</a>';
   $('#areaTabs').hidden = true;
   $('#areaTabs').innerHTML = '';
+  const still = pageGuard();
   $('#areaBody').innerHTML = '<p class="muted">Loading what this machine and Canvas already know…</p>';
   document.title = 'Student · CourseForge Studio';
   crumbs([
@@ -473,11 +474,13 @@ async function openStudent(userId, courseId) {
     const q = courseId ? ('?course=' + encodeURIComponent(courseId)) : '';
     data = await api('/student/' + encodeURIComponent(userId) + q);
   } catch (err) {
+    if (!still()) return;
     $('#areaHint').textContent = '';
     $('#areaBody').innerHTML = '<p class="err">' + esc(err.message) + '</p>';
     return;
   }
 
+  if (!still()) return;        // another student was opened while this one loaded
   const shown = data.display_name || studentLabel(data);
   latePageStudent = { id: String(userId), name: data.name || shown || '' };
   if (data.nickname) nickById[String(userId)] = data.nickname;
@@ -681,7 +684,7 @@ async function openStudent(userId, courseId) {
   const pageGen = ++studentPageGen;
   paintStudentWork(userId, pageGen);
   paintStudentLive(userId, pageGen);
-  paintStudentRisk(userId);
+  paintStudentRisk(userId, still);
 }
 
 let studentPageGen = 0;
@@ -999,7 +1002,7 @@ function countLateRows(courses) {
   return n;
 }
 
-function paintStudentRisk(userId) {
+function paintStudentRisk(userId, still) {
   const sec = $('#stRiskSec');
   const host = $('#stRiskBody');
   if (!sec || !host) return;
@@ -1007,9 +1010,10 @@ function paintStudentRisk(userId) {
   if (!row) {
     api('/students/risk').then(data => {
       applyRisk(data);
+      if (still && !still()) return;
       const again = riskById[String(userId)];
       if (!again) return;
-      paintStudentRisk(userId);
+      paintStudentRisk(userId, still);
     }).catch(() => {});
     return;
   }
@@ -1090,7 +1094,7 @@ async function paintStudentWork(userId, pageGen) {
     }
     paintCourseWork(info.result || {});
   } catch (err) {
-    if (courseStillHere()) finishCourseRead(err.message || 'The read failed.', 'Could not read');
+    if (still()) finishCourseRead(err.message || 'The read failed.', 'Could not read');
   }
 }
 

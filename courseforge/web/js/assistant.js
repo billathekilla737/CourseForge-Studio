@@ -124,13 +124,52 @@
     /* One poller for this view, stopped on the way out. A question still
        waiting when the person leaves is said out loud, because the only other
        place it shows is a card they have just walked away from. */
+    if (asstMem().away) asstMem().away();
     const stop = poll(() => asstTick(courseId), 700);
     onLeave(() => {
       stop();
-      if ((asstMem().pending || []).length) {
-        setStatus('a change is waiting for your answer', 'err');
-      }
+      asstWatchAway(courseId);
     });
+  }
+
+  /* A turn goes on after its page is closed, and the question it reaches is
+     denied if nobody answers. So while one is running it is still asked about,
+     slowly, and a waiting question gets a chip in the dock that opens it. */
+  function asstWatchAway(courseId) {
+    const mem = asstMem();
+    if (mem.away) mem.away();
+    const seq = mem.seq || 0;
+    let over = false, timer = null, chip = null;
+    const done = () => {
+      over = true;
+      clearTimeout(timer);
+      if (chip) dockDrop(chip);
+      chip = null;
+      if (mem.away === done) mem.away = null;
+    };
+    mem.away = done;
+    const open = () => { location.hash = `#/c/${courseId}/assistant`; };
+    const look = async () => {
+      let data = null;
+      try { data = await api(asstBase(courseId) + '/events?since=' + seq); }
+      catch (_) { /* asked again below */ }
+      if (over) return;
+      const waiting = data && (data.pending || []).length;
+      if (waiting && !chip) {
+        chip = { id: ++JOB_SEQ, title: 'Assistant', msg: 'a change is waiting for your answer',
+          opts: { onNeedsConfirm: () => { chip = null; open(); } }, info: null, state: 'done',
+          needsAnswer: {}, finished: true, started: Date.now() };
+        dockAdd(chip);
+        setStatus('the Assistant is waiting for your answer', 'err');
+        announce('The Assistant is waiting for your answer');
+      } else if (data && !waiting && chip) {
+        dockDrop(chip);
+        chip = null;
+      }
+      if (data && !waiting && !data.busy) { done(); return; }
+      timer = setTimeout(look, 4000);
+    };
+    look();
   }
 
   /* Quick jobs fill the box; they never send. The person reads what they are

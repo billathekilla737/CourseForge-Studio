@@ -37,13 +37,14 @@
       b.onclick = () => { location.hash = '#/reports/' + b.dataset.tab; };
     });
 
-    await drawPicker();
-    draw();
+    const still = pageGuard();
+    await drawPicker(still);
+    if (still()) draw();
   }
 
   /* The same course picker both reports use. Defaults to the current term,
      because "every course I have ever taught" is never the question. */
-  async function drawPicker() {
+  async function drawPicker(still) {
     const host = $('#rpPick');
     if (!S.courses || !S.courses.length || !S.termInfo) {
       try {
@@ -52,6 +53,7 @@
         S.termInfo = got.terms || S.termInfo;
       } catch (_) { S.courses = S.courses || []; }
     }
+    if (!still()) return;
     // Arriving straight on #/reports, nothing has chosen a term yet, and
     // "every course I have ever taught" is never the question being asked.
     // The course picker stores '__all' for "All terms"; no course carries that
@@ -60,7 +62,12 @@
     const chosen = (S.term && S.term !== '__all') ? S.term : null;
     const term = chosen || (S.termInfo && S.termInfo.default) || null;
     const list = S.courses.filter(c => !c.excluded && (!term || c.term_label === term));
-    if (!mem().picked) mem().picked = new Set(list.map(c => String(c.id)));
+    // Ticks belong to the term they were made in. Carried into another one
+    // they are courses in the report that are not on the list.
+    if (!mem().picked || mem().pickedTerm !== term) {
+      mem().picked = new Set(list.map(c => String(c.id)));
+      mem().pickedTerm = term;
+    }
     host.innerHTML = `<div class="rpPickHead">
         <b>${esc(list.length)} course${list.length === 1 ? '' : 's'}</b>
         <span class="hint">${esc(term || 'all terms')}</span>
@@ -202,9 +209,13 @@
     if (!ids.length) return;
     const kinds = (out.scan_kinds && out.scan_kinds.length)
       ? out.scan_kinds : ['pdf', 'pptx', 'docx'];
+    const still = pageGuard();
     runJob('Scanning ' + ids.length + ' course' + (ids.length === 1 ? '' : 's'),
       () => api('/batch/files/scan', { body: { course_ids: ids, kinds: kinds } }),
-      () => run());
+      () => {
+        if (still()) run();
+        else setStatus('The files are scanned. Run the report again to count them.', 'ok');
+      });
   }
 
   /* ---------------------------------------------------------- the policies */

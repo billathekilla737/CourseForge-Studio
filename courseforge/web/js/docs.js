@@ -252,7 +252,10 @@
         token => api(docsBase(courseId, kind.id) + '/restore', { body: { confirm: token } }),
         res => {
           const n = ((res && res.restored) || []).length;
-          setStatus(n ? n + ' original file(s) put back' : 'there was nothing to put back', n ? 'ok' : 'err');
+          const bad = (res && res.failed) || [];
+          setStatus((n ? n + ' original file(s) put back' : 'nothing was put back')
+            + (bad.length ? '; ' + bad.length + ' failed: ' + firstLine(bad[0].error || bad[0].name) : ''),
+            n && !bad.length ? 'ok' : 'err');
           docsRefresh(courseId, kind.id);
         },
         { title: 'Put the originals back in Canvas?', verb: 'Yes, put them back' });
@@ -568,6 +571,8 @@
       const blocked = (plan && plan.blocked) || [];
       const already = ((plan && plan.rows) || []).filter(r => r.already_pushed);
       pane.innerHTML = `<div data-docs-plan="${esc(stamp)}">
+        ${plan && (plan.keys || []).length ? `<p class="hint">Only the ${plan.keys.length} ticked on List.
+          Untick them there for a plan of everything.</p>` : ''}
         <h3 class="gwH">Will be uploaded (${uploads.length})</h3>
         ${uploads.length ? `<ul class="applyList">${uploads.map(r => `<li class="planned">
             <b>${esc(r.name)}</b>${r.folder ? `<span class="muted"> · ${esc(r.folder)}</span>` : ''}
@@ -584,26 +589,42 @@
         <p class="muted gwNote">A dry run. Nothing has been sent to Canvas.</p></div>`;
     };
 
-    const dryRun = () => runJob('Dry run: applying and checking the fixes',
-      () => api(docsBase(courseId, kind.id) + '/push', { body: { apply: false } }),
+    /* The rows ticked on List, or all of them when none are. The upload sends
+       the ticks its plan was made from, not whatever is ticked by then. */
+    const dryRun = () => {
+      const keys = gw.picked;
+      runJob('Dry run: applying and checking the fixes',
+      () => api(docsBase(courseId, kind.id) + '/push',
+        { body: { apply: false, ...(keys.length ? { keys } : {}) } }),
       res => {
-        mem.plan = { ...(res || {}), at: new Date().toISOString() };
+        if (mem.gw !== gw || !root.isConnected) return;
+        mem.plan = { ...(res || {}), at: new Date().toISOString(), keys };
         setStatus((mem.plan.count || 0) + ' ready to upload; nothing was sent', 'ok');
         gw.goto(4);
         drawPlan();
       }, { autoClose: true });
+    };
 
-    const apply = () => runJobConfirmed('Uploading the fixed ' + kind.many,
-      token => api(docsBase(courseId, kind.id) + '/push', { body: { apply: true, confirm: token } }),
+    const apply = () => {
+      const planned = (mem.plan && mem.plan.keys) || [];
+      runJobConfirmed('Uploading the fixed ' + kind.many,
+      token => api(docsBase(courseId, kind.id) + '/push', { body: {
+        apply: true, confirm: token, ...(planned.length ? { keys: planned } : {}) } }),
       res => {
-        const n = ((res && res.uploaded) || []).length;
-        setStatus(n ? n + ' file(s) uploaded over the originals' : 'nothing was uploaded', n ? 'ok' : 'err');
+        const up = (res && res.uploaded) || [], bad = (res && res.failed) || [];
+        const n = up.length, unread = up.filter(u => !u.verified_back).length;
+        setStatus((n ? n + ' file(s) uploaded over the originals' : 'nothing was uploaded')
+          + (bad.length ? '; ' + bad.length + ' failed: ' + firstLine(bad[0].error || bad[0].name) : '')
+          + (unread ? '; ' + unread + ' could not be checked against Canvas afterwards' : ''),
+          n && !bad.length && !unread ? 'ok' : 'err');
+        if (mem.gw !== gw) return;
         announce(n + ' file(s) uploaded to Canvas');
         mem.plan = null;
         gw.goto(5);
         gw.refresh();
       },
       { title: 'Upload the fixed ' + kind.many + ' over the originals?', verb: 'Yes, upload them' });
+    };
 
     const polish = () => {
       /* The state here carries no step, so the gateway would open at List

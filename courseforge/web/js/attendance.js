@@ -156,8 +156,9 @@
 
   function patternDirty() {
     const now = readPattern();
-    if (!now) return false;
-    const saved = (mem().data && mem().data.pattern) || {};
+    // Nothing read yet means nothing to compare with, which is not an edit.
+    if (!now || !mem().data) return false;
+    const saved = mem().data.pattern || {};
     const days = list => (list || []).slice().sort().join(',');
     return days(now.weekdays) !== days(saved.weekdays)
       || now.start !== (saved.start || '')

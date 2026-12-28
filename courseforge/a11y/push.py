@@ -167,15 +167,17 @@ def check_report(wd, manifest: dict) -> dict:
 
 # ------------------------------------------------------------------- plan
 
-def plan(wd, kinds=None, exclude=None) -> dict:
+def plan(wd, kinds=None, exclude=None, only=None) -> dict:
     """The dry run. Which styled bodies would be written, and which would not,
-    and why. Nothing is sent."""
+    and why. `only` is the keys the person ticked, or None for all of them.
+    Nothing is sent."""
     wd = Path(wd)
     m = load_manifest(wd)
     if not m or not m.get("items"):
         raise PushRefused("Nothing has been fetched for this course yet. Fetch first.")
     kinds = set(k.lower() for k in kinds) if kinds else None
     exclude = set(exclude or [])
+    only = None if only is None else {str(k) for k in only}
     report = check_report(wd, m)
     rows, skipped = [], []
     for it in m["items"]:
@@ -188,6 +190,9 @@ def plan(wd, kinds=None, exclude=None) -> dict:
             continue
         if kinds and it["kind"] not in kinds:
             skipped.append(dict(base, reason="kind not selected"))
+            continue
+        if only is not None and key not in only:
+            skipped.append(dict(base, reason="not ticked"))
             continue
         if key in exclude:
             skipped.append(dict(base, reason="excluded by you"))
@@ -242,11 +247,11 @@ def _log(log, message, done=None, total=None):
             log(message)
 
 
-def push(client, course_id, wd, log=None, kinds=None, exclude=None) -> dict:
+def push(client, course_id, wd, log=None, kinds=None, exclude=None, only=None) -> dict:
     """Write the planned bodies. Call `plan` first and put the confirm gate in
     between; this re-runs every gate itself right before the first write."""
     wd = Path(wd)
-    p = plan(wd, kinds=kinds, exclude=exclude)
+    p = plan(wd, kinds=kinds, exclude=exclude, only=only)
     m = load_manifest(wd)
     by_key = {restyle.item_key(it): it for it in m["items"]}
     look = m.get("look") or "clean"

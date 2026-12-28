@@ -47,7 +47,9 @@
     // a Build route, or one that came here from another course's hub, would
     // otherwise name that other course in the crumb above a screen that
     // writes to this one.
+    const here = pageGuard();
     if (typeof ensureCourse === 'function') await ensureCourse(courseId);
+    if (!here()) return;
     crumbs([
       { label: 'Courses', href: '#/' },
       { label: courseTitle(S.course), href: '#/c/' + courseId },
@@ -103,8 +105,9 @@
   }
 
   function buildResolveSync(courseId, take) {
+    const here = pageGuard();
     api(buildBase(courseId) + '/sync', { body: { take } })
-      .then(() => openBuild(courseId, []))
+      .then(() => { if (here()) openBuild(courseId, []); })
       .catch(err => setStatus('could not settle the two copies: ' + firstLine(err.message), 'err'));
   }
 
@@ -114,11 +117,14 @@
     let state;
     try { state = await api(buildBase(courseId) + '/state'); }
     catch (err) {
+      if (!body.isConnected) return;
       body.replaceChildren(emptyState('Could not read the Build area: ' + firstLine(err.message)
         + '. Nothing has been changed.', 'Try again', () => buildHome(courseId, body)));
       return;
     }
+    if (!body.isConnected) return;
     S.buildArea.state = state;
+    S.buildArea.stateFor = String(courseId);
     const drafts = state.drafts || [];
     body.innerHTML = `
       <div id="bdSync"></div>
@@ -168,8 +174,11 @@
   /* ------------------------------------------------------------- the form */
   async function buildForm(courseId, kindId, body) {
     const kind = buildKindOf(kindId) || BUILD_KINDS[0];
-    const state = S.buildArea.state || await api(buildBase(courseId) + '/state').catch(() => ({}));
+    const kept = S.buildArea.stateFor === String(courseId) ? S.buildArea.state : null;
+    const state = kept || await api(buildBase(courseId) + '/state').catch(() => ({}));
+    if (!body.isConnected) return;
     S.buildArea.state = state;
+    S.buildArea.stateFor = String(courseId);
     const look = S.buildArea.look || state.default_look || 'clean';
     body.innerHTML = `
       <div class="bdBack"><a class="btn sm" href="#/c/${esc(courseId)}/build">← All drafts</a></div>
@@ -224,14 +233,16 @@
     // The module and group pickers are Canvas reads; a course that cannot be
     // read keeps the plain text boxes rather than an empty dropdown.
     api(buildBase(courseId) + '/modules').then(res => {
+      if (!body.isConnected) return;
       const rows = (res && res.modules) || [];
       const wrap = $('#bdModuleWrap');
       if (!wrap || !rows.length) { const i = $('#bdModule'); if (i) i.placeholder = 'Type a module name'; return; }
       wrap.innerHTML = `<select id="bdModule"><option value="">(no module)</option>${rows.map(m =>
         `<option value="${esc(m.id)}" data-name="${esc(m.name)}">${esc(m.name)}${
           m.published ? '' : ' (unpublished)'}</option>`).join('')}</select>`;
-    }).catch(() => { const i = $('#bdModule'); if (i) i.placeholder = 'Type a module name'; });
+    }).catch(() => { const i = body.querySelector('#bdModule'); if (i) i.placeholder = 'Type a module name'; });
     api(buildBase(courseId) + '/groups').then(res => {
+      if (!body.isConnected) return;
       const rows = (res && res.groups) || [];
       const wrap = $('#bdGroupWrap');
       if (!wrap || !rows.length) return;
@@ -239,6 +250,8 @@
         `<option value="${esc(g.name)}">${esc(g.name)}</option>`).join('')}</select>`;
     }).catch(() => {});
 
+    let sent = false;
+    guardUnsaved(() => !sent && body.isConnected && $('#bdBrief') && !!$('#bdBrief').value.trim());
     $('#bdForm').onsubmit = ev => {
       ev.preventDefault();
       const title = ($('#bdTitle').value || '').trim();
@@ -260,7 +273,10 @@
         res => {
           const id = res && (res.id || (res.draft && res.draft.id));
           S.buildArea.state = null;
-          if (id) location.hash = '#/c/' + courseId + '/build/draft/' + id;
+          sent = true;
+          if (!body.isConnected) {
+            setStatus('“' + buildClamp(title, 40) + '” is drafted. It is under Build in that course', 'ok');
+          } else if (id) location.hash = '#/c/' + courseId + '/build/draft/' + id;
           else setStatus('the draft came back without an id', 'err');
         }, { autoClose: true });
     };
@@ -277,10 +293,12 @@
       preview = await api(buildBase(courseId) + '/drafts/' + encodeURIComponent(draftId) + '/preview')
         .catch(() => ({ html: record.html || '' }));
     } catch (err) {
+      if (!body.isConnected) return;
       body.replaceChildren(emptyState('That draft could not be read: ' + firstLine(err.message),
         'All drafts', () => { location.hash = '#/c/' + courseId + '/build'; }));
       return;
     }
+    if (!body.isConnected) return;
     const kind = buildKindOf(record.kind) || {};
     const findings = record.findings || {};
     const style = findings.style || {};
@@ -359,7 +377,7 @@
     save.onclick = () => {
       save.disabled = true;
       store()
-        .then(() => { setStatus('saved here and re-checked', 'ok'); buildReview(courseId, draftId, body); })
+        .then(() => { setStatus('saved here and re-checked', 'ok'); if (body.isConnected) buildReview(courseId, draftId, body); })
         .catch(err => { save.disabled = false; setStatus('could not save: ' + firstLine(err.message), 'err'); });
     };
 
@@ -397,11 +415,13 @@
         }),
         res => {
           const url = res && res.placed && res.placed.html_url;
-          setStatus('placed in the course', 'ok');
+          const off = (res && res.placed && res.placed.mismatches) || [];
+          setStatus(off.length ? 'placed, but check it: ' + off.join('; ') : 'placed in the course',
+            off.length ? 'err' : 'ok');
           announce('The draft was placed in the course');
           if (url) banner('warn', '<b>Placed.</b> <a href="' + esc(url)
             + '" target="_blank" rel="noopener">Open it in Canvas</a>');
-          buildReview(courseId, draftId, body);
+          if (body.isConnected) buildReview(courseId, draftId, body);
         },
         { title: 'Create this in the live course?', verb: 'Yes, create it' });
     };
@@ -410,7 +430,10 @@
       askConfirm({ summary: 'Delete the draft “' + (record.title || '') + '” from this '
         + 'computer and from your Canvas files replica. The live course is not touched.' },
       () => api(buildBase(courseId) + '/drafts/' + encodeURIComponent(draftId) + '/delete', { body: {} })
-        .then(() => { stored = area.value; S.buildArea.state = null; setStatus('draft deleted', 'ok'); location.hash = '#/c/' + courseId + '/build'; })
+        .then(() => {
+          stored = area.value; S.buildArea.state = null; setStatus('draft deleted', 'ok');
+          if (body.isConnected) location.hash = '#/c/' + courseId + '/build';
+        })
         .catch(err => setStatus('could not delete: ' + firstLine(err.message), 'err')),
       { title: 'Delete this draft?', verb: 'Yes, delete it',
         note: 'Removes the draft here and the copy in your Canvas files. Nothing in the course changes.' });
@@ -441,6 +464,7 @@
       body.replaceChildren(emptyState('Could not read the manifest: ' + firstLine(err.message)));
       return;
     }
+    if (!body.isConnected) return;
     const summary = got.summary;
     const problems = got.problems || [];
     if (!summary) {
@@ -503,15 +527,18 @@
       }, { autoClose: true });
     $('#bdMfPush').onclick = () => {
       if (problems.length) { setStatus('fix the manifest problems first', 'err'); return; }
+      const asked = mfBody(true);              // the ticks as they are now, not when it asks
       runJobConfirmed('Pushing the manifest',
         token => api(buildBase(courseId) + '/manifest/push', {
-          body: Object.assign(mfBody(true), { confirm: token }),
+          body: Object.assign({}, asked, { confirm: token }),
         }),
         res => {
           S.buildArea.mfPlan = (res && res.plan) || S.buildArea.mfPlan;
           S.buildArea.mfPlanFor = String(courseId);
           buildManifestPlan(plan, S.buildArea.mfPlan, res && res.result);
-          setStatus('the manifest was pushed', 'ok');
+          const off = (res && res.result && res.result.mismatches) || [];
+          setStatus(off.length ? 'pushed, but ' + off.length + ' item(s) did not read back as sent'
+            : 'the manifest was pushed', off.length ? 'err' : 'ok');
           announce('The manifest was pushed to Canvas');
         },
         { title: 'Build this course from the manifest?', verb: 'Yes, push it' });
@@ -548,6 +575,8 @@
           <td>${esc(r.module || '')}</td>
           <td class="muted">${esc(r.reason || '')}</td></tr>`).join('')}</tbody></table></div>`
         : '<div class="empty"><p>The manifest matches the course already; there is nothing to push.</p></div>'}
+      ${result && (result.mismatches || []).length ? `<div class="callout bad"><b>Check these in Canvas:</b>
+        <ul class="bdProblems">${result.mismatches.map(m => `<li>${esc(typeof m === 'string' ? m : JSON.stringify(m))}</li>`).join('')}</ul></div>` : ''}
       <p class="muted gwNote">${esc(result ? 'Done. ' + (result.count || 0) + ' item(s) written.'
         : 'A dry run. Nothing has been sent to Canvas.')}</p>`;
   }
@@ -561,6 +590,7 @@
       body.replaceChildren(emptyState('Could not read the rubrics: ' + firstLine(err.message)));
       return;
     }
+    if (!body.isConnected) return;
     const rubrics = got.rubrics || [];
     if (!rubrics.length) {
       body.innerHTML = '<div id="bdRbEmpty"></div>';

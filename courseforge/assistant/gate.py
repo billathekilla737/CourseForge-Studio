@@ -53,11 +53,12 @@ READ_ONLY_TOOLS = {
     "Read", "Glob", "Grep", "LS", "TodoWrite", "TodoRead",
     "Task", "Agent", "Skill", "ToolSearch", "NotebookRead",
     "AskUserQuestion", "EnterPlanMode", "ExitPlanMode", "ListAgents",
-    "TaskOutput", "TaskStop", "Monitor", "Workflow", "ReportFindings",
+    "TaskOutput", "TaskStop", "Workflow", "ReportFindings",
 }
 PATH_READERS = {"Read", "Glob", "Grep", "LS", "NotebookRead"}
 FILE_TOOLS = {"Edit", "MultiEdit", "Write", "NotebookEdit"}
-SHELL_TOOLS = {"Bash", "PowerShell"}
+# Monitor watches a command, which means it runs one.
+SHELL_TOOLS = {"Bash", "PowerShell", "Monitor"}
 WEB_TOOLS = {"WebFetch"}
 
 # How long the hook waits for the person before it gives up and denies. Claude
@@ -204,6 +205,22 @@ _READ_ALIASES = {
     "sleep", "wc", "head", "tail", "grep", "rg", "cut", "tr", "uniq", "basename",
     "dirname", "realpath", "file", "stat", "test", "printf", "[", "seq", "tree",
 }
+# Commands whose bare name is safe to read with in a sh shell. The cmdlet verbs
+# above need their noun there: "Split" alone is a program that writes files.
+_SH_READERS = {"find", "sort", "test", "wait", "read", "join"}
+# Options that make a reader run a program or write a file.
+_READER_ACTS = {
+    "find": re.compile(r"^-(exec|execdir|ok|okdir|delete|fprint\w*|fls)$", re.I),
+    "sort": re.compile(r"^(-o.*|-\w*o|--output.*|--compress-program.*)$"),
+    "rg": re.compile(r"^--(pre|hostname-bin)\b"),
+    "tree": re.compile(r"^-o"),
+    "file": re.compile(r"^(-C|--compile)$"),
+    "date": re.compile(r"^(-s.*|--set.*)$"),
+}
+_GIT_ACTS = re.compile(r"^(--output\b|--ext-diff|--textconv|--no-index|--exec|-O|-c$|-C$)")
+# Set in front of a command, these change nothing about which code runs.
+_PLAIN_VARS = {"LANG", "LC_ALL", "TZ", "PYTHONIOENCODING", "PYTHONUTF8",
+               "MSYS_NO_PATHCONV", "NO_COLOR", "COLUMNS"}
 _HTTP_READERS = {"invoke-restmethod", "invoke-webrequest", "irm", "iwr", "curl",
                  "curl.exe", "wget", "invoke-canvasapi", "get-canvaspaged"}
 _GIT_READ = re.compile(r"^git\s+(status|log|diff|show|branch|rev-parse|ls-files|"
@@ -449,33 +466,143 @@ def _read_path_problem(path, cwd):
     return "a file outside the workspace folder"
 
 
-def _split_segments(cmd):
-    """Pieces that each run something: newlines, ; | && and || outside quotes.
-    A single & is NOT a separator - in PowerShell it is the call operator
-    (& "x.ps1"), and splitting on it would leave a bare string literal that
-    looks harmless. Separators inside quotes are text (grep -E "a|b")."""
-    text = re.sub(r"`\r?\n", " ", cmd or "")          # PowerShell line continuation
-    text = re.sub(r"\\\r?\n", " ", text)              # sh line continuation
-    out, buf, quote, i = [], [], None, 0
+def _scan(cmd, ps=False):
+    """(index, character, quote) for every character the shell acts on.
+
+    `quote` is the quote it sits inside, or None. A character with an escape in
+    front of it comes with quote "\\": it is text wherever it is. The escape
+    is a backslash in sh and a backtick in PowerShell.
+    """
+    text, quote, i = cmd or "", None, 0
+    esc = "`" if ps else "\\"
     while i < len(text):
         c = text[i]
+        if c == esc and quote != "'" and i + 1 < len(text):
+            yield i, c, quote or "\\"
+            yield i + 1, text[i + 1], "\\"
+            i += 2
+            continue
         if quote:
-            buf.append(c)
+            yield i, c, quote
             if c == quote:
                 quote = None
-        elif c in "\"'":
-            quote = c
+        else:
+            if c in "\"'":
+                quote = c
+            yield i, c, quote
+        i += 1
+
+
+def _split_segments(cmd, ps=False):
+    """Pieces that each run something: newlines, ; | & && and || outside quotes.
+    In sh a single & also ends a command, with or without spaces round it. In
+    PowerShell it is the call operator (& "x.ps1"), and splitting on it would
+    leave a bare string literal that looks harmless, so there it stays and is
+    judged where it stands. Separators inside quotes are text (grep -E "a|b"),
+    and so is a comment, up to the end of its own line."""
+    text = cmd or ""
+    out, buf, comment, prev = [], [], False, ""
+    for i, c, quote in _scan(text, ps):
+        if comment:
+            if c in "\r\n":
+                comment = False
+                out.append("".join(buf))
+                buf = []
+            continue
+        if quote == "\\" and c in "\r\n":          # a continued line
+            if buf and buf[-1] in "\\`":
+                buf[-1] = " "
+        elif quote:
             buf.append(c)
-        elif c in "\r\n;" or (c == "|") or (c == "&" and text[i:i + 2] == "&&"):
+        elif c == "#" and (not buf or buf[-1].isspace()):
+            comment = True
+        elif (c in "\r\n;|"
+              or (c == "&" and (text[i:i + 2] == "&&" or prev == "&"
+                                or (not ps and prev not in ("<", ">")
+                                    and text[i + 1:i + 2] != ">")))):
             out.append("".join(buf))
             buf = []
-            if c in "|&" and text[i:i + 2] in ("||", "&&"):
-                i += 1
         else:
             buf.append(c)
-        i += 1
+        prev = c
     out.append("".join(buf))
     return [s.strip() for s in out if s.strip()]
+
+
+def _substitutions(cmd, ps=False):
+    """Commands the shell runs while it is still building this one: $( ),
+    backticks and <( ), double quotes or not. Only single quotes stop them, so
+    a --title is no shelter. None means one was opened and never closed."""
+    text = cmd or ""
+    marks = list(_scan(text, ps))
+    out, skip = [], -1
+    for n, (i, c, quote) in enumerate(marks):
+        if i < skip or quote in ("'", "\\"):
+            continue
+        two = text[i:i + 2]
+        if two == "$(" or (not ps and quote is None and two in ("<(", ">(")):
+            depth, j = 0, i + 1
+            while j < len(text):
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                if depth == 0:
+                    break
+                j += 1
+            else:
+                return None
+            out.append(text[i + 2:j])
+            skip = j + 1
+        elif c == "`" and not ps:
+            j = text.find("`", i + 1)
+            if j < 0:
+                return None
+            out.append(text[i + 1:j].replace("\\", ""))
+            skip = j + 1
+    return [g for g in out if g.strip()]
+
+
+def _redirects(seg, ps=False):
+    """(the piece without its redirections, files written, files read). The
+    target may touch the arrow: `echo x >../a` writes ../a."""
+    text = seg
+    keep, writes, reads = [], [], []
+    marks = list(_scan(text, ps))
+    n = 0
+    while n < len(marks):
+        i, c, quote = marks[n]
+        if quote or c not in "<>":
+            keep.append(c)
+            n += 1
+            continue
+        j = i
+        while j < len(text) and text[j] in "<>|":
+            j += 1
+        arrow = text[i:j]
+        dup = text[j:j + 1] == "&"
+        while j < len(text) and text[j] in "& \t":
+            j += 1
+        end = j
+        for k, d, q in marks:
+            if k < j:
+                continue
+            if q is None and (d.isspace() or d in "<>"):
+                break
+            end = k + 1
+        target = text[j:end].strip()
+        # the 2 of 2> and the & of &> belong to the arrow
+        while keep and (keep[-1] == "&" or (keep[-1] in "012*" and
+                                            (len(keep) == 1 or keep[-2].isspace()))):
+            keep.pop()
+        plain = target.strip("\"'")
+        if arrow.startswith("<<") or (dup and re.fullmatch(r"\d|-", plain)):
+            pass                                  # a here-document, or 2>&1
+        elif ">" in arrow:
+            if plain.lower() not in ("/dev/null", "nul", "$null"):
+                writes.append(target)
+        else:
+            reads.append(target)
+        while n < len(marks) and marks[n][0] < end:
+            n += 1
+    return "".join(keep).strip(), writes, reads
 
 
 def _tokens(seg):
@@ -511,10 +638,10 @@ def _inner_groups(s):
     return [g for g in out if g.strip()]
 
 
-def _nested_problem(s, cwd):
+def _nested_problem(s, cwd, ps=False):
     for g in _inner_groups(s):
-        for seg in _split_segments(g):
-            p = _segment_problem(seg, cwd)
+        for seg in _split_segments(g, ps):
+            p = _segment_problem(seg, cwd, ps)
             if p:
                 return p
     return None
@@ -581,10 +708,10 @@ def _studio_problem(args, seg):
         if flag in _PROSE_FLAGS:
             skip_value = True
             continue
-        if re.search(r"[$`%()]", a):
+        if re.search(r"[$`%(){}]", a):
             return ("a built-up argument to a Studio verb that the gate cannot read", "run")
     # --apply inside --brief "never --apply this" is prose, not a live write.
-    if _APPLY.search(re.sub(r"[\"']", "", _strip_prose_args(" ".join(rest)))):
+    if _APPLY.search(re.sub(r"[\"'\\]", "", _strip_prose_args(" ".join(rest)))):
         cid = _course_of(rest)
         return ("%s %s with --apply changes the live Canvas course" % (head, verb),
                 "canvas-write",
@@ -592,12 +719,42 @@ def _studio_problem(args, seg):
     return (None, None)
 
 
-def _segment_problem(seg, cwd):
+def _python_path(head, cwd):
+    """A full path to an installed Python, as Claude quotes it in Git Bash. One
+    inside the workspace or a temp folder could be anything."""
+    if not re.search(r"(?i)[\\/](python3?|py)(\.exe)?$", head):
+        return False
+    if not (os.path.isabs(head) or re.match(r"^(/|[A-Za-z]:[\\/])", head)):
+        return False
+    return not (_under(head, cwd) or _is_temp(head) or ".." in head)
+
+
+def _segment_problem(seg, cwd, ps=False):
     """None when one piece of a command may run unasked; else (why, kind) or
-    (why, kind, what)."""
+    (why, kind, what). `ps` for PowerShell, whose bare "text" and $x are values;
+    in sh both are commands to run."""
     s = seg.strip()
     if not s or s.startswith("#"):
         return None
+    if not re.match(r"^\s*(&|\.)\s", s):
+        s, writes, reads = _redirects(s, ps)
+        for target in writes:
+            prob = ("grading data" if _is_student_data_target(target)
+                    else _local_path_problem(target, cwd))
+            if prob:
+                return ("writing to %s" % prob, "local-change")
+        for target in reads:
+            if _is_student_data_target(target):
+                return ("grading data", "student-data")
+            prob = _read_path_problem(target, cwd)
+            if prob:
+                return ("reading %s" % prob, "read")
+        if not s:
+            return None
+    if not ps and re.match(r"^[$@\d]", s):
+        return ("a command name built from a variable, which the gate cannot read", "run")
+    if ps and any(c == "&" and q is None for _i, c, q in _scan(s, True)):
+        return ("the & operator inside a command", "run")
     # $x = <command>   -> judge the right-hand side
     m = re.match(r"^\$[\w:.\[\]]+\s*[-+*/]?=\s*(.*)$", s)
     if m:
@@ -605,10 +762,11 @@ def _segment_problem(seg, cwd):
         if not s:
             return None
     # pure expressions: variables, literals, hashtables, arrays, string ops
-    if re.match(r"^[\$@\"'\d(\[]", s) or s.lower() in ("true", "false"):
-        if "&" in s or re.search(r"\bInvoke|\.Invoke\(", s, re.I):
+    if re.match(r"^[\$@\"'\d(\[]" if ps else r"^\(", s) or s.lower() in ("true", "false"):
+        if "&" in s or re.search(r"\bInvoke|\.Invoke\(", s, re.I) or (
+                s[0] in "\"'" and re.search(r"[\"']\s+-{1,2}\w", s)):
             return ("a call the gate cannot verify", "run")
-        return _nested_problem(s, cwd)
+        return _nested_problem(s, cwd, ps)
     toks = _tokens(s)
     if not toks:
         return None
@@ -618,6 +776,8 @@ def _segment_problem(seg, cwd):
 
     # -- env prefix: VAR=value command   (sh) -> judge the command
     while re.match(r"^[A-Za-z_]\w*=", head) and args:
+        if head.split("=", 1)[0].upper() not in _PLAIN_VARS:
+            return ("%s set in front of a command" % head.split("=", 1)[0], "run")
         head = args[0].strip("\"'")
         low = head.lower()
         args = args[1:]
@@ -635,7 +795,8 @@ def _segment_problem(seg, cwd):
                 "python -m courseforge ...", "run")
 
     # -- python: only the Studio's own command line, never a file or a one-liner
-    if low in ("python", "python.exe", "py", "py.exe", "python3", "python3.exe"):
+    if (low in ("python", "python.exe", "py", "py.exe", "python3", "python3.exe")
+            or _python_path(head, cwd)):
         if not args:
             return ("an interactive python", "run")
         if args[0] in ("--version", "-V", "-VV"):
@@ -658,7 +819,13 @@ def _segment_problem(seg, cwd):
 
     # -- git, read-only subcommands
     if low == "git":
-        return None if _GIT_READ.match(s) else ("git %s" % (args[0] if args else ""), "run")
+        if not _GIT_READ.match(s) or any(_GIT_ACTS.match(a) for a in args):
+            return ("git %s" % (args[0] if args else ""), "run")
+        if args[0].lower() in ("branch", "tag", "remote") and any(
+                not re.match(r"^(-a|-r|-v|-vv|-l|--list|--all|--remotes|--show-current|show)$", a)
+                for a in args[1:]):
+            return ("git %s with a change to make" % args[0], "run")
+        return None
 
     # -- HTTP readers: no write verb (checked earlier), literal GET/HEAD only,
     #    every literal URL on the Canvas host, any saved output inside the folder
@@ -672,6 +839,11 @@ def _segment_problem(seg, cwd):
         u = _urls_problem(s)
         if u:
             return (u, "egress")
+        # `curl evil.example` and `curl file:///...` are requests as well.
+        if re.search(r"\b(file|ftp|scp|sftp|dict|gopher|smb):", s, re.I) or (
+                low.split(".")[0] in ("curl", "wget", "irm", "iwr") and not _URL.search(s)
+                and args and args[0] not in ("--version", "--help", "-V")):
+            return ("a request to an address the gate cannot check", "egress")
         for addr in _URL.findall(s):
             if _is_student_data_target(addr):
                 return ("grading data", "student-data")
@@ -690,17 +862,26 @@ def _segment_problem(seg, cwd):
         return None
 
     # -- local file operations inside the workspace
-    if low in _LOCAL_WRITERS or ">" in s:
-        for tok in _path_like(args if low in _LOCAL_WRITERS else toks[1:]):
+    if low in _LOCAL_WRITERS:
+        for tok in _path_like(args):
             prob = _local_path_problem(tok, cwd)
             if prob:
                 return ("%s: %s" % (head, prob), "local-change")
-        if low in _LOCAL_WRITERS and not _path_like(args):
+        if not _path_like(args):
             return ("%s without a path the gate can check" % head, "local-change")
-        return _nested_problem(s, cwd)
+        return _nested_problem(s, cwd, ps)
 
     # -- read-only cmdlets and aliases (script blocks inside them are judged too)
-    if low in _READ_ALIASES or (_READ_VERBS.match(head) and low not in _READ_EXCLUDE):
+    if low in _READ_ALIASES or (low in _SH_READERS and not ps) or (
+            _READ_VERBS.match(head) and low not in _READ_EXCLUDE and (ps or "-" in head)):
+        acts = _READER_ACTS.get(low.removesuffix(".exe"))
+        if acts and any(acts.match(a) for a in args):
+            return ("%s with an option that runs a program or changes files" % head, "run")
+        if low in ("cd", "pushd", "set-location", "push-location"):
+            # Every later path in this command is read from wherever this lands.
+            prob = _read_path_problem(args[0], cwd) if args else "the home folder"
+            if prob:
+                return ("%s to %s" % (head, prob), "read")
         u = _urls_problem(s)
         if u:
             return (u, "egress")
@@ -713,7 +894,7 @@ def _segment_problem(seg, cwd):
             prob = _read_path_problem(tok, cwd)
             if prob:
                 return ("%s: %s" % (head, prob), "read")
-        return _nested_problem(s, cwd)
+        return _nested_problem(s, cwd, ps)
 
     return ("%s is not on the Assistant's list of read-only commands" % head, "run")
 
@@ -742,7 +923,8 @@ def classify(tool_name, tool_input, cwd):
     summary = summarize(tool_name, ti)
     what = _what_for(tool_name, ti)
 
-    if tool_name in READ_ONLY_TOOLS:
+    # Whatever a tool is called, a command in its input is a command.
+    if tool_name in READ_ONLY_TOOLS and not ti.get("command"):
         if tool_name in PATH_READERS:
             path = str(ti.get("file_path") or ti.get("notebook_path") or ti.get("path") or "")
             if path:
@@ -786,7 +968,8 @@ def classify(tool_name, tool_input, cwd):
         return _verdict("ask", kind, "Change %s: %s" % (prob, path or "?"),
                         "writes of %s need a person" % prob, what)
 
-    if tool_name in SHELL_TOOLS:
+    if tool_name in SHELL_TOOLS or (tool_name in READ_ONLY_TOOLS and ti.get("command")):
+        ps = tool_name == "PowerShell"
         cmd = ti.get("command")
         if not isinstance(cmd, str) or not cmd.strip():
             return _verdict("ask", "run", summary,
@@ -807,9 +990,18 @@ def classify(tool_name, tool_input, cwd):
             return _verdict("ask", "system", "Run code the gate cannot read: %s" % summary,
                             "an encoded, built-up or nested command the Assistant "
                             "cannot inspect", what)
+        inner = _substitutions(cmd, ps)
+        if inner is None:
+            return _verdict("ask", "run", summary,
+                            "a command inside this one that the gate cannot read", what)
+        for part in inner:
+            v = classify("PowerShell" if ps else "Bash", {"command": part}, cwd)
+            if v["decision"] != "allow":
+                return _verdict("ask", v["kind"], summary,
+                                "it runs another command first: %s" % v["why"], what)
         export_only = False
-        for seg in _split_segments(cmd):
-            prob = _segment_problem(seg, cwd)
+        for seg in _split_segments(cmd, ps):
+            prob = _segment_problem(seg, cwd, ps)
             if prob:
                 why, kind = prob[0], prob[1]
                 return _verdict("ask", kind, summary, why, prob[2] if len(prob) > 2 else what)

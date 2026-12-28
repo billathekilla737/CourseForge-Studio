@@ -525,7 +525,7 @@ class Session:
             "CF_STUDIO_SECRET": self.secret,
             "CF_STUDIO_COURSE": str(self.course["id"]),
             "CF_STUDIO_ROOT": str(repo_root()),
-            # the Allow click is the confirmation: --apply verbs skip the typed yes
+            # --apply verbs ask the Studio for the Allow click instead of a typed yes
             "CF_STUDIO_GATED": "1",
             # the gate allows web reads only on this host, and file reads in the skill
             "CF_ASSISTANT_CANVAS_HOST": host.lower(),

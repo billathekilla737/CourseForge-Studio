@@ -14,6 +14,7 @@ its own Allow click.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -92,6 +93,12 @@ class NameProblem(ValueError):
         # answer here, so the page is not offered one.
         out["can_send_anyway"] = bool(self.masked.near and not self.masked.ambiguous)
         return out
+
+
+def _squeeze(text) -> str:
+    """A command with its quoting and spacing gone, so the words typed into a
+    shell can be compared with the words the program was handed."""
+    return re.sub(r"[\s\"'\\`]+", "", str(text or ""))
 
 
 class Pending:
@@ -258,6 +265,8 @@ class Manager:
         self._port = port
         self.courses: dict[str, Course] = {}
         self.pending: dict[str, Pending] = {}
+        # Commands a person allowed, for the verb inside to check itself against.
+        self.allowed: deque = deque(maxlen=50)
         self.lock = threading.RLock()
         self._skill_dir: Path | None = None
         self._gate_checked: str | None = None     # None = not yet; "" = fine; else the problem
@@ -580,6 +589,13 @@ class Manager:
             return {"decision": "deny",
                     "reason": "This request does not belong to a running Assistant session."}
         c = self.course(cid)
+        argv = body.get("apply_argv")
+        if argv is not None:
+            if self._was_allowed(cid, argv):
+                return {"decision": "allow", "reason": "the person allowed this command"}
+            body = {**body, "tool_name": "Bash", "kind": "canvas-write",
+                    "tool_input": {"command": "python -m courseforge "
+                                              + " ".join(str(a) for a in argv or [])}}
         try:
             hook_timeout = float(body.get("timeout_s") or self.ask_timeout())
         except (TypeError, ValueError):
@@ -694,6 +710,21 @@ class Manager:
                      ("" if decision == "allow" else gate.DENY_TEXT), via="person")
         return {"ok": True, "decision": decision, "request_id": request_id}
 
+    def _was_allowed(self, course_id: str, argv) -> bool:
+        """Did a person allow a command holding this exact one? Once per
+        distinct command: a second run of it is a second question."""
+        words = _squeeze(" ".join(str(a) for a in argv or []))
+        if not words:
+            return False
+        with self.lock:
+            for grant in self.allowed:
+                if (grant["course"] == str(course_id) and words not in grant["used"]
+                        and time.time() - grant["at"] < 3600
+                        and "courseforge" + words in grant["command"]):
+                    grant["used"].add(words)
+                    return True
+        return False
+
     def _settle(self, p: Pending, decision: str, reason: str, via: str = "person") -> None:
         with self.lock:
             if p.event.is_set():
@@ -701,6 +732,11 @@ class Manager:
             p.decision, p.reason, p.via = decision, reason, via
             p.auto = via != "person"
             self.pending.pop(p.id, None)
+            command = (p.req.get("tool_input") or {}).get("command")
+            if (decision == "allow" and via == "person" and command
+                    and p.req.get("apply_argv") is None):
+                self.allowed.append({"course": str(p.course_id), "at": time.time(),
+                                     "command": _squeeze(command), "used": set()})
             p.event.set()
         c = self.course(p.course_id)
         what = p.req.get("what") or p.req.get("summary") or ""

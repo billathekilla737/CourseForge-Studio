@@ -48,15 +48,38 @@ def dispatch(args, cfg) -> int:
     return int(mod.run(args, cfg) or 0)
 
 
+def _allowed_in_studio(sentence: str) -> bool:
+    """Every way this can fail is a no."""
+    from .assistant import hook
+    try:
+        answer = hook.ask_studio({
+            "secret": os.environ.get("CF_STUDIO_SECRET", ""),
+            "course": os.environ.get("CF_STUDIO_COURSE", ""),
+            "apply_argv": sys.argv[1:], "what": sentence, "summary": sentence,
+            "why": "changes the live Canvas course",
+        }, int(os.environ.get("CF_STUDIO_PORT") or 0))
+    except Exception as exc:  # noqa: BLE001
+        print(f"Not applied: CourseForge Studio could not be asked ({exc}).", file=sys.stderr)
+        return False
+    if isinstance(answer, dict) and answer.get("decision") == "allow":
+        return True
+    print("Not applied: " + str((answer or {}).get("reason") or "it was not allowed."),
+          file=sys.stderr)
+    return False
+
+
 def confirm_apply(sentence: str) -> bool:
     """The second click, on the command line.
 
-    Inside a gated Assistant session the Allow click was the confirmation, so
-    the environment marker stands in for the typed yes. Anywhere else a person
-    has to type it; a non-interactive stdin is a no.
+    Inside an Assistant session the Allow click was the confirmation, and the
+    Studio is asked whether there was one for this command. It used to be taken
+    as read, so a command the gate misjudged wrote to Canvas with no card at
+    all. With no matching click the Studio shows the card now, with the real
+    sentence on it. Anywhere else a person has to type it; a non-interactive
+    stdin is a no.
     """
     if os.environ.get("CF_STUDIO_GATED") == "1":
-        return True
+        return _allowed_in_studio(sentence)
     print(sentence)
     try:
         answer = input("Type yes to apply this to Canvas: ")

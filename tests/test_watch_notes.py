@@ -209,7 +209,7 @@ class TheColourFollowsThePercent(unittest.TestCase):
 class SideBySide(unittest.TestCase):
     CODE_A = ("def area(width, height):\n    result = width * height\n"
               "    print('area is', result)\n    return result\n")
-    CODE_B = ("# Jaylen\ndef area(width, height):\n    result = width * height\n"
+    CODE_B = ("# Student B\ndef area(width, height):\n    result = width * height\n"
               "    print('area is', result)\n    return result\n")
 
     def test_the_match_is_marked_on_the_original_text(self):

@@ -91,7 +91,7 @@ class TheSyncReadsIt(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.store = Store(self.tmp)
-        self.store.save_students(1, [{"id": 7, "name": "Jacy Ladner"}, {"id": 8, "name": "Ben Carter"}])
+        self.store.save_students(1, [{"id": 7, "name": "Robin Marlowe"}, {"id": 8, "name": "Ben Carter"}])
         self.cfg = Config()
         self.cfg.base_url = HOST
         self.client = FakeClient([
@@ -128,20 +128,20 @@ class TheSyncReadsIt(unittest.TestCase):
 
 
 class TheGraderUsesItAndAsksForTheBox(unittest.TestCase):
-    ENTRY = {"user_id": "7", "name": "Jacy Ladner", "status": "submitted",
+    ENTRY = {"user_id": "7", "name": "Robin Marlowe", "status": "submitted",
              "text": "My lantern: 412 triangles.", "comment_work": [
-                 {"at": "2026-12-02T05:59:00Z", "text": "Jacy here, files: https://drive.google.com/x",
+                 {"at": "2026-12-02T05:59:00Z", "text": "Robin here, files: https://drive.google.com/x",
                   "links": ["https://drive.google.com/x"]}],
              "parts": [], "images": []}
 
     def test_the_prompt_says_to_grade_it_without_deducting_for_where(self):
         from courseforge.pseudonym import Pseudonymizer
-        pseud = Pseudonymizer([{"id": 7, "name": "Jacy Ladner"}])
+        pseud = Pseudonymizer([{"id": 7, "name": "Robin Marlowe"}])
         prompt = grader.build_prompt({"name": "Prop", "points_possible": 20}, [], self.ENTRY, "",
                                      "S-001", pseud=pseud)
         self.assertIn("## Work the student put in a submission comment", prompt)
         self.assertIn("do not take points off for where it was put", prompt)
-        self.assertNotIn("Jacy", prompt)
+        self.assertNotIn("Robin", prompt)
 
     def test_the_comment_asks_for_the_submission_box_and_is_ticked_to_send(self):
         cfg = Config()

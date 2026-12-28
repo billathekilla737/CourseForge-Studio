@@ -132,10 +132,10 @@ class ExtrasStayInThisTerm(unittest.TestCase):
 class ReminderNote(unittest.TestCase):
     def test_the_note_names_the_student_the_course_and_the_work(self):
         subject, body = assemble.reminder_message(
-            "Bourgeois, Andrew", "3D Game Engine I",
+            "Bell, Avery", "3D Game Engine I",
             ["Project — Maze Escape", "Week 8 Quiz"], "Ada Lovelace")
         self.assertEqual(subject, "Missing work in 3D Game Engine I")
-        self.assertIn("Hi Andrew, you are missing 2 assignments for 3D Game Engine I:", body)
+        self.assertIn("Hi Avery, you are missing 2 assignments for 3D Game Engine I:", body)
         self.assertIn("- Project — Maze Escape", body)
         self.assertIn("- Week 8 Quiz", body)
         self.assertIn("Please reach out to Ada Lovelace on how to proceed from here.", body)

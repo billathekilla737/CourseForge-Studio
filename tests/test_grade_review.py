@@ -558,8 +558,7 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
     def test_an_ungraded_written_answer_is_not_called_in_step(self):
         """A posted automatic score is not a finished grade. A zero on a
         short answer that Canvas has not scored must not read as a zero,
-        and the nickname box must not use a real student's nickname as
-        its example."""
+        and the nickname box must not use anybody's name as its example."""
         self.assertIn("function writtenOpen(", self.src)
         self.assertIn("written answers are not in the posted score", self.src)
         self.assertIn("grade${n === 1 ? '' : 's'} live", self.src)
@@ -569,13 +568,13 @@ class GradeJsKeepsToTheContract(unittest.TestCase):
         self.assertNotIn("Make grades live", self.src)
         self.assertIn("Not graded · worth ", self.src)
         self.assertIn("Proposed on this computer", self.src)
-        self.assertNotIn('placeholder="Jack"', self.src)
+        self.assertNotRegex(self.src, r'placeholder="[A-Z][a-z]+"')
         self.assertNotIn('id="gdNick"', self.src)
         detail = self.src[self.src.index("function renderDetail("):
                           self.src.index("function renderWork(")]
         self.assertNotIn("Nickname", detail)
         student = (WEB / "js" / "student.js").read_text(encoding="utf-8")
-        self.assertNotIn('placeholder="Jack"', student)
+        self.assertNotRegex(student, r'placeholder="[A-Z][a-z]+"')
         self.assertIn('placeholder="nickname"', student)
         page = (WEB / "index.html").read_text(encoding="utf-8")
         self.assertRegex(page, r"js/student\.js\?v=[\w.-]+")

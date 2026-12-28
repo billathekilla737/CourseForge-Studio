@@ -29,7 +29,7 @@ THREAD = {
     "last_message_at": "2026-09-12T10:00:00Z",
     "last_message": "I missed the deadline because my laptop died",
     "participants": [{"id": 101, "name": "Jordan Alvarez"},
-                     {"id": 9, "name": "Zachary Garris"}],
+                     {"id": 9, "name": "Sam Teacher"}],
     "messages": [
         {"id": 2, "author_id": 9, "created_at": "2026-09-12T11:00:00Z",
          "body": "Send me what you have."},

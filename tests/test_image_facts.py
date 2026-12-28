@@ -43,22 +43,22 @@ class ImageFacts(unittest.TestCase):
         self.assertIn("colours not counted", grader.image_facts([shot])[0])
 
     def test_the_students_name_is_not_in_a_filename_sent(self):
-        path = self.texture(name="Jacy_Ladner_texture.png")
-        pseud = Pseudonymizer([{"id": 1, "name": "Jacy Ladner"}])
-        facts = grader.image_facts([path], pseud, "Jacy Ladner")
-        self.assertNotIn("Jacy", facts[0])
-        self.assertNotIn("Ladner", facts[0])
+        path = self.texture(name="Robin_Marlowe_texture.png")
+        pseud = Pseudonymizer([{"id": 1, "name": "Robin Marlowe"}])
+        facts = grader.image_facts([path], pseud, "Robin Marlowe")
+        self.assertNotIn("Robin", facts[0])
+        self.assertNotIn("Marlowe", facts[0])
 
     def test_the_files_line_drops_a_name_joined_by_underscores(self):
         # Found while adding the measurement: whole-word matching never saw
-        # the name inside "Jacy_Ladner_Lantern.blend", on the existing line too.
-        pseud = Pseudonymizer([{"id": 1, "name": "Jacy Ladner"}])
-        entry = {"user_id": "1", "name": "Jacy Ladner", "status": "submitted", "text": "x",
-                 "filenames": ["Jacy_Ladner_Lantern.blend", "uv-layout.png"]}
+        # the name inside "Robin_Marlowe_Lantern.blend", on the existing line too.
+        pseud = Pseudonymizer([{"id": 1, "name": "Robin Marlowe"}])
+        entry = {"user_id": "1", "name": "Robin Marlowe", "status": "submitted", "text": "x",
+                 "filenames": ["Robin_Marlowe_Lantern.blend", "uv-layout.png"]}
         prompt = grader.build_prompt({"name": "Prop", "points_possible": 100}, [], entry, "",
                                      "S-001", pseud=pseud)
-        self.assertNotIn("Jacy", prompt)
-        self.assertNotIn("Ladner", prompt)
+        self.assertNotIn("Robin", prompt)
+        self.assertNotIn("Marlowe", prompt)
         self.assertIn("uv-layout.png", prompt)
 
     def test_the_prompt_carries_the_measurement(self):

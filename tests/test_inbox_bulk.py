@@ -24,7 +24,7 @@ def _thread(tid, subject, state="unread"):
         "last_message_at": "2026-09-12T10:00:00Z",
         "last_message": "a message",
         "participants": [{"id": 101, "name": "Jordan Alvarez"},
-                         {"id": 9, "name": "Zachary Garris"}],
+                         {"id": 9, "name": "Sam Teacher"}],
         "messages": [{"id": 1, "author_id": 101,
                       "created_at": "2026-09-12T10:00:00Z", "body": "a message"}],
     }

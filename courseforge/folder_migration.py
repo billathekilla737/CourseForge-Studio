@@ -281,7 +281,7 @@ def apply(root: Path, p: dict | None = None) -> dict:
 
 
 def _rename_names(obj, renamed: dict[str, str]):
-    """Served names ("534361_x.sheet.png") swapped for where the file is now."""
+    """Served names ("500001_x.sheet.png") swapped for where the file is now."""
     if isinstance(obj, dict):
         return {k: _rename_names(v, renamed) for k, v in obj.items()}
     if isinstance(obj, list):

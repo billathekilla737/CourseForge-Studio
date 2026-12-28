@@ -4,7 +4,7 @@
       734736 - 3D Game Engine I (Fall 2026)/
         16404855 - Practice 6 Score Keeper/
           files/
-            534361 - Simpson, William/ScoreKeeper.cs
+            500001 - Marlowe, Robin/ScoreKeeper.cs
 
 Canvas ids stay the key. Every lookup goes by the leading number, so the bare
 "734736" an older install made and "734736 - <any name>" are the same course,
@@ -167,7 +167,7 @@ def course_label(course: dict | None, course_id, cap: int = COURSE_CAP) -> str:
 
 
 def student_label(student: dict | None, user_id, cap: int = STUDENT_CAP) -> str:
-    """"534361 - Simpson, William": sorted by surname, findable by number."""
+    """"500001 - Marlowe, Robin": sorted by surname, findable by number."""
     student = student or {}
     name = student.get("sortable_name") or student.get("name") or ""
     return label(user_id, name, cap)

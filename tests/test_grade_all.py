@@ -447,7 +447,7 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
     submissions being late." Claude reads the run's instructions once, before
     the run, from the instructor's words alone; its reading is what applies."""
 
-    ROSTER = [{"id": 7, "name": "Aedan Ford", "sortable_name": "Ford, Aedan"},
+    ROSTER = [{"id": 7, "name": "Ellis Ford", "sortable_name": "Ford, Ellis"},
               {"id": 8, "name": "Jane Doe", "sortable_name": "Doe, Jane"}]
 
     def setUp(self):
@@ -460,7 +460,7 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
         store.save_students("1", self.ROSTER)
         late = lambda uid, name: {**info(uid), "name": name, "late": True,  # noqa: E731
                                   "seconds_late": 2 * 86400}
-        store.save_extracted("1", "10", {"7": late("7", "Aedan Ford"), "8": late("8", "Jane Doe")})
+        store.save_extracted("1", "10", {"7": late("7", "Ellis Ford"), "8": late("8", "Jane Doe")})
         penalty = {"applied": True, "points": 72, "summary": "late work is not accepted"}
         store.save_draft("1", "10", {"rubric": RUBRIC, "points_possible": 20, "students": {
             "7": scored("7", total=18, late_penalty=dict(penalty)),
@@ -549,8 +549,8 @@ class ClaudeReadsTheLatePart(unittest.TestCase):
         self.apply("Late stuff is fine this once.", {"late": "all", "students": [], "why": ""})
         text = self.app.store.instructions("1", "10")
         edited = text.replace("Late stuff is fine this once.", "Grade the .blend first.")
-        self.assertEqual(latepolicy.waiver(edited, {"name": "Aedan Ford"}), "")
-        self.assertIn("waived", latepolicy.waiver(text, {"name": "Aedan Ford"}))
+        self.assertEqual(latepolicy.waiver(edited, {"name": "Ellis Ford"}), "")
+        self.assertIn("waived", latepolicy.waiver(text, {"name": "Ellis Ford"}))
 
     def test_the_run_writes_the_reading_the_page_showed(self):
         app = FakeApp(self.tmp, ROWS)

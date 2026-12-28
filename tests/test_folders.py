@@ -48,10 +48,10 @@ class Names(unittest.TestCase):
         self.assertEqual(folders.label(7, "Anything", 2), "7")
 
     def test_student_label_is_surname_first(self):
-        self.assertEqual(folders.student_label({"sortable_name": "Simpson, William",
-                                                "name": "William Simpson"}, 534361),
-                         "534361 - Simpson, William")
-        self.assertEqual(folders.student_label({}, 534361), "534361")
+        self.assertEqual(folders.student_label({"sortable_name": "Marlowe, Robin",
+                                                "name": "Robin Marlowe"}, 500001),
+                         "500001 - Marlowe, Robin")
+        self.assertEqual(folders.student_label({}, 500001), "500001")
 
     def test_room_keeps_paths_under_windows_limit(self):
         base = Path("C:/") / ("d" * 200)

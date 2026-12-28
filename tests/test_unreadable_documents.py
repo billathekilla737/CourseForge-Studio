@@ -1,11 +1,11 @@
 """A document the sync could not read must never turn into a quiet low score.
 
-What happened (2026-09-28, one section, one assignment): opening the assignment
+What happened: opening the assignment
 started a sync, and Re-sync started another. The second saw a student's Word
 file already on disk, skipped the fetch, and read the half of it the first sync
 had written so far: "BadZipFile: File is not a zip file". The one picture inside
 the file came out fine a moment later. The grader then scored the picture, gave
-28 out of 100 with high confidence, flagged four "missing parts" that were all
+a failing score with high confidence, flagged four "missing parts" that were all
 in the Word file, and did not ask for review. The record kept the error because
 the file "existed", so nothing healed on its own.
 

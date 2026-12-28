@@ -20,7 +20,7 @@ class Chain(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.tmp, True)
         audit.forget_actor()
-        audit.set_actor_source(lambda: {"id": 7, "name": "Z. Garris"},
+        audit.set_actor_source(lambda: {"id": 7, "name": "S. Teacher"},
                                {"name": "STAFF-PC"})
         self.addCleanup(audit.set_actor_source, lambda: {}, {})
         self.addCleanup(audit.forget_actor)
@@ -52,7 +52,7 @@ class Chain(unittest.TestCase):
     def test_it_says_whose_account_and_which_machine(self):
         self.write(1)
         row = self.rows()[0]
-        self.assertEqual(row["actor"], {"id": 7, "name": "Z. Garris"})
+        self.assertEqual(row["actor"], {"id": 7, "name": "S. Teacher"})
         self.assertEqual(row["machine"], "STAFF-PC")
 
     def test_an_accommodation_names_the_student(self):

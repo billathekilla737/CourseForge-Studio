@@ -33,6 +33,16 @@ const EVERY = { '#/': '.dkRow', '#/courses': '.pickRow', '#/inbox': '#ibList', '
   '#/c/4101/attendance': '', '#/c/4101/build': '', '#/c/4101/a11y': '.step', '#/c/4101/tools': '', '#/c/4101/assistant': '', '#/c/4101/record': '' };
 
 const tests = {
+  async 'a page opened before Canvas was ever read does the reading'(b) {
+    // First, while the server still has nothing: Today must not be the only way in.
+    await Promise.all([['reach', '.dkPerson'], ['extend', '#deWho'], ['announce', '.daC']].map(async ([hash, sel]) => {
+      const p = await b.newPage();
+      p.on('pageerror', e => problems.push(`${hash}: ${e.message}`));
+      await p.goto(BASE + '/#/' + hash);
+      await p.waitForSelector(sel, { timeout: 40000 });
+      await p.close();
+    }));
+  },
   async 'every screen opens, fits the window and says nothing went wrong'(b) {
     const quiz = (await (await page(b)).evaluate(async () => (await api('/desk/c/4101/gradebook')).quizzes[0].id));
     const all = Object.entries(EVERY).map(([h, s]) => [h.replace('QUIZ', quiz), s]);

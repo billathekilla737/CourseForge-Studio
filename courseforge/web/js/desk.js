@@ -56,6 +56,20 @@
   /* ---------------------------------------------------- reading Canvas */
   /* One read at a time, shown as a line of text and never as a dialog: it only
      reads, and the page under it stays usable. */
+  // A page opened before anything was read does the reading itself, once.
+  async function firstRead(still, again, empty) {
+    const ready = S.health && S.health.canvas && S.health.canvas.ok;
+    if (!ready || mem.readOnce) { body().replaceChildren(emptyState(ready ? empty : 'Connect Canvas and this page fills in.')); return; }
+    body().innerHTML = `<div class="dkFirst"><h2>Reading your classes for the first time</h2>
+      <p>It only reads, and takes a minute or two.</p><p id="dkRead" role="status">${esc(mem.note || 'Reading Canvas…')}</p></div>`;
+    let failed = null;
+    if (mem.job) { try { await mem.job; } catch (err) { failed = err; } }
+    else await sweep(null, (_got, err) => { failed = err || null; });
+    if (!failed) mem.readOnce = true;
+    if (!still()) return;
+    if (failed) broke(failed, again); else again();
+  }
+
   async function sweep(courseId, onDone) {
     if (mem.job) return mem.job;
     const say = t => { mem.note = t; const el = $('#dkRead'); if (el) el.textContent = t; };
@@ -334,7 +348,9 @@
     $('#drNote').onclick = () => noteContact(d, {}, again);
     if (tab === 'log') return drawLog(d, again);
     const rows = d.rows || [];
-    if (!rows.length) { body().replaceChildren(emptyState(d.at ? 'Nobody stands out. Everyone has turned something in lately and opened the class.' : 'Canvas hasn’t been read yet. Open Today and it reads by itself.')); return; }
+    const nobody = 'Nobody stands out. Everyone has turned something in lately and opened the class.';
+    if (!rows.length && !d.at) return firstRead(still, again, nobody);
+    if (!rows.length) { body().replaceChildren(emptyState(nobody)); return; }
     body().innerHTML = `<p class="dkLead">${plural(rows.length, 'student')} missing work, or quiet for ${d.quiet_days} days or more. The message under each is a draft; change anything before you send.</p>
       <ul class="dkPeople">${rows.map((r, i) => `<li class="dkPerson" data-i="${i}">
         <input type="checkbox" class="drPick" aria-label="Pick ${esc(r.name)} in ${esc(r.course)}">
@@ -403,7 +419,7 @@
     if (!still()) return;
     const again = () => openExtend(parts);
     const courses = d.courses || [], cfg = d.settings || {};
-    if (!courses.length) { body().replaceChildren(emptyState('Canvas hasn’t been read yet. Open Today and it reads by itself.')); return; }
+    if (!courses.length) return firstRead(still, again, 'You have no classes with students in them this term.');
     acts('<a class="btn" href="#/extensions">A longer absence…</a><button class="btn" id="deHand" type="button">Write down one given elsewhere…</button>');
     $('#deHand').onclick = () => byHand(d, again);
     const who = String((parts || [])[0] || '');
@@ -519,6 +535,7 @@
     if (!still()) return;
     if (tab === 'answers') return drawAnswers(answers.rows || [], () => openAnnounce(parts));
     let courses = d.courses || [];
+    if (!at && !courses.length) return firstRead(still, () => openAnnounce(parts), 'You have no classes with students in them this term.');
     if (at && !courses.some(c => String(c.id) === at)) courses = [...courses, { id: at, title: courseTitle(await ensureCourse(at)) }];
     if (!still()) return;
     const same = (d.items || []).filter(i => i.kind === 'same' && String(i.course_id) === at);
@@ -526,7 +543,7 @@
     body().innerHTML = `<div class="dkCols"><section class="dkCard"><div class="dkForm">
         ${field('daTitle', 'Title', `<input id="daTitle" type="text" maxlength="200" value="${esc(cap(topic))}">`)}
         ${field('daText', 'What to say', '<textarea id="daText" rows="11"></textarea>', 'Leave a blank line between paragraphs. Start a line with a dash for a list. Links work.')}
-        <fieldset><legend>Classes</legend>${courses.map(c => `<label><input type="checkbox" class="daC" value="${esc(c.id)}"${String(c.id) === at || (!at && courses.length === 1) ? ' checked' : ''}> ${esc(c.title)}</label>`).join('') || '<p class="hint">Read Canvas on the Today screen first.</p>'}</fieldset>
+        <fieldset><legend>Classes</legend>${courses.map(c => `<label><input type="checkbox" class="daC" value="${esc(c.id)}"${String(c.id) === at || (!at && courses.length === 1) ? ' checked' : ''}> ${esc(c.title)}</label>`).join('')}</fieldset>
         ${field('daLater', 'Post it later (leave empty for now)', '<input id="daLater" type="datetime-local">')}
         <p class="dkBad" id="daBad" role="alert"></p><div class="row"><button class="btn primary" type="button" id="daGo">Post it…</button></div></div></section>
       <div class="dkSide">${same.map(i => `<section class="dkCard"><h2>What they’re asking</h2><p class="hint">${esc(i.course)}</p><ul class="dkQuotes">${i.threads.map(t => `<li><a href="#/inbox/${esc(t.id)}">${esc(t.name)}</a> ${esc(t.text)}</li>`).join('')}</ul></section>`).join('')}

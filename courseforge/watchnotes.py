@@ -109,50 +109,39 @@ def merge_maps(left: dict, right: dict) -> dict:
     return out
 
 
-def _remote_map(app) -> dict:
+def _with_canvas(app, by_id: dict) -> tuple[dict, dict]:
+    """(this book with the other computer's rows in it, how the sync went)."""
     sync = getattr(app, "state_sync", None)
-    if sync is None or not hasattr(sync, "get"):
-        return {}
-    try:
-        env = sync.get(SYNC_KEY) or {}
-    except Exception:  # noqa: BLE001
-        return {}
-    payload = env.get("payload") if isinstance(env, dict) else None
-    if not isinstance(payload, dict):
-        return {}
-    rows = payload.get("by_id") if isinstance(payload.get("by_id"), dict) else {}
-    return merge_maps(rows, {})
+    if sync is None or not hasattr(sync, "merged"):
+        return by_id, {"did": "local"}
+
+    def both(mine, theirs):
+        rows = theirs.get("by_id") if isinstance(theirs, dict) else None
+        return {"by_id": merge_maps(mine["by_id"], rows if isinstance(rows, dict) else {})}
+    if not by_id and not sync.enabled:
+        return by_id, {"did": "local"}
+    out = sync.merged(SYNC_KEY, {"by_id": by_id}, both)["by_id"]
+    last = sync.last.get(SYNC_KEY) or {}
+    return out, {"did": last.get("did") or "local",
+                 **({"error": last["reason"][:200]} if last.get("reason") else {})}
 
 
-def _push(app, by_id: dict) -> dict:
-    sync = getattr(app, "state_sync", None)
-    if sync is None or not hasattr(sync, "put"):
-        return {"did": "local"}
-    payload = {"by_id": by_id}
-    try:
-        return sync.put(SYNC_KEY, payload)
-    except Exception as exc:  # noqa: BLE001
-        name = type(exc).__name__
-        if name != "Conflict" and not name.endswith("Conflict"):
-            return {"did": "error", "error": str(exc)[:200]}
-    try:
-        return sync.put(SYNC_KEY, payload, force=True)
-    except Exception as exc:  # noqa: BLE001
-        return {"did": "error", "error": str(exc)[:200]}
+def _carry(app) -> tuple[dict, dict]:
+    """Merge the saved book with the Canvas copy, and send what is new here."""
+    book = Book(app.store.root)
+    merged, how = _with_canvas(app, book.read())
+    with _lock:
+        # Read again: Canvas took a moment, and a row may have been saved since.
+        now = book.read()
+        merged = merge_maps(now, merged)
+        if merged != now:
+            book.write(merged)
+    return merged, how
 
 
 def reconcile(app) -> dict:
     """Local file and the Canvas copy, merged. Pushes when this side is ahead."""
-    with _lock:
-        book = Book(app.store.root)
-        local = book.read()
-        remote = _remote_map(app)
-        merged = merge_maps(local, remote)
-        if merged != local:
-            book.write(merged)
-        if merged != remote and (merged or remote):
-            _push(app, merged)
-        return merged
+    return _carry(app)[0]
 
 
 def _shown(rows) -> list[dict]:
@@ -218,11 +207,10 @@ def add(app, user_id, text, kind: str = "note", course_id="", assignment_id="",
     })
     with _lock:
         book = Book(app.store.root)
-        merged = merge_maps(book.read(), _remote_map(app))
+        merged = book.read()
         merged[note["id"]] = note
         book.write(merged)
-    pushed = _push(app, merged)
-    return {"note": note, "sync": pushed}
+    return {"note": note, "sync": _carry(app)[1]}
 
 
 def change(app, user_id, note_id, text=None, resolved=None, delete: bool = False) -> dict:
@@ -231,7 +219,7 @@ def change(app, user_id, note_id, text=None, resolved=None, delete: bool = False
     uid, nid = str(user_id), str(note_id)
     with _lock:
         book = Book(app.store.root)
-        merged = merge_maps(book.read(), _remote_map(app))
+        merged = book.read()
         note = merged.get(nid)
         if (not note or uid not in (note["user_id"], note["about_user_id"])
                 or note.get("deleted")):
@@ -249,5 +237,4 @@ def change(app, user_id, note_id, text=None, resolved=None, delete: bool = False
         note["updated"] = _now()
         merged[nid] = note
         book.write(merged)
-    pushed = _push(app, merged)
-    return {"note": note, "sync": pushed}
+    return {"note": note, "sync": _carry(app)[1]}

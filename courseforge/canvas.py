@@ -270,7 +270,9 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         A token that cannot manage assignments gets rows with no "overrides"
         key at all; the caller must not read that as an empty list.
         """
-        params = {"include": ["overrides"]}
+        # The class's own dates: left alone, Canvas swaps in whichever override
+        # applies to whoever owns the token.
+        params = {"include": ["overrides"], "override_assignment_dates": "false"}
         if order_by:
             params["order_by"] = order_by
         return list(self.paged(f"/courses/{course_id}/assignments", **params))
@@ -652,9 +654,9 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
         only one ad-hoc override per assignment, so creating a second one is a
         conflict rather than a longer deadline.
 
-        A date passed as None is cleared; a date left out of `dates` entirely is
-        left as Canvas has it. The two are different and the caller means them
-        differently, which is why this does not take **kwargs.
+        Send every date the override sets, changed or not. Canvas drops any
+        override date a PUT leaves out, and the student falls back to the class
+        date for it. A date passed as None overrides it with no date at all.
         """
         fields: list[tuple[str, str]] = []
         if title is not None:
@@ -674,6 +676,11 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
             "PUT",
             f"/courses/{course_id}/assignments/{assignment_id}/overrides/{override_id}",
             fields)
+
+    def group_member_ids(self, group_id: int | str) -> list[str]:
+        """Who is in a group, for a due date set on the group."""
+        return [str(u.get("id")) for u in self.paged(f"/groups/{group_id}/users")
+                if u.get("id") is not None]
 
     def delete_override(self, course_id: int | str, assignment_id: int | str,
                         override_id: int | str) -> dict:
@@ -1100,7 +1107,8 @@ class CanvasClient(ContentOps, FilesOps, CourseOps):
             return None
         url = found.get("url") or found.get("download_url")
         if not url:
-            return None
+            # Not the same as "no such file": the caller would write over it.
+            raise RuntimeError(f"Canvas has {name} but gave no link to read it")
         return self.read_file_bytes(url)
 
     def quota_headroom(self, need: int = 0) -> dict:

@@ -22,13 +22,15 @@ Envelope (one Canvas file per key)::
       "payload": { ... }
     }
 
-Conflict rule: if Canvas holds a higher revision whose payload hash is not
-what this machine last sent, do not overwrite either side. The UI asks
-take-remote or keep-local.
+Conflict rule: if this copy and the Canvas copy both changed since they last
+matched, or have never matched at all, overwrite neither. The UI asks
+take-remote or keep-local. What counts as a change is the content alone: a
+timestamp or a machine name in the payload is not one (see _content).
 """
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import threading
 from datetime import datetime, timezone
@@ -38,6 +40,7 @@ from typing import Any, Callable
 SCHEMA = 1
 FOLDER = "courseforge-studio/state"
 SIDECAR_DIR = ".statesync"
+MERGE_EVERY_S = 300
 KEY_ROSTER = "accommodations.json"
 ROSTER_KEY = KEY_ROSTER
 
@@ -65,8 +68,29 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def _content(payload: Any) -> Any:
+    """The part of a payload that is somebody's work.
+
+    `updated` and `machine_id` are rewritten every time a payload is packed.
+    Hashed with the rest, they made every copy look edited here and every other
+    copy look newer, so two computers disagreed for good about nothing. A
+    Claude session id only ever means anything on the machine that made it.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    out = {k: v for k, v in payload.items() if k not in ("updated", "machine_id")}
+    if isinstance(out.get("students"), list):
+        out["students"] = sorted(
+            ({k: v for k, v in s.items() if k not in ("updated", "label")}
+             if isinstance(s, dict) else s for s in out["students"]),
+            key=lambda s: json.dumps(s, sort_keys=True, default=str))
+    if isinstance(out.get("files"), dict):
+        out["files"] = {k: v for k, v in out["files"].items() if k != "session.json"}
+    return out
+
+
 def _digest(payload: Any) -> str:
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    blob = json.dumps(_content(payload), sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
@@ -187,11 +211,24 @@ def push(client, key: str, payload: Any, machine: dict, *,
     return env
 
 
+def _agreed(rev: int, payload: Any, env: dict | None) -> dict:
+    """The sidecar for a copy both sides hold."""
+    return {
+        "rev": int(rev or 0),
+        "sha256": _digest(payload),
+        "content": True,            # the hash above is of _content, not of every key
+        "sent_at": (env or {}).get("written_at") or _now(),
+        "machine": ((env or {}).get("machine") or {}).get("id") or "",
+    }
+
+
 def reconcile(local_payload: Any, remote: dict | None, side: dict,
-              machine: dict) -> dict:
+              machine: dict, deliberate: bool = False) -> dict:
     """Decide what to do with one key. Never writes.
 
-    `side` is the sidecar {rev, sha256, sent_at}.
+    `side` is the sidecar {rev, sha256, sent_at}: the copy the two last agreed
+    on. `deliberate` is a save somebody just made, so an empty payload is an
+    answer and not a missing file.
     action is one of: push, pull, keep, diverged, empty.
     """
     def _is_empty(value):
@@ -215,39 +252,42 @@ def reconcile(local_payload: Any, remote: dict | None, side: dict,
             return True
         return False
 
-    local_empty = _is_empty(local_payload)
-    local_hash = "" if local_empty else _digest(local_payload)
-    sent_hash = (side or {}).get("sha256") or ""
-    sent_rev = int((side or {}).get("rev") or 0)
-    dirty = bool(local_hash and sent_hash and local_hash != sent_hash)
-    if local_empty:
-        dirty = False
+    local_empty = _is_empty(local_payload) and not deliberate
+    local_hash = _digest(local_payload)
+    side = side or {}
+    sent_rev = int(side.get("rev") or 0)
+    # A sidecar from before the hash covered content only cannot be compared.
+    agreed = side.get("sha256") if side.get("content") else ""
 
     if remote is None:
         if local_empty:
             return {"action": "empty", "reason": "nothing here and nothing in Canvas"}
         return {"action": "push", "reason": "Canvas has no copy yet",
-                "local_rev": sent_rev, "remote_rev": 0, "dirty": dirty}
+                "local_rev": sent_rev, "remote_rev": 0,
+                "dirty": bool(agreed) and local_hash != agreed}
 
     remote_rev = int(remote.get("rev") or 0)
-    remote_hash = remote.get("sha256") or _digest(remote.get("payload"))
-    if local_empty:
-        return {"action": "pull", "reason": "this computer has no copy",
-                "local_rev": sent_rev, "remote_rev": remote_rev, "remote": remote}
+    remote_hash = _digest(remote.get("payload"))
+    seen = {"local_rev": sent_rev, "remote_rev": remote_rev, "remote": remote,
+            "remote_machine": (remote.get("machine") or {}).get("name") or ""}
     if local_hash == remote_hash:
-        return {"action": "keep", "reason": "both copies match",
-                "local_rev": max(sent_rev, remote_rev), "remote_rev": remote_rev,
-                "remote": remote}
-    if dirty and remote_rev > sent_rev and remote_hash != sent_hash:
-        return {"action": "diverged",
-                "reason": "this computer and Canvas both moved",
-                "local_rev": sent_rev, "remote_rev": remote_rev, "remote": remote,
-                "remote_machine": (remote.get("machine") or {}).get("name") or ""}
-    if remote_rev > sent_rev and not dirty:
-        return {"action": "pull", "reason": "Canvas is newer and local work is already there",
-                "local_rev": sent_rev, "remote_rev": remote_rev, "remote": remote}
-    return {"action": "push", "reason": "local work is ahead",
-            "local_rev": sent_rev, "remote_rev": remote_rev, "dirty": True}
+        return {**seen, "action": "keep", "reason": "both copies match",
+                "local_rev": max(sent_rev, remote_rev)}
+    if local_empty:
+        return {**seen, "action": "pull", "reason": "this computer has no copy"}
+    if agreed:
+        dirty, moved = local_hash != agreed, remote_hash != agreed
+    else:
+        # Never matched. Local work that was never sent is still work, so the
+        # only safe case is Canvas holding the very revision last handled here.
+        dirty, moved = True, not sent_rev or remote_rev > sent_rev
+    if dirty and moved:
+        return {**seen, "action": "diverged", "dirty": True,
+                "reason": "this computer and Canvas both moved"}
+    if moved:
+        return {**seen, "action": "pull", "reason": "Canvas is newer and nothing changed here"}
+    seen.pop("remote")
+    return {**seen, "action": "push", "reason": "local work is ahead", "dirty": True}
 
 
 class StateSyncer:
@@ -356,28 +396,66 @@ class StateSyncer:
                                            ensure_ascii=False), encoding="utf-8")
             except OSError:
                 pass
-            save_sidecar(self.root, key, {
-                "rev": int(env.get("rev") or 0),
-                "sha256": env.get("sha256") or "",
-                "sent_at": env.get("written_at") or _now(),
-                "machine": (env.get("machine") or {}).get("id") or "",
-            })
+            save_sidecar(self.root, key, _agreed(env.get("rev"), env.get("payload"), env))
         return env
 
-    def put(self, key: str, payload: Any, force: bool = False) -> dict:
-        """Write payload through Canvas. Used by student notes."""
+    def merged(self, key: str, payload: Any, merge: Callable[[Any, Any], Any]) -> Any:
+        """For a book whose rows can be merged one by one (nicknames, notes on
+        students): read the Canvas copy now, fold it in, send the result.
+
+        Reading the copy kept here instead meant a computer never saw the other
+        one's rows after its first look, and then sent a "merge" without them.
+        Returns the merged payload; with sync off or Canvas away, that is what
+        came in.
+        """
+        if not self.enabled:
+            return payload
         with self._lock:
             try:
-                path = self._local_blob(key)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(json.dumps(payload, indent=2, ensure_ascii=False),
-                                encoding="utf-8")
-            except OSError:
-                pass
-            out = self._put(key, payload, force=force)
+                remote = pull(self.app.client, key, self.folder)
+            except Exception as exc:  # noqa: BLE001
+                self.last[key] = {"did": "error", "reason": f"{type(exc).__name__}: {exc}"}
+                return payload
+            theirs = (remote or {}).get("payload")
+            out = merge(payload, theirs) if theirs is not None else payload
+            rev = int((remote or {}).get("rev") or 0)
+            if remote is not None and _digest(out) == _digest(theirs):
+                self._remember(key, out)
+                save_sidecar(self.root, key, _agreed(rev, out, remote))
+                self.last[key] = {"did": "in_sync", "rev": rev, "payload": out}
+                return out
+            try:
+                rev = max(rev, int(load_sidecar(self.root, key).get("rev") or 0)) + 1
+                self._upload(key, out, rev=rev)
+                self.last[key] = {"did": "sent", "rev": rev, "payload": out}
+            except Exception as exc:  # noqa: BLE001
+                self._remember(key, out)
+                self.last[key] = {"did": "error", "payload": out,
+                                  "reason": f"{type(exc).__name__}: {exc}"}
+            return out
+
+    def put(self, key: str, payload: Any, force: bool = False) -> dict:
+        """Write payload through Canvas. Used by student notes.
+
+        The copy kept here changes only once the save has gone somewhere.
+        Written first, a refused save became what the page showed on reload,
+        and every save after it was refused too."""
+        with self._lock:
+            if not self.enabled or not self.writes_ok:
+                self._remember(key, payload)
+                self.last[key] = {"did": "local", "payload": payload, "reason": (
+                    "Canvas writes are locked" if self.enabled else "state_to_canvas is off")}
+                return self.last[key]
+            try:
+                out = self._put(key, payload, force=force)
+            except Exception:
+                self._remember(key, payload)
+                self.mark(key)
+                raise
             if isinstance(out, dict) and out.get("action") == "diverged" and not force:
                 raise Conflict(key, local={"rev": out.get("local_rev")},
                                remote={"rev": out.get("remote_rev"),
+                                       "payload": (out.get("remote") or {}).get("payload"),
                                        "machine": {"name": out.get("remote_machine") or ""}},
                                reason=out.get("reason") or "diverged")
             if isinstance(out, dict) and "payload" not in out:
@@ -453,12 +531,7 @@ class StateSyncer:
                 if apply:
                     apply(payload)
                 self._remember(key, payload)
-                save_sidecar(self.root, key, {
-                    "rev": int(remote.get("rev") or 0),
-                    "sha256": remote.get("sha256") or _digest(payload),
-                    "sent_at": remote.get("written_at") or _now(),
-                    "machine": (remote.get("machine") or {}).get("id") or "",
-                })
+                save_sidecar(self.root, key, _agreed(remote.get("rev"), payload, remote))
                 plan["did"] = "picked_up"
                 plan["rev"] = remote.get("rev")
                 plan["payload"] = payload
@@ -481,12 +554,8 @@ class StateSyncer:
                         plan["reason"] = f"{type(exc).__name__}: {exc}"
                         self.mark(key)
             elif plan["action"] == "keep" and remote is not None:
-                save_sidecar(self.root, key, {
-                    "rev": int(plan.get("local_rev") or remote.get("rev") or 0),
-                    "sha256": remote.get("sha256") or "",
-                    "sent_at": remote.get("written_at") or _now(),
-                    "machine": (remote.get("machine") or {}).get("id") or "",
-                })
+                save_sidecar(self.root, key, _agreed(plan.get("local_rev"),
+                                                     remote.get("payload"), remote))
                 plan["did"] = "in_sync"
                 plan["rev"] = remote.get("rev")
                 plan["payload"] = local_payload
@@ -535,12 +604,7 @@ class StateSyncer:
             elif apply:
                 apply(payload)
             self._remember(key, payload)
-            save_sidecar(self.root, key, {
-                "rev": int(remote.get("rev") or 0),
-                "sha256": remote.get("sha256") or "",
-                "sent_at": remote.get("written_at") or _now(),
-                "machine": (remote.get("machine") or {}).get("id") or "",
-            })
+            save_sidecar(self.root, key, _agreed(remote.get("rev"), payload, remote))
             out = {"did": "picked_up", "take": "remote", "rev": remote.get("rev"),
                    "payload": payload, "dirty": False}
             self.last[key] = out
@@ -561,12 +625,13 @@ class StateSyncer:
         except Exception:  # noqa: BLE001
             if not force:
                 raise
-        plan = reconcile(payload, remote, side, self.machine)
-        if plan["action"] == "diverged" and not force:
-            self.last[key] = {**plan, "did": "diverged"}
+        plan = reconcile(payload, remote, side, self.machine, deliberate=True)
+        if plan["action"] in ("diverged", "pull") and not force:
+            # "pull" is a save of what Canvas had before it moved on. Sending
+            # it would put the old copy back.
+            plan = {**plan, "action": "diverged", "did": "diverged"}
+            self.last[key] = plan
             return plan
-        if not self.writes_ok and not force:
-            return {"did": "error", "reason": "Canvas writes are locked"}
         rev = max(int(plan.get("local_rev") or 0), int(plan.get("remote_rev") or 0)) + 1
         env = self._upload(key, payload, rev=rev)
         out = {"did": "sent", "rev": env["rev"], "key": _safe_key(key),
@@ -575,13 +640,12 @@ class StateSyncer:
         return out
 
     def _upload(self, key: str, payload: Any, rev: int) -> dict:
+        if not self.enabled:
+            raise PermissionError("Copying to Canvas is switched off in config.json")
+        if not self.writes_ok:
+            raise PermissionError("Canvas writes are locked in config.json")
         env = push(self.app.client, key, payload, self.machine, rev=rev, folder=self.folder)
-        save_sidecar(self.root, key, {
-            "rev": env["rev"],
-            "sha256": env["sha256"],
-            "sent_at": env["written_at"],
-            "machine": self.machine.get("id") or "",
-        })
+        save_sidecar(self.root, key, _agreed(env["rev"], payload, env))
         try:
             self._local_blob(key).write_text(
                 json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -640,6 +704,7 @@ class StateSyncer:
         started = time.monotonic()
         if self._stop.wait(8):
             return
+        merged_at = 0.0
         while not self._stop.is_set():
             if not self._course_list_ready() and time.monotonic() - started < 90:
                 if self._stop.wait(2):
@@ -648,16 +713,14 @@ class StateSyncer:
             try:
                 if self.enabled:
                     self.hydrate_roster()
-                    try:
-                        from . import nicknames
-                        nicknames.reconcile(self.app)
-                    except Exception:  # noqa: BLE001
-                        pass
-                    try:
-                        from . import watchnotes
-                        watchnotes.reconcile(self.app)
-                    except Exception:  # noqa: BLE001
-                        pass
+                    # Each of these reads Canvas, and a save sends its own.
+                    if not merged_at or time.monotonic() - merged_at > MERGE_EVERY_S:
+                        merged_at = time.monotonic()
+                        for name in ("nicknames", "watchnotes"):
+                            try:
+                                importlib.import_module(f".{name}", __package__).reconcile(self.app)
+                            except Exception:  # noqa: BLE001
+                                pass
                     try:
                         from .attendance import book as attendance_book
                         attendance_book.push_outstanding(self.app)

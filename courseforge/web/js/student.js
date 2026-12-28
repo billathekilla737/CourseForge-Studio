@@ -658,6 +658,18 @@ async function openStudent(userId, courseId) {
         : 'saved';
     } catch (err) {
       if (msg) msg.textContent = err.message;
+      const theirs = err.body && err.body.theirs;
+      if (theirs != null) {
+        let box = $('#stNotesTheirs');
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'stNotesTheirs';
+          box.className = 'callout';
+          $('#stNotes').after(box);
+        }
+        box.innerHTML = `<b>From your other computer</b><div class="prose">${
+          esc(theirs || '(it was cleared there)')}</div>`;
+      }
     }
   };
 

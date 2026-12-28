@@ -1035,6 +1035,7 @@ function runJob(title, start, onDone, opts = {}) {
         J.release();
         if (!J.node) { setStatus(firstLine(J.error), 'err'); dockAdd(J); }
         paintJob(J);
+        if (J.opts.onFail) J.opts.onFail(J.error);
         return;
       }
       J.info = info;
@@ -1062,6 +1063,7 @@ function runJob(title, start, onDone, opts = {}) {
     J.release();
     if (!J.node) { setStatus(firstLine(J.error), 'err'); dockAdd(J); }
     paintJob(J);
+    if (J.opts.onFail) J.opts.onFail(J.error);
   });
 }
 
@@ -1095,6 +1097,7 @@ function finishJob(J, info) {
     // and stays put until it is opened and read.
     if (!J.node) { setStatus(firstLine(J.error), 'err'); dockAdd(J); }
     paintJob(J);
+    if (J.opts.onFail) J.opts.onFail(J.error);
     return;
   }
 

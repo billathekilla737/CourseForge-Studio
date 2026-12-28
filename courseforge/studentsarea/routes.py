@@ -139,11 +139,17 @@ def save_notes(req):
     }
     try:
         return sync.put(f"students/{uid}.json", payload)
-    except statesync.Conflict:
+    except statesync.Conflict as exc:
+        # Take the newer copy in, so a reload shows it and a second save goes
+        # through. The page keeps what was typed and shows both.
+        theirs = str(((exc.remote or {}).get("payload") or {}).get("notes") or "")
+        try:
+            sync.resolve(f"students/{uid}.json", "remote")
+        except Exception:  # noqa: BLE001  the next save asks again
+            pass
         raise HTTPError(
-            409,
-            "Canvas has a newer copy of this note. Reload the page, then save again.",
-        ) from None
+            409, "Your other computer saved a different note here. It is shown under yours: "
+                 "combine them, then save again.", theirs=theirs) from None
 
 
 @route("GET", "/api/student/{uid}/watch", area=AREA)

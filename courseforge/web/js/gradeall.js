@@ -804,12 +804,25 @@
     const pane = $('#viewArea');
     const y = pane ? pane.scrollTop : 0;
     try {
+      // A comment still on its way to disk is part of what was read.
+      await Promise.allSettled([...saving]);
+      items = items.map(it => ({ ...it, seen: Object.fromEntries(it.user_ids.map(uid => {
+        const { r } = findRow(it.assignment_id, uid);
+        return [uid, r ? { score: r.score, comment: r.comment || '' } : null];
+      })) }));
       const out = await api(base(cid) + '/approve', { body: { items, reviewed } });
       if (!stillHere(cid)) return;
       S.ga.data = out.queue;
       paint(cid);
       if (pane) pane.scrollTop = y;
       const n = out.marked || 0;
+      const changed = out.changed || [];
+      if (changed.length) {
+        setStatus(`${n ? `${plural(n, 'grade')} approved. ` : ''}${changed.length === 1
+          ? `${studentLabel(changed[0])}'s grade` : `${changed.length} grades`
+        } changed since this page loaded. Read the new version, then approve.`, 'err');
+        return;
+      }
       setStatus(reviewed ? `${plural(n, 'grade')} approved` : 'approval taken back', 'ok');
       // Keyboard flow: the next grade waiting gets the focus.
       const next = $('#gaQueue .gaRow.is-review [data-ga-act="approve"]');
@@ -822,7 +835,14 @@
 
   /* A hand edit goes through the same call as the student page, so the
      late penalty and any curve are worked out again on the server. */
-  async function save(cid, aid, uid, changes, row) {
+  const saving = new Set();
+  function save(...args) {
+    const p = saveNow(...args).finally(() => saving.delete(p));
+    saving.add(p);
+    return p;
+  }
+
+  async function saveNow(cid, aid, uid, changes, row) {
     try {
       await api(`/a/${encodeURIComponent(cid)}/${encodeURIComponent(aid)}/student/${encodeURIComponent(uid)}`,
         { body: changes });

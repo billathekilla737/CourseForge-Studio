@@ -17,6 +17,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .. import statesync
+
 FILE_NAME = "risk-index.json"
 SYNC_KEY = "risk-index.json"
 HISTORY_CAP = 8
@@ -267,7 +269,9 @@ def load_for_use(app) -> dict:
     if sync is None or not hasattr(sync, "get"):
         return local
     try:
-        env = sync.get(SYNC_KEY)
+        # Canvas itself: the copy kept here is only ever this computer's own.
+        env = (statesync.pull(app.client, SYNC_KEY, sync.folder)
+               if getattr(sync, "enabled", False) and hasattr(sync, "folder") else sync.get(SYNC_KEY))
     except Exception:  # noqa: BLE001
         return local
     remote = (env or {}).get("payload") if isinstance(env, dict) else None

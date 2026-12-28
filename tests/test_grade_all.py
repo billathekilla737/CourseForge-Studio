@@ -619,6 +619,16 @@ class OnePush(unittest.TestCase):
         self.assertEqual(sorted(self.canvas.grades),
                          [("10", "5", 18), ("10", "6", 14), ("11", "1", 16)])
 
+    def test_a_grade_that_changed_since_it_was_shown_is_not_approved(self):
+        rows = {r["user_id"]: r for a in gradeall.queue(self.app, "1")["assignments"]
+                if a["id"] == "10" for r in a["students"]}
+        seen = {u: {"score": r["score"], "comment": r["comment"]} for u, r in rows.items()}
+        self.app.store.update_student("1", "10", "5", comment="Rewritten elsewhere.")
+        out = gradeall.approve(self.app, "1", [
+            {"assignment_id": "10", "user_ids": ["5", "6"], "seen": seen}])
+        self.assertEqual([c["user_id"] for c in out["changed"]], ["5"])
+        self.assertEqual(gradeall.approved_scope(self.app.store, "1"), {"10": ["6"]})
+
     def test_an_edit_after_the_confirmation_asks_again(self):
         self.approve("10", "5")
         with self.assertRaises(confirm.ConfirmRequired) as asked:

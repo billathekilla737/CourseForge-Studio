@@ -141,7 +141,8 @@ def parse_student(raw: dict) -> Student:
         extra_attempts=attempts,
         manually_unlocked=bool(raw.get("manually_unlocked")),
         note=str(raw.get("note") or "").strip()[:300],
-        updated=_now(),
+        # When the grant was last changed, not when it was last read.
+        updated=str(raw.get("updated") or "").strip()[:40] or _now(),
     )
 
 
@@ -204,6 +205,14 @@ class Roster:
 def _grant_key(s: Student) -> tuple:
     return (s.kind, int(s.percent), int(s.minutes), int(s.extra_attempts),
             bool(s.manually_unlocked), s.note)
+
+
+def stamp(students: list[Student], before: list[Student]) -> None:
+    """Date the grants that differ from the saved ones; leave the rest alone."""
+    had = {str(s.user_id): s for s in before}
+    for s in students:
+        old = had.get(str(s.user_id))
+        s.updated = old.updated if old and _grant_key(old) == _grant_key(s) else _now()
 
 
 def merge_students(local: list[Student], remote: list[Student]

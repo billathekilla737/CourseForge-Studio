@@ -90,8 +90,11 @@ def apply(build: BuildDir, payload) -> None:
                 rec = build.read_json(path)
                 did = str((rec or {}).get("id") or path.stem)
                 if did not in seen:
+                    # Put aside, not deleted: it may only ever have been here.
                     try:
-                        path.unlink()
+                        aside = build.backups_dir / "replaced-drafts"
+                        aside.mkdir(parents=True, exist_ok=True)
+                        path.replace(aside / path.name)
                     except OSError:
                         pass
     finally:

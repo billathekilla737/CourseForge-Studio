@@ -135,6 +135,41 @@ def shift(value, days: int, tz_name: str | None = None) -> str | None:
     return moved.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def write_dates(row: dict) -> dict:
+    """Exactly what goes to Canvas for one row."""
+    return dict(row.get("dates") or {"due_at": row["to_due"]})
+
+
+def already_extended(rows: list[dict], history: list[dict], start, end) -> None:
+    """Mark the rows whose date is one this tool already moved for this absence.
+
+    `history` is the course's own record. A second press of the same extension
+    would otherwise stack another few days on top of the first. The date has to
+    still be the one that was written: undone in Canvas since, it isn't extended.
+    """
+    first, last = _day(start), _day(end)
+    given: dict[tuple, dict] = {}
+    for entry in history or []:
+        detail = entry.get("detail") or {}
+        if entry.get("result") != "ok" or not detail.get("absence"):
+            continue
+        a, _, b = str(detail["absence"]).partition(" to ")
+        try:
+            if _day(b) < first or _day(a) > last:
+                continue
+        except ValueError:
+            continue
+        for person in entry.get("students") or []:
+            spot = (str(entry.get("course_id") or ""), str(detail.get("assignment_id")),
+                    str(person.get("id")), str(person.get("now") or ""))
+            given.setdefault(spot, {"days": detail.get("days"), "at": entry.get("at")})
+    for row in rows:
+        hit = given.get((row["course_id"], row["assignment_id"], row["user_id"],
+                         str(row["from_due"])))
+        if hit:
+            row["already_extended"] = hit
+
+
 def touches_window(assignment: dict, overrides: list[dict], user_ids,
                    sections: dict, start, end, tz_name: str | None = None) -> bool:
     """True if the class date or any selected student's effective date is in the window.
@@ -205,7 +240,32 @@ def applicable(overrides: list[dict], user_id, section_ids) -> list[dict]:
         elif o.get("course_section_id") is not None \
                 and str(o.get("course_section_id")) in sections:
             out.append({**o, "how": "section"})
+        elif o.get("group_id") is not None \
+                and uid in {str(u) for u in (o.get("group_members") or [])}:
+            out.append({**o, "how": "group"})
+        elif o.get("course_id") is not None and o.get("group_id") is None \
+                and o.get("course_section_id") is None and not ids:
+            out.append({**o, "how": "course"})
     return out
+
+
+def not_understood(overrides: list[dict]) -> str:
+    """Why this assignment's dates can't be worked out, or "" if they can.
+
+    A date set some way this doesn't know could be the one the student is held
+    to, and measuring from the wrong one can move a deadline earlier.
+    """
+    for o in overrides or []:
+        title = str(o.get("title") or "an untitled one")
+        if o.get("group_id") is not None:
+            if o.get("group_members") is None:
+                return (f"a due date is set for the group \"{title}\" and Canvas "
+                        f"would not say who is in it")
+        elif (not isinstance(o.get("student_ids"), list)
+              and o.get("course_section_id") is None and o.get("course_id") is None):
+            return (f"a due date here is set in a way this tool doesn't know "
+                    f"(\"{title}\")")
+    return ""
 
 
 def _decides(mine: list[dict], field: str) -> dict | None:
@@ -241,6 +301,10 @@ def effective(assignment: dict, overrides: list[dict], user_id, section_ids) -> 
     # are in one, that is where a new date for them has to go, whether or not
     # it is what sets their due date. A second one would be refused.
     own = next((o for o in mine if o.get("how") == "adhoc"), None)
+    if assignment.get("only_visible_to_overrides") and not mine:
+        return {"due_at": None, "lock_at": None, "source": "not assigned to them",
+                "override_id": None, "override_title": "", "shared_with": 0,
+                "how": "nobody"}
     if own is not None and own.get("unassign_item"):
         # Taken off this assignment in Canvas: nothing of theirs is due here,
         # and the override that says so is no place to write a date.
@@ -255,6 +319,8 @@ def effective(assignment: dict, overrides: list[dict], user_id, section_ids) -> 
         "lock_at": lock_by.get("lock_at") if lock_by else assignment.get("lock_at"),
         "source": ("the class due date" if due_by is None
                    else "their section's date" if due_by.get("how") == "section"
+                   else "their group's date" if due_by.get("how") == "group"
+                   else "a date set for the whole course" if due_by.get("how") == "course"
                    else "an extension already on this assignment" if is_ours(due_by.get("title"))
                    else "a date already set just for them"),
         "override_id": own.get("id") if own else None,
@@ -263,6 +329,10 @@ def effective(assignment: dict, overrides: list[dict], user_id, section_ids) -> 
         # zero is why a row gets left alone rather than rewritten.
         "shared_with": max(0, len(ids) - 1),
         "how": due_by.get("how") if due_by else "everyone",
+        # Canvas drops any date an update leaves out, so the ones this student's
+        # own override sets go back with it, a deliberate "no date" included.
+        "own_dates": {f: own.get(f) for f in ("unlock_at", "due_at", "lock_at")
+                      if own is not None and f in own},
     }
 
 
@@ -315,7 +385,17 @@ def plan(students: list[dict], targets: list[dict], days: int,
                 skipped.append({**base, "why": "not in this course", "quiet": True})
                 continue
 
+            unknown = not_understood(overrides)
+            if unknown:
+                skipped.append({**base, "why": f"{unknown}, so it is left alone. "
+                                               f"Change this one in Canvas.",
+                                "blocked": True})
+                continue
             now = effective(target, overrides, uid, sections.get(uid))
+            if now["how"] == "nobody":
+                skipped.append({**base, "why": "not assigned to them",
+                                "quiet": not class_in})
+                continue
             if not now["due_at"]:
                 skipped.append({**base, "why": "no due date applies to them here,"
                                                " so there is nothing to extend",
@@ -361,6 +441,8 @@ def plan(students: list[dict], targets: list[dict], days: int,
                 "from_lock": now["lock_at"], "to_lock": to_lock,
                 "source": now["source"],
                 "override_id": now["override_id"],
+                "dates": {**now["own_dates"], "due_at": to_due,
+                          **({"lock_at": to_lock} if to_lock else {})},
                 "action": "update" if now["override_id"] else "create",
                 "submitted": already,
                 "time_zone": tz_name,
@@ -404,5 +486,6 @@ def batches(rows: list[dict]) -> list[dict]:
     """
     return [{"course_id": r["course_id"], "assignment_id": r["assignment_id"],
              "user_id": r["user_id"], "to_due": r["to_due"], "to_lock": r["to_lock"],
+             "dates": write_dates(r),
              "action": r["action"], "override_id": r["override_id"]}
             for r in rows]

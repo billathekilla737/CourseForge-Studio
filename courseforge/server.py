@@ -3473,7 +3473,9 @@ class App:
                             "why": str(exc)})
         if bad and not parsed:
             raise ValueError("; ".join(b["why"] for b in bad))
-        before = {str(s.user_id): s.label() for s in self.roster.load()}
+        saved = self.roster.load()
+        before = {str(s.user_id): s.label() for s in saved}
+        accommodations.stamp(parsed, saved)
         self.roster.save(parsed)
         pushed = None
         if getattr(self, "state_sync", None):
@@ -3765,7 +3767,8 @@ class App:
                     detail={"quiz_id": batch["quiz_id"],
                             "quiz_time_limit": batch["time_limit"],
                             "scope": scope})
-            except (CanvasError, ValueError) as exc:
+            except Exception as exc:  # noqa: BLE001  no answer from Canvas included
+                # One quiz must not lose the report of the ones already set.
                 failed.append({"course_label": batch["course_label"],
                                "quiz_title": batch["quiz_title"],
                                "error": f"{type(exc).__name__}: {exc}"[:220]})

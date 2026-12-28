@@ -207,7 +207,7 @@ class StateSyncerTests(unittest.TestCase):
             apply=lambda body: asst_sync.apply(b_dir, body, "aa"),
             skip_pull=True,
         )
-        self.assertEqual(out["did"], "skipped_pull")
+        self.assertEqual(out["did"], "diverged")
         self.assertIn("live on B", (b_dir / "conversation.txt").read_text(encoding="utf-8"))
 
     def test_build_drafts_seed_then_pick_up(self):

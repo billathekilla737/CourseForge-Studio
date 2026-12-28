@@ -246,55 +246,52 @@ def merge_maps(left: dict, right: dict) -> dict:
     return out
 
 
-def _remote_map(app) -> dict:
+def _with_canvas(app, by_id: dict) -> tuple[dict, dict]:
+    """(this book with the other computer's rows in it, how the sync went)."""
     sync = getattr(app, "state_sync", None)
-    if sync is None or not hasattr(sync, "get"):
-        return {}
+    if sync is None or not hasattr(sync, "merged"):
+        return by_id, {"did": "local"}
+
+    def both(mine, theirs):
+        rows = theirs.get("by_id") if isinstance(theirs, dict) else None
+        return {"by_id": merge_maps(mine["by_id"], rows if isinstance(rows, dict) else {})}
+    if not by_id and not sync.enabled:
+        return by_id, {"did": "local"}
+    out = sync.merged(SYNC_KEY, {"by_id": by_id}, both)["by_id"]
+    last = sync.last.get(SYNC_KEY) or {}
+    return out, {"did": last.get("did") or "local",
+                 **({"error": last["reason"][:200]} if last.get("reason") else {})}
+
+
+def _carry(app) -> tuple[dict, dict]:
+    """Merge the saved book with the Canvas copy, and send what is new here."""
+    book = Book(app.store.root)
+    merged, how = _with_canvas(app, book.read())
+    with _lock:
+        # Read again: Canvas took a moment, and a row may have been saved since.
+        now = book.read()
+        merged = merge_maps(now, merged)
+        if merged != now:
+            book.write(merged)
+    return merged, how
+
+
+def _rebuild() -> None:
     try:
-        env = sync.get(SYNC_KEY) or {}
+        from . import identity
+        identity.rebuild_all()
     except Exception:  # noqa: BLE001
-        return {}
-    payload = env.get("payload") if isinstance(env, dict) else None
-    if not isinstance(payload, dict):
-        return {}
-    rows = payload.get("by_id") if isinstance(payload.get("by_id"), dict) else {}
-    return merge_maps(rows, {})
-
-
-def _push(app, by_id: dict) -> dict:
-    sync = getattr(app, "state_sync", None)
-    if sync is None or not hasattr(sync, "put"):
-        return {"did": "local"}
-    payload = {"by_id": by_id}
-    try:
-        return sync.put(SYNC_KEY, payload)
-    except Exception as exc:  # noqa: BLE001
-        name = type(exc).__name__
-        if name != "Conflict" and not name.endswith("Conflict"):
-            return {"did": "error", "error": str(exc)[:200]}
-    try:
-        return sync.put(SYNC_KEY, payload, force=True)
-    except Exception as exc:  # noqa: BLE001
-        return {"did": "error", "error": str(exc)[:200]}
+        pass
 
 
 def reconcile(app) -> dict:
     """Local file and the Canvas copy, merged. Pushes when this side is ahead."""
     root = Path(app.store.root)
     bind(root)
-    book = Book(root)
-    local = book.read()
-    remote = _remote_map(app)
-    merged = merge_maps(local, remote)
-    if merged != local:
-        book.write(merged)
-        try:
-            from . import identity
-            identity.rebuild_all()
-        except Exception:  # noqa: BLE001
-            pass
-    if merged != remote and (merged or remote):
-        _push(app, merged)
+    before = Book(root).read()
+    merged, _how = _carry(app)
+    if merged != before:
+        _rebuild()
     return merged
 
 
@@ -304,14 +301,11 @@ def save(app, user_id: str, nickname) -> dict:
     nick = clean(nickname)
     root = Path(app.store.root)
     bind(root)
-    book = Book(root)
-    merged = merge_maps(book.read(), _remote_map(app))
-    merged[uid] = {"nickname": nick, "updated": _now()}
-    book.write(merged)
-    pushed = _push(app, merged)
-    try:
-        from . import identity
-        identity.rebuild_all()
-    except Exception:  # noqa: BLE001
-        pass
+    with _lock:
+        book = Book(root)
+        rows = dict(book.read())
+        rows[uid] = {"nickname": nick, "updated": _now()}
+        book.write(rows)
+    _merged, pushed = _carry(app)
+    _rebuild()
     return {"user_id": uid, "nickname": nick, "sync": pushed}

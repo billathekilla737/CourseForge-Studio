@@ -19,6 +19,7 @@ This is separate from:
 | `assistant-<cid>.json` | That course's Assistant transcript, mode and model |
 | `build-<cid>.json` | Unpublished Build drafts, plus the saved manifest, rubrics and `state.json` |
 | `nicknames.json` | Instructor nicknames, keyed by Canvas user id. Display only |
+| `watch-notes.json` | Notes and follow-ups on students, keyed by Canvas user id |
 | `attendance-<cid>.json` | Attendance marks for that course, keyed by Canvas user id. No names |
 
 Applied quiz extras and `Extension:` deadline overrides already live in Canvas
@@ -39,8 +40,12 @@ A live Claude session on this computer is not overwritten by a pull.
 ## Conflicts
 
 If both computers edit the same key before either replica lands, the matching
-screen (roster, Assistant, or Build) asks which copy to keep. Nothing is
-overwritten silently.
+screen (roster, Assistant, or Build) asks which copy to keep. The same goes for
+work on this computer that was never sent: it isn't replaced by the Canvas copy
+without asking. A student's notes show both versions and wait for a second save.
+
+Nicknames and student follow-ups are merged row by row instead, about every five
+minutes and on each save, so two computers never have to choose.
 
 ## Config
 
@@ -50,4 +55,4 @@ overwritten silently.
 ```
 
 `allow_canvas_writes: false` still blocks the upload; hydrate (a read) still
-runs.
+runs. Saves then stay on this computer, "keep mine" included.

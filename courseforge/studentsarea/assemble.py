@@ -12,7 +12,8 @@ from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
 
-from .. import audit, folders, identity, inbox, nicknames, students as tagged, terms, watchnotes
+from .. import (audit, folders, identity, inbox, nicknames, statesync,
+                students as tagged, terms, watchnotes)
 from ..routing import HTTPError
 
 HISTORY_CAP = 200
@@ -313,8 +314,16 @@ def remember(app, user_id: str, notes_text: str, history: list[dict]) -> dict:
     if sync is None or not hasattr(sync, "put"):
         return {"synced": False, "payload": payload}
     try:
-        out = sync.put(_key(uid), payload)
-    except Exception:  # noqa: BLE001  a conflict or a down Canvas must not blank the page
+        try:
+            out = sync.put(_key(uid), payload)
+        except statesync.Conflict as clash:
+            # Nobody typed anything here, so the other computer's notes stand
+            # and only the two histories are joined.
+            theirs = (clash.remote or {}).get("payload") or {}
+            payload = {"user_id": uid, "notes": theirs.get("notes") or "",
+                       "history": merge_history(theirs.get("history") or [], history)}
+            out = sync.put(_key(uid), payload, force=True)
+    except Exception:  # noqa: BLE001  a down Canvas must not blank the page
         return {"synced": False, "payload": payload, "conflict": True}
     return {"synced": True, "result": out, "payload": payload}
 
@@ -363,6 +372,8 @@ def dossier(app, user_id: str, course_id=None) -> dict:
         remembered = remember(app, uid, saved.get("notes") or "", history)
         if remembered.get("conflict"):
             saved["conflict"] = True
+        saved["notes"] = remembered["payload"]["notes"]
+        history = remembered["payload"]["history"]
     return {
         "user_id": uid,
         "name": legal,

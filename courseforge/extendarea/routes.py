@@ -71,6 +71,9 @@ def _args(req) -> dict:
             raise HTTPError(400, "The last day of the absence is before the first.")
     except ValueError as exc:
         raise HTTPError(400, str(exc)) from None
+    if body.get("scope") == "pick" and not body.get("course_ids"):
+        raise HTTPError(400, "No courses are ticked. Tick at least one, or switch "
+                             "to every course they are in this term.")
     return {
         "user_ids": user_ids, "days": days, "start": start, "end": end,
         "course_ids": [str(c) for c in (body.get("course_ids") or []) if str(c).strip()],
@@ -87,11 +90,11 @@ def _courses_in_scope(app, args) -> list[str]:
     keeps last year's shells and the sandboxes out of a student's extension.
     """
     if args["course_ids"]:
-        return args["course_ids"][:MAX_COURSES]
+        return args["course_ids"]
     wanted = args["term"] or terms.summarize(app.courses(False)).get("default")
     return [str(c.get("id")) for c in app.courses(False)
             if not c.get("excluded")
-            and (not wanted or c.get("term_label") == wanted)][:MAX_COURSES]
+            and (not wanted or c.get("term_label") == wanted)]
 
 
 def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
@@ -109,6 +112,13 @@ def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
         raise HTTPError(400, "No courses in scope. Pick at least one.")
     out: list[dict] = []
     failed: list[dict] = []
+    left_out = course_ids[MAX_COURSES:]
+    course_ids = course_ids[:MAX_COURSES]
+    if left_out:
+        failed.append({"course_id": "", "course_label": f"{len(left_out)} more course(s)",
+                       "error": f"this searches {MAX_COURSES} at a time. Tick the courses "
+                                f"you need instead of the whole term."})
+    groups: dict[str, list[str] | None] = {}
     seen: set = set()
     total = len(course_ids)
     log(f"reading {total} course(s)", 0, total)
@@ -165,10 +175,28 @@ def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
                 # that there are none: ask for this assignment's on its own.
                 try:
                     overrides = app.client.assignment_overrides(cid, aid)
-                except CanvasError:
-                    overrides = []
+                except CanvasError as exc:
+                    # Without them, an earlier extension or a section's date is
+                    # invisible and the class date would stand in for it.
+                    failed.append({
+                        "course_id": cid,
+                        "course_label": f"{label}, \"{a.get('name') or aid}\"",
+                        "error": f"its due dates for single students and sections "
+                                 f"({str(exc)[:120]}), so it was left out"})
+                    continue
+            for o in overrides:
+                gid = o.get("group_id")
+                if gid is None:
+                    continue
+                if str(gid) not in groups:
+                    try:
+                        groups[str(gid)] = app.client.group_member_ids(gid)
+                    except CanvasError:
+                        groups[str(gid)] = None
+                o["group_members"] = groups[str(gid)]
             if not extend.touches_window(a, overrides, here, sections,
-                                         args["start"], args["end"], tz_name):
+                                         args["start"], args["end"], tz_name) \
+                    and not _unknown_in_window(a, overrides, args, tz_name):
                 continue
             kept += 1
             out.append({
@@ -176,12 +204,20 @@ def _targets(app, args, log) -> tuple[list[dict], list[dict], set]:
                 "assignment_id": aid, "title": a.get("name") or "",
                 "kind": _kind(a), "due_at": a.get("due_at"),
                 "lock_at": a.get("lock_at"),
+                "only_visible_to_overrides": bool(a.get("only_visible_to_overrides")),
                 "html_url": a.get("html_url") or "",
                 "overrides": overrides, "enrolled": enrolled, "sections": sections,
             })
         log(f"{index}/{total} {label}: {kept} due in the window",
             index, total)
     return out, failed, seen
+
+
+def _unknown_in_window(a, overrides, args, tz_name) -> bool:
+    """An override that can't be read as theirs or not, dated in the absence."""
+    return bool(extend.not_understood(overrides)) and any(
+        extend.day_in_window(o.get("due_at"), args["start"], args["end"], tz_name)
+        for o in overrides)
 
 
 def _kind(assignment: dict) -> str:
@@ -195,7 +231,7 @@ def _kind(assignment: dict) -> str:
     return "assignment"
 
 
-def _submitted(app, targets, user_ids, log) -> set:
+def _submitted(app, targets, user_ids, log, failed) -> set:
     """What the selected students have already turned in, one call per course."""
     by_course: dict[str, list[str]] = {}
     for t in targets:
@@ -206,6 +242,10 @@ def _submitted(app, targets, user_ids, log) -> set:
             found |= app.client.submitted_pairs(cid, user_ids, aids)
         except CanvasError as exc:
             log(f"could not check what is already turned in for course {cid} ({exc})")
+            failed.append({
+                "course_id": cid, "course_label": app._cached_course_label(cid) or cid,
+                "error": f"what is already turned in ({str(exc)[:120]}). Rows for it "
+                         f"below may include finished work"})
     return found
 
 
@@ -225,7 +265,7 @@ def _plan(app, args, log) -> dict:
     submitted = set()
     if targets:
         log("checking what is already turned in")
-        submitted = _submitted(app, targets, args["user_ids"], log)
+        submitted = _submitted(app, targets, args["user_ids"], log, failed)
 
     try:
         # The window goes in again: a target was kept for anybody's date in
@@ -235,6 +275,12 @@ def _plan(app, args, log) -> dict:
                              start=args["start"], end=args["end"])
     except ValueError as exc:
         raise HTTPError(400, str(exc)) from None
+
+    for cid in {r["course_id"] for r in result["rows"]}:
+        extend.already_extended(
+            [r for r in result["rows"] if r["course_id"] == cid],
+            audit.read(app.course_dir(cid), limit=100_000, area="extend"),
+            args["start"], args["end"])
 
     result["summary"] = extend.describe(result, args["days"])
     result["failed"] = failed
@@ -246,6 +292,7 @@ def _plan(app, args, log) -> dict:
     result["zones_differ"] = len([z for z in zone_names if z]) > 1
     result["students"] = people
     result["window"] = {"start": args["start"], "end": args["end"]}
+    result["courses_searched"] = min(len(_courses_in_scope(app, args)), MAX_COURSES)
     result["courses_in_scope"] = len({t["course_id"] for t in targets})
     result["assignments_in_window"] = len({(t["course_id"], t["assignment_id"])
                                            for t in targets})
@@ -274,18 +321,19 @@ def apply_(req):
     # Which rows survived the ticking on the page. Keys are course/assignment/
     # student, never dates: the dates are recomputed here from what Canvas holds
     # right now, so a plan left open in a tab cannot write a stale date.
-    keep = {str(k) for k in (body.get("keys") or [])} or None
+    keep = {str(k) for k in (body.get("keys") or [])}
+    if not keep:
+        raise HTTPError(400, "Nothing was ticked, so there is nothing to move.")
     token = req.confirm
 
     def job(log):
         app = req.app
         result = _plan(app, args, log)
-        rows = result["rows"]
-        if keep is not None:
-            rows = [r for r in rows if _key(r) in keep]
+        rows = [r for r in result["rows"] if _key(r) in keep]
         if not rows:
             return {**result, "applied": [], "failed_writes": [],
-                    "message": "Nothing was ticked, so nothing was written."}
+                    "message": "None of the ticked dates can be moved any more, so "
+                               "nothing was written. Look at the plan again."}
 
         summary = extend.describe({"rows": rows}, args["days"])
         # The confirmation screen renders this as one "was -> becomes" line per
@@ -293,8 +341,10 @@ def apply_(req):
         detail = json.dumps([
             {"label": f"{r['course_label']} · {r['title']} — {r['name']}",
              "from": extend.pretty(r["from_due"], r.get("time_zone")),
-             "to": extend.pretty(r["to_due"], r.get("time_zone"))}
-            for r in rows[:14]])
+             "to": extend.pretty(r["to_due"], r.get("time_zone"))
+                   + (f" (locks {extend.pretty(r['to_lock'], r.get('time_zone'))})"
+                      if r["to_lock"] else "")}
+            for r in rows])
         app._gate("extend", extend.batches(rows), summary, token,
                   detail=detail, what="moving due dates for named students")
 
@@ -304,9 +354,7 @@ def apply_(req):
         for index, row in enumerate(rows, start=1):
             line = f"{row['course_label']} - {row['title']} for {row['name']}"
             log(f"{index}/{total} {line}", index - 1, total)
-            dates = {"due_at": row["to_due"]}
-            if row["to_lock"]:
-                dates["lock_at"] = row["to_lock"]
+            dates = extend.write_dates(row)
             try:
                 if row["action"] == "update":
                     app.client.update_override(
@@ -316,14 +364,17 @@ def apply_(req):
                     app.client.create_override(
                         row["course_id"], row["assignment_id"], [row["user_id"]],
                         extend.title_for(row["name"], row["user_id"]), dates=dates)
-                applied.append(row)
-                _record(app, args, row, ok=True)
-            except (CanvasError, ValueError) as exc:
+            except Exception as exc:  # noqa: BLE001
+                # Whatever went wrong, the dates already moved have to be
+                # reported, and the rest still get their turn.
                 why = f"{type(exc).__name__}: {exc}"[:220]
                 failures.append({**{k: row[k] for k in
                                     ("course_label", "title", "name")},
                                  "error": why})
                 _record(app, args, row, ok=False, error=why)
+            else:
+                applied.append(row)
+                _record(app, args, row, ok=True)
             log(f"{index}/{total} done", index, total)
 
         people = {r["user_id"] for r in applied}
@@ -331,7 +382,7 @@ def apply_(req):
             **result, "applied": applied, "failed_writes": failures,
             "message": (f"{len(applied)} due date(s) moved {args['days']} day(s) "
                         f"for {len(people)} student(s)"
-                        + (f"; {len(failures)} refused by Canvas" if failures else "")),
+                        + (f"; {len(failures)} could not be moved" if failures else "")),
         }
     return req.job("extend.apply", job)
 
@@ -360,7 +411,7 @@ def _record(app, args, row: dict, ok: bool, error: str = "") -> None:
          if ok else
          f"Tried to move the due date on \"{row['title']}\" in "
          f"{row['course_label']} {args['days']} day(s) later for "
-         f"{row['name']}; Canvas refused."),
+         f"{row['name']}; it did not go through."),
         students=[audit.person(row["user_id"], row["name"],
                                was=row["from_due"], now=row["to_due"])],
         count=1, course_id=row["course_id"], result="ok" if ok else "failed",

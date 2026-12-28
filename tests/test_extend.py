@@ -5,7 +5,9 @@ what date do they actually end up with -- and the ways that question has a
 wrong answer that nobody notices: the wrong timezone, the wrong starting date,
 a lock date left behind, or somebody else's deadline moved as a side effect.
 """
+import tempfile
 import unittest
+from pathlib import Path
 from datetime import datetime, timezone
 
 from courseforge import extend
@@ -389,6 +391,9 @@ class TheServerTellsThePlanTheWindow(unittest.TestCase):
 
             def taught_students(self, refresh=False):
                 return {"students": [student("7", "Jane Doe"), student("8", "Sam Roe")]}
+
+            def course_dir(self, cid):
+                return Path(tempfile.gettempdir()) / "no-such-course"
 
         req = Request(app=App(), handler=None, method="POST", path="/api/extend/plan",
                       body={"user_ids": ["7", "8"], "days": 3, "start": START,

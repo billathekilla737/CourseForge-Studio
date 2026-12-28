@@ -207,7 +207,7 @@
   function args() {
     return {
       user_ids: [...S.picked], days: S.days, start: S.start, end: S.end,
-      term: S.term,
+      term: S.term, scope: S.scope,
       course_ids: S.scope === 'pick' ? [...S.pickedCourses] : [],
       include_submitted: S.includeSubmitted,
     };
@@ -217,17 +217,20 @@
     if (S.running) return;
     S.running = true;
     S.plan = null; S.off = new Set();
+    // Held with the plan: the boxes above it can be changed afterwards, and
+    // the move has to be the one that was read.
+    const asked = args();
     runJob('Working out which dates would move',
-      () => api('/extend/plan', { body: args() }),
+      () => api('/extend/plan', { body: asked }),
       r => {
         S.running = false;
         if (!r) return;
-        S.plan = r;
+        S.plan = r; S.planArgs = asked;
         // Rows for work already handed in arrive pre-unticked: they are shown
         // so you can see they were considered, not so they move by default.
-        (r.rows || []).forEach(row => { if (row.submitted) S.off.add(key(row)); });
+        (r.rows || []).forEach(row => { if (row.submitted || row.already_extended) S.off.add(key(row)); });
         draw();
-      });
+      }, { onFail: () => { S.running = false; } });
   }
 
   function planHtml(p) {
@@ -238,7 +241,8 @@
         ${scopeHtml(p)}
         <p class="muted">Nothing was due between ${esc(p.window.start)} and
           ${esc(p.window.end)} for ${esc((p.students || []).map(s => studentLabel(s)).join(', '))}
-          in the ${esc(String(p.courses_in_scope))} course(s) searched.</p>
+          in the ${esc(String(p.courses_searched))} course(s) searched.</p>
+        ${failedHtml(p)}
         ${skippedHtml(p)}</section>`;
     }
     const byCourse = new Map();
@@ -266,7 +270,9 @@
               ${S.off.has(key(r)) ? '' : 'checked'}></td>
             <td><b>${esc(r.title)}</b>${r.kind !== 'assignment'
               ? ` <span class="pill sm">${esc(r.kind)}</span>` : ''}
-              ${r.submitted ? ' <span class="pill warn sm">already turned in</span>' : ''}</td>
+              ${r.submitted ? ' <span class="pill warn sm">already turned in</span>' : ''}
+              ${r.already_extended ? ` <span class="pill warn sm">already given ${
+                esc(String(r.already_extended.days))} more for this absence</span>` : ''}</td>
             <td>${esc(studentLabel(r))}</td>
             <td class="exDate">${esc(fmt(r.from_due))}</td>
             <td class="exArrow">→</td>
@@ -276,9 +282,7 @@
           </tr>`).join('')}</tbody></table>`).join('')}
 
       ${skippedHtml(p)}
-      ${(p.failed || []).length ? `<div class="callout warn">
-        ${p.failed.map(f => `Could not read ${esc(f.course_label)}: ${esc(f.error)}`)
-          .join('<br>')}</div>` : ''}
+      ${failedHtml(p)}
 
       <div class="exFoot">
         <button class="btn danger" id="exApply" ${live.length ? '' : 'disabled'}>
@@ -301,6 +305,12 @@
         : ' Canvas shows them in none of your courses.'}</div>`).join('')}
       <div class="exFix">Switch <b>Which courses</b> to <b>Only the courses I
         tick</b> and choose theirs.</div></div>`;
+  }
+
+  function failedHtml(p) {
+    return (p.failed || []).length ? `<div class="callout warn">
+        ${p.failed.map(f => `Could not read ${esc(f.course_label)}: ${esc(f.error)}`)
+          .join('<br>')}</div>` : '';
   }
 
   function skippedHtml(p) {
@@ -345,7 +355,7 @@
       // The token goes inside the body: api() sends opts.body and nothing
       // else, and the gate reads it from there.
       token => api('/extend/apply', {
-        body: { ...args(), keys, confirm: token },
+        body: { ...S.planArgs, keys, confirm: token },
       }),
       r => {
         if (!r) return;

@@ -1110,14 +1110,41 @@ def summary(app, course_id) -> dict | None:
             "finished_at": q["finished_at"]} if q["assignments"] else None
 
 
+def _same_grade(row: dict, seen: dict) -> bool:
+    a, b = row.get("score"), seen.get("score")
+    if (a is None) != (b is None):
+        return False
+    if a is not None:
+        try:
+            if abs(float(a) - float(b)) >= 0.005:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return str(row.get("comment") or "") == str(seen.get("comment") or "")
+
+
 def approve(app, course_id, items: list[dict], reviewed: bool = True) -> dict:
     """The roster's "Mark reviewed", across assignments."""
-    out = {"marked": 0, "no_score": 0}
+    out = {"marked": 0, "no_score": 0, "changed": []}
+    now = {}
+    if reviewed and any(isinstance(i, dict) and i.get("seen") for i in items or []):
+        now = {(str(a["id"]), str(r["user_id"])): r
+               for a in queue(app, course_id)["assignments"]
+               for r in a.get("students") or []}
     for item in items or []:
         if not isinstance(item, dict):
             continue
         aid = str(item.get("assignment_id") or "")
         uids = [str(u) for u in (item.get("user_ids") or []) if str(u)]
+        # What the page was showing when it was approved. A grade redone since
+        # (a second computer, a rerun) is one nobody has read.
+        seen = item.get("seen") if reviewed else None
+        for uid in list(uids) if isinstance(seen, dict) else []:
+            row, was = now.get((aid, uid)), seen.get(uid)
+            if row and isinstance(was, dict) and not _same_grade(row, was):
+                uids.remove(uid)
+                out["changed"].append({"assignment_id": aid, "user_id": uid,
+                                       "name": row.get("name") or uid})
         if not aid or not uids:
             continue
         r = app.mark_reviewed(course_id, aid, uids, reviewed)

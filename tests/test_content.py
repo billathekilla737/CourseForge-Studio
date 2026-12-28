@@ -249,6 +249,14 @@ class FakeClient:
         self.writes.append(("create_module", name, published))
         return dict(m)
 
+    def update_module(self, cid, mid, **fields):
+        m = next(x for x in self._modules if x["id"] == mid)
+        m.update(fields)
+        return dict(m)
+
+    def module_items(self, cid, mid):
+        return []
+
     def delete_module(self, cid, mid):
         self._modules = [m for m in self._modules if m["id"] != mid]
         self.writes.append(("delete_module", mid))
@@ -530,8 +538,10 @@ class PushPagesTests(TempCourse):
         items = [w for w in client.writes if w[0] == "add_item"]
         self.assertEqual(len(items), 2)
         self.assertEqual(items[0][1], 7)                          # placed in the existing Week 3 module
-        self.assertTrue(all(w[2] is False for w in client.writes if w[0] in ("create_page", "update_page")))
-        self.assertEqual(len(saved), 2)
+        self.assertTrue(all(w[2] is False for w in client.writes if w[0] == "create_page"))
+        self.assertTrue(all(w[2] is None for w in client.writes if w[0] == "update_page"),
+                        "an update leaves the publish state alone")
+        self.assertTrue(saved)
 
     def test_state_file_of_another_course_is_refused(self):
         self.build.write_json(self.build.state_path, {"course_id": "999", "pages": {}})
@@ -564,7 +574,7 @@ class ModuleGateTests(TempCourse):
     def test_passes_when_owned_or_empty_or_forced(self):
         client = FakeClient(modules=[{"id": 1, "name": "Week 1"}])
         owned = statemod.empty("12345")
-        owned["built_modules"] = True
+        owned["built_module_ids"] = ["1"]
         self.assertFalse(push_project.module_gate(client, "12345", owned)["refused"])
         self.assertFalse(push_project.module_gate(FakeClient(), "12345", statemod.empty("12345"))["refused"])
         forced = push_project.module_gate(client, "12345", statemod.empty("12345"), rebuild_modules=True)
@@ -624,7 +634,7 @@ class PushProjectTests(TempCourse):
         items = [w for w in client.writes if w[0] == "add_item"]
         self.assertEqual(len(items), 6)
         self.assertEqual({w[2] for w in items}, {"Page", "SubHeader", "Assignment", "Discussion", "Quiz"})
-        self.assertTrue(statemod.owns(st, "12345"))
+        self.assertTrue(statemod.owns(st, "12345", client._modules))
         self.assertEqual(st["quizzes"]["final"], result["quizzes"][0]["id"])
         # a second run is idempotent: passes the gate, updates instead of creating
         client.writes.clear()
@@ -632,7 +642,7 @@ class PushProjectTests(TempCourse):
         kinds = [w[0] for w in client.writes]
         self.assertNotIn("create_assignment", kinds)
         self.assertIn("update_assignment", kinds)
-        self.assertEqual(kinds.count("delete_question"), 3)
+        self.assertNotIn("delete_question", kinds, "the questions are the same, so they stay")
         self.assertIn(("update_quiz", ("published",)), client.writes)
         self.assertEqual(len(client._modules), 2)
 

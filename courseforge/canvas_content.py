@@ -14,8 +14,11 @@ the slug Canvas returned; editing a title regenerates it.
 """
 from __future__ import annotations
 
+import html
 import json
+import re
 import urllib.parse
+from collections import Counter
 from typing import Any, Iterator
 
 # Assignment fields content work may set. Dates are the grading area's business
@@ -35,6 +38,93 @@ QUIZ_CONTENT_FIELDS = (
 )
 COURSE_CONTENT_FIELDS = ("syllabus_body", "default_view", "name", "course_code",
                          "is_public_to_auth_users", "public_syllabus", "grading_standard_id")
+
+
+def teaching_topics(client, topics: list[dict], modules=None) -> tuple[list[dict], int]:
+    """(the topics that are course material, how many were left out).
+
+    Where a course lets students start discussions, theirs come back in the same
+    list. A content client cannot ask who the students are, so this keeps what
+    it can tell is the instructor's: graded, placed in a module, an
+    announcement, copied in (no author), or by someone who wrote one of those
+    or is the person signed in. The rest is left out. `modules` is the module
+    list with items, or a function that reads it, called only when needed."""
+
+    def author(d):
+        who = (d.get("author") or {}).get("id") or d.get("user_id")
+        return str(who) if who else ""
+
+    def certain(d):
+        return bool(d.get("assignment_id") or d.get("assignment") or d.get("is_announcement") or not author(d))
+    if all(map(certain, topics)):
+        return list(topics), 0
+    rows = modules() if callable(modules) else (modules or [])
+    placed = {str(it.get("content_id")) for m in rows for it in m.get("items") or []
+              if it.get("type") == "Discussion"}
+    sure = [d for d in topics if certain(d) or str(d.get("id")) in placed]
+    staff = {author(d) for d in sure if author(d)}
+    try:
+        staff.add(str((client.get("/users/self/profile") or {}).get("id") or ""))
+    except Exception:  # noqa: BLE001  (then only what is certain is kept)
+        pass
+    keep_ids = {id(d) for d in sure}
+    kept = [d for d in topics if id(d) in keep_ids or author(d) in staff]
+    return kept, len(topics) - len(kept)
+
+
+def _number(value):
+    try:
+        return round(float(value), 6)
+    except (TypeError, ValueError):
+        return None
+
+
+def question_key(q: dict) -> tuple:
+    """What has to survive a trip through Canvas: the type, the points and the
+    answer key, from either the shape sent or the shape read back."""
+    def words(*values) -> str:
+        text = next((str(v) for v in values if v not in (None, "")), "")
+        return " ".join(re.sub(r"<[^>]+>", " ", html.unescape(html.unescape(text))).split()).casefold()
+    kind = str(q.get("question_type") or "")
+    answers = []
+    for a in q.get("answers") or []:
+        weight = _number(a.get("answer_weight", a.get("weight")))
+        if kind == "matching_question":
+            answers.append((words(a.get("answer_match_left"), a.get("left")),
+                            words(a.get("answer_match_right"), a.get("right"))))
+        elif kind == "numerical_question":
+            answers.append(tuple(_number(a.get(k, a.get(alias)))
+                                 for k, alias in NUMERIC_FIELDS.items()))
+        elif kind not in ("essay_question", "file_upload_question", "text_only_question"):
+            answers.append((str(a.get("blank_id") or ""),
+                            words(a.get("answer_text"), a.get("text"), a.get("answer_html"), a.get("html")),
+                            bool(weight)))
+    return kind, _number(q.get("points_possible")) or 0.0, tuple(sorted(answers, key=repr))
+
+
+def question_words(q: dict) -> str:
+    text = re.sub(r"<[^>]+>", " ", str(q.get("question_text") or ""))
+    return " ".join(html.unescape(text).split())
+
+
+def compare_questions(sent: list[dict], got: list[dict]) -> list[str]:
+    """What differs between the questions sent and the ones Canvas holds, in
+    words. Empty when the count, points and answer keys all match."""
+    out = []
+    if len(sent) != len(got):
+        out.append(f"{len(got)} questions read back, {len(sent)} sent")
+    want, have = Counter(map(question_key, sent)), Counter(map(question_key, got))
+    lost = sum((want - have).values())
+    if lost and len(sent) == len(got):
+        out.append(f"{lost} question{'' if lost == 1 else 's'} came back with different points or answers")
+    return out
+
+
+# How a numeric answer is read back, and the name Canvas's own quiz editor
+# sends it under. The API page lists the plain names, so both go out.
+NUMERIC_FIELDS = {"exact": "answer_exact", "margin": "answer_error_margin",
+                  "start": "answer_range_start", "end": "answer_range_end",
+                  "approximate": "answer_approximate", "precision": "answer_precision"}
 
 
 class ContentOps:
@@ -62,6 +152,9 @@ class ContentOps:
                 out.append((f"{prefix}[{key}]", "true" if value else "false"))
             elif value is not None:
                 out.append((f"{prefix}[{key}]", value))
+            elif key.endswith("_at"):
+                # An empty value is how a form body clears a date.
+                out.append((f"{prefix}[{key}]", ""))
         return out
 
     # --------------------------------------------------------------- pages
@@ -221,9 +314,11 @@ class ContentOps:
                 w["answer_comments"] = a["comments"]
             if a.get("blank_id"):
                 w["blank_id"] = a["blank_id"]
-            for k in ("numerical_answer_type", "exact", "margin", "start", "end", "approximate", "precision"):
+            if a.get("numerical_answer_type"):
+                w["numerical_answer_type"] = a["numerical_answer_type"]
+            for k, alias in NUMERIC_FIELDS.items():
                 if a.get(k) is not None:
-                    w[k] = a[k]
+                    w[k] = w[alias] = a[k]
             answers.append(w)
         if answers:
             out["answers"] = answers
@@ -329,12 +424,16 @@ class ContentOps:
             ("rubric[free_form_criterion_comments]", "true" if free_form else "false"),
         ]
         for i, crit in enumerate(criteria):
+            if crit.get("id"):
+                fields.append((f"rubric[criteria][{i}][id]", crit["id"]))
             fields.append((f"rubric[criteria][{i}][description]", crit.get("description", "")))
             fields.append((f"rubric[criteria][{i}][long_description]", crit.get("long_description", "")))
             fields.append((f"rubric[criteria][{i}][points]", crit.get("points", 0)))
             if crit.get("criterion_use_range"):
                 fields.append((f"rubric[criteria][{i}][criterion_use_range]", "true"))
             for j, rating in enumerate(crit.get("ratings") or []):
+                if rating.get("id"):
+                    fields.append((f"rubric[criteria][{i}][ratings][{j}][id]", rating["id"]))
                 fields.append((f"rubric[criteria][{i}][ratings][{j}][description]", rating.get("description", "")))
                 fields.append((f"rubric[criteria][{i}][ratings][{j}][long_description]", rating.get("long_description", "")))
                 fields.append((f"rubric[criteria][{i}][ratings][{j}][points]", rating.get("points", 0)))
@@ -379,7 +478,9 @@ class ContentOps:
             yield {"kind": "assignment", "id": a["id"], "key": f"assignment_{a['id']}",
                    "title": a.get("name"), "body": a.get("description") or "",
                    "url": a.get("html_url"), "published": a.get("published")}
-        for d in self.discussions(course_id):
+        topics, _ = teaching_topics(self, self.discussions(course_id),
+                                    lambda: self.modules(course_id, include_items=True))
+        for d in topics:
             yield {"kind": "discussion", "id": d["id"], "key": f"discussion_{d['id']}",
                    "title": d.get("title"), "body": d.get("message") or "",
                    "url": d.get("html_url"), "published": d.get("published")}

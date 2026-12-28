@@ -11,15 +11,12 @@ The lesson-course pipeline (pages -> modules -> nav) covers most courses. A
 and its **modules mix item types** — a week module might hold a Page, two
 Assignments, a Discussion, and a SubHeader note ("Peer review in class").
 
-`scripts/Push-CanvasProject.ps1` builds all of this from one project manifest. It
-is the generalized form of the original one-off capstone scripts (which were
-hardcoded to a single course id and needed a separate title-fix pass — see the
-encoding note below for why that pass is gone).
+`content push-project` builds all of this from one project manifest.
 
-## When to use which script
-- **Lesson course** (pages only) -> `Push-CanvasPages.ps1` + `manifest.<id>.json`.
-- **Project/capstone course** (pages + assignments + discussions + front page +
-  syllabus) -> `Push-CanvasProject.ps1` + a **project manifest** (below).
+## Which verb
+- **Lesson course** (pages only): `content push-pages` with a pages manifest.
+- **Project or capstone course** (pages, assignments, discussions, front page and
+  syllabus): `content push-project` with a **project manifest** (below).
 
 ## Project manifest shape
 ```json
@@ -98,36 +95,33 @@ Notes:
   **delete the now-redundant wiki page** so students do not see a duplicate.
 
 ## Run it
-```powershell
-scripts\Push-CanvasProject.ps1 `
-  -ConfigPath   .\canvas.config.<id>.json `
-  -ManifestPath .\canvas-export\project.<id>.json `
-  -PublishState unpublished   # ASK the user first; default unpublished (SKILL Gotcha 10)
-# DRY RUN without -Apply: prints the plan and writes nothing. Add -Apply to build.
-# -SkipModules for a content-only pass. State goes to canvas.project.<id>.json
-# beside the config (one per course); -StatePath overrides.
 ```
-`-PublishState published|unpublished` sets the published flag on every page,
-assignment, discussion, quiz, and module this run touches (the quiz is always created
-unpublished so questions can be added, then set to the chosen state). **Always ask the
-user before pushing.** For a graded **quiz/exam**, also set an availability window
-(`available from`/`until`) and `due_at` so it cannot be taken early once the course is
+content verify-slots --course ID --manifest project.json
+content push-project --course ID --manifest project.json            # dry run
+content push-project --course ID --manifest project.json --apply
+```
+`--skip-modules` leaves the module list alone. `--publish` publishes what the push
+touches; without it new items are unpublished and items already in the course keep the
+state they have. **Always ask the person before pushing.** For a graded **quiz or exam**,
+set an availability window and `due_at` too, so it can't be taken early once the course is
 published.
+
+Two refusals to expect. If the course has modules the Studio didn't create, the push stops
+and names them (`--rebuild-modules` replaces them). If a page, assignment, discussion or
+quiz has the same name as one in the manifest and the Studio didn't make it, the push stops
+and names it (`--overwrite` writes over it). Those two switches are the person's decision.
+A quiz students have already taken is never refilled.
+
+A quiz gets one try and never shows the right answers unless the manifest sets
+`allowed_attempts` or `show_correct_answers`. A syllabus quiz gets unlimited tries.
 
 Idempotent: pages upsert by slug, assignments by name, discussions by title.
 **Modules are rebuilt from scratch each run** (cleared, then recreated in manifest
-order) so item ordering is always correct — safe because module structure carries
-no per-student data.
-
-## Why there is no separate "fix titles" pass anymore
-The original capstone wrote em-dash titles as PowerShell string *literals*, which
-PS 5.1 read as ANSI and mangled (`—` -> `â€"`), forcing a remediation script
-(`Fix-Capstone-Titles.ps1`). `Push-CanvasProject.ps1` keeps every title in the
-**manifest JSON** (read as UTF-8) and the script body pure ASCII, so the corruption
-never happens. See SKILL.md Gotcha 6.
+order) so item ordering is always correct. The old list is saved on this computer first, and
+prerequisites, opening dates and completion rules carry over to the module of the same name.
 
 ## Verification
-`Verify-Slots.ps1` checks Page bodies against their slots (hero `<h2>` vs title);
+`content verify-slots` checks Page bodies against their slots (hero `<h2>` vs title);
 it does **not** inspect assignments or discussions. After a project push, spot-check
 those by hand: `GET /assignments?per_page=100` and `GET /discussion_topics?per_page=100`
 should list the expected names/titles with the right points and due dates, and each

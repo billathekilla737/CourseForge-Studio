@@ -1,9 +1,8 @@
 # Academic calendar (term scheduling + due dates)
 
 This reference fixes the term anchor dates (start, finals, breaks) used to compute
-due dates, and states the default due rule that `scripts/Compute-DueDates.ps1`
-applies. It pairs with `scripts/Set-DueDates.ps1`, which writes the computed dates
-onto a course's assignments and quizzes.
+due dates, and states the default due rule that `course due-dates` applies when it
+writes dates onto a course's assignments, quizzes and graded discussions.
 
 ## Source of truth (re-check yearly)
 The authoritative dates are the MGCCC academic calendar:
@@ -70,44 +69,73 @@ the real deadline (course 735790 had `end_at` = Dec 24 against a Dec 11 noon gra
 deadline). Never schedule a final from `end_at`. Place the final far enough before the
 grades-due date to actually grade it.
 
-When calling `Compute-DueDates.ps1`, pass these as:
-- `-StartDate` = the start row that matches the term + mode (e.g. `2026-08-24` for the
+When you run `course due-dates` by hand, pass these as:
+- `--start` = the start row that matches the term + mode (e.g. `2026-08-24` for the
   online 15-week).
-- `-FinalsEnd` = the last day of the finals window (e.g. `2026-12-11` full-term).
-- `-Breaks` = the break ranges, e.g.
-  `'2026-09-07','2026-10-12..2026-10-13','2026-11-23..2026-11-27'`.
+- `--finals-end` = the day the final is due (at least seven days before grades are due).
+- `--breaks` = the break ranges, e.g.
+  `"2026-09-07,2026-10-12..2026-10-13,2026-11-23..2026-11-27"`.
 
 ## Machine-readable term calendar
-The scripts read the block below to look up a term's instructional anchors WITHOUT
-asking the instructor. `scripts/Get-TermCalendar.ps1` parses the first fenced
-`json` code block in this file, infers the term name from a start date
-(month >= 8 -> "Fall <year>", months 1-4 -> "Spring <year>",
-months 5-7 -> "Summer <year>"), and returns that term's `finalsEnd` + `breaks`.
+The due-date tool (`course due-dates`) reads the first fenced `json` code block in this
+file. It infers the term name from the start date (month >= 8 -> "Fall <year>",
+months 1-4 -> "Spring <year>", months 5-7 -> "Summer <year>"), then picks the row in
+`formats` whose start and number of weeks match the course. Short terms and online terms
+end on their own dates, so a course that matches no row gets no finals date from here and
+the tool asks for it.
+
+`gradesDue` is the instructor's deadline to turn grades in. The final is placed at least
+seven days before it, moved earlier when that lands on a break or a weekend.
 
 `finalsEnd` is the LAST day of the full-term finals window (the instructional end),
 NOT the Canvas course `end_at` (which is the padded access-end, e.g. Dec 25). Break
 entries are either a single `yyyy-MM-dd` day or a `yyyy-MM-dd..yyyy-MM-dd` range, the
-same format `Compute-DueDates.ps1 -Breaks` accepts. Re-check and extend yearly.
+same format `--breaks` accepts. Re-check and extend yearly.
 
 ```json
 {
   "Fall 2026": {
     "finalsEnd": "2026-12-11",
-    "breaks": ["2026-09-07", "2026-10-12..2026-10-13", "2026-11-23..2026-11-27"]
+    "breaks": ["2026-09-07", "2026-10-12..2026-10-13", "2026-11-23..2026-11-27"],
+    "formats": [
+      {"name": "full term, face-to-face", "start": "2026-08-20", "weeks": 15, "finalsEnd": "2026-12-11", "gradesDue": "2026-12-11T12:00"},
+      {"name": "1st 8-week, face-to-face", "start": "2026-08-20", "weeks": 8, "finalsEnd": "2026-10-09"},
+      {"name": "2nd 8-week, face-to-face", "start": "2026-10-14", "weeks": 8, "finalsEnd": "2026-12-11", "gradesDue": "2026-12-11T12:00"},
+      {"name": "online 15-week", "start": "2026-08-24", "weeks": 15, "finalsEnd": "2026-12-03", "gradesDue": "2026-12-04T12:00"},
+      {"name": "online August 8-week", "start": "2026-08-24", "weeks": 8, "finalsEnd": "2026-10-15", "gradesDue": "2026-10-16T12:00"},
+      {"name": "online August 4-week", "start": "2026-08-24", "weeks": 4, "finalsEnd": "2026-09-17", "gradesDue": "2026-09-18T12:00"},
+      {"name": "13-week", "start": "2026-09-08", "weeks": 13, "finalsEnd": "2026-12-11", "gradesDue": "2026-12-11T12:00"},
+      {"name": "online September 4-week", "start": "2026-09-21", "weeks": 4, "finalsEnd": "2026-10-15", "gradesDue": "2026-10-16T12:00"},
+      {"name": "online October 8-week", "start": "2026-10-19", "weeks": 8, "finalsEnd": "2026-12-10", "gradesDue": "2026-12-11T12:00"},
+      {"name": "online October 4-week", "start": "2026-10-19", "weeks": 4, "finalsEnd": "2026-11-12", "gradesDue": "2026-11-13T12:00"},
+      {"name": "online November 4-week", "start": "2026-11-16", "weeks": 4, "finalsEnd": "2026-12-10", "gradesDue": "2026-12-11T12:00"}
+    ]
+  },
+  "Spring 2027": {
+    "finalsEnd": "2027-05-07",
+    "breaks": ["2027-01-18", "2027-02-08..2027-02-09", "2027-03-15..2027-03-19", "2027-03-26"],
+    "formats": [
+      {"name": "full term, face-to-face", "start": "2027-01-13", "weeks": 15, "finalsEnd": "2027-05-07", "gradesDue": "2027-05-07T12:00"},
+      {"name": "online 15-week", "start": "2027-01-19", "weeks": 15, "finalsEnd": "2027-04-29", "gradesDue": "2027-04-30T12:00"},
+      {"name": "13-week", "start": "2027-02-01", "weeks": 13, "finalsEnd": "2027-05-07", "gradesDue": "2027-05-07T12:00"}
+    ]
+  },
+  "Summer 2027": {
+    "finalsEnd": "2027-08-06",
+    "breaks": ["2027-05-31", "2027-07-05..2027-07-09"]
   }
 }
 ```
 
-If a term is NOT present in this block, `Get-TermCalendar.ps1` returns nothing and
-the caller must fall back to asking the instructor for finals + breaks.
+If a term is NOT present in this block, the tool finds nothing and the caller must fall back to asking the instructor for finals + breaks.
 
 ## DEFAULT due rule
-`Compute-DueDates.ps1` lays the instructional weeks onto consecutive calendar weeks
+`course due-dates` lays the instructional weeks onto consecutive calendar weeks
 starting from the term start and assigns due dates by this rule:
 
 1. **Each instructional week's items are due the MONDAY AFTER that week, at 23:59**
    (11:59 PM) — that is, the Monday that begins the next calendar week. (Both the
-   weekday and the time are overridable: `-DueWeekday`, `-DueTime`.)
+   weekday and the time are overridable: `--weekday`, `--time`.)
    - **Week-1 anchor:** Week 1's due day is the chosen weekday (default Monday) that
      is the FIRST such weekday MORE THAN 6 days after the start date, so Week 1
      always gets a full first week. This makes the schedule independent of the
@@ -118,9 +146,12 @@ starting from the term start and assigns due dates by this rule:
    resume the following week.
 3. **If a computed due-Monday is itself a holiday** (Labor Day, a Fall Break day),
    shift it forward to the next non-holiday weekday.
-4. **The LAST module (the final) is due on the finals-window end date at 23:59**, not
-   on a Monday — e.g. the full-term final lands on December 11.
+4. **The LAST module (the final) is due a week or more before grades are due, at 23:59**,
+   not on the weekly day. A course with a separate "Final Exam" module gets the final's date
+   on that module, and its last numbered week keeps its weekly date.
+5. **A week that lands on or after the final is flagged** in the table's note. The tool
+   doesn't move it; pick the date yourself.
 
 The exact weekly cadence this produces is a sane default, **not gospel** — the
 instructor approves the table before it is applied. Show the week-by-week table,
-get sign-off, then run `Set-DueDates.ps1` (dry-run first).
+get sign-off, then add `--apply` (without it, nothing is sent).

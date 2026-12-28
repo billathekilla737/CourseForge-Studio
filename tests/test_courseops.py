@@ -24,6 +24,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -217,6 +218,25 @@ class SchoolCalendar(unittest.TestCase):
     </table>
     """
 
+    def test_a_holiday_on_two_days_is_two_days(self):
+        from courseforge.courseops import schoolcal
+        for when, last in (("Monday-Tuesday, October 12-13, 2026", "2026-10-13"),
+                           ("Monday, October 12 - 13, 2026", "2026-10-13"),
+                           ("Friday, October 30 - November 2, 2026", "2026-11-02")):
+            page = ("<h3>Fall 2026 Academic Schedule</h3><table><tr><td>" + when
+                    + "</td><td>Fall Holiday</td></tr></table>")
+            days = [r["date"] for r in schoolcal.parse_calendar(page)]
+            self.assertIn(last, days, when)
+            self.assertGreater(len(days), 1)
+
+    def test_the_note_credits_where_the_dates_came_from(self):
+        from courseforge.courseops import schoolcal
+        app = mock.Mock()
+        app.store.root = Path(tempfile.mkdtemp())
+        with mock.patch.object(schoolcal, "fetch_calendar", return_value=self.PAGE):
+            self.assertIn("from the college", schoolcal.for_term(app, "Fall 2026")["note"])
+            self.assertIn("isn't on the college", schoolcal.for_term(app, "Summer 2027")["note"])
+
     def test_only_campus_breaks_come_off_the_college_page(self):
         from courseforge.courseops import schoolcal
         days = {(row["date"], row["name"]) for row in schoolcal.parse_calendar(self.PAGE)
@@ -272,6 +292,23 @@ class DueDateTest(unittest.TestCase):
         self.assertEqual(last["due_at"], F26_FINALS + "T23:59:00")
         self.assertIn("final", last["moved"])
 
+    def test_a_short_term_gets_its_own_deadline(self):
+        def final(start, weeks):
+            return cal.lookup(start, weeks=weeks)["final_due"]
+        self.assertEqual(final("2027-01-19", 15), "2027-04-23")   # online, grades due Apr 30
+        self.assertEqual(final("2027-01-13", 15), "2027-04-30")   # full term, May 7
+        self.assertEqual(final("2026-08-20", 8), "2026-10-09")
+        self.assertEqual(final("2026-08-24", 4), "2026-09-11")
+        self.assertEqual(final("2026-08-24", 15), "2026-11-20")   # Nov 27 is Thanksgiving
+        self.assertEqual(final("2026-11-02", 4), "", "no such term, so it has to be asked for")
+
+    def test_a_week_on_or_after_the_final_is_flagged(self):
+        rows = due_dates.compute("2027-01-13", 17, "2027-05-07", [], "Tuesday")
+        late = [r["week"] for r in rows if r["problem"]]
+        self.assertTrue(late)
+        for r in rows[:-1]:
+            self.assertEqual(bool(r["problem"]), r["due_date"] >= "2027-05-07")
+
     def test_every_week_appears_once_and_in_order(self):
         rows = self.table(F26_ONLINE)
         self.assertEqual([r["week"] for r in rows], list(range(1, 16)))
@@ -312,7 +349,124 @@ class DueDateTest(unittest.TestCase):
     def test_the_week_number_comes_out_of_the_module_name(self):
         self.assertEqual(due_dates.week_number("Week 7: Lighting"), 7)
         self.assertEqual(due_dates.week_number("WEEK12"), 12)
+        self.assertEqual(due_dates.week_number("Weeks 2-3: Sound"), 3)
+        self.assertTrue(due_dates.is_final_module("Final Exam"))
+        self.assertFalse(due_dates.is_final_module("Week 15: Final Exam"))
         self.assertIsNone(due_dates.week_number("Start Here"))
+
+
+class DatedContent(FakeContent):
+    """Canvas with dates: a PUT changes what the next read returns."""
+
+    lose_reply = ()
+
+    def course_detail(self, course_id, include=None):
+        return {"id": 101, "name": "Test course", "start_at": "2026-08-24T05:00:00Z"}
+
+    def _set(self, group, ident, fields):
+        row = next(x for x in self.state[group] if str(x["id"]) == str(ident))
+        unlock, due, lock = (fields.get(k, row.get(k)) for k in ("unlock_at", "due_at", "lock_at"))
+        if due and ((lock and lock < due) or (unlock and unlock > due)):
+            raise RuntimeError("400 due date out of range")
+        row.update(fields)
+        return dict(row)
+
+    def update_assignment_content(self, course_id, assignment_id, **fields):
+        self.writes.append(("assignment", str(assignment_id), fields))
+        got = self._set("assignments", assignment_id, fields)
+        if str(assignment_id) in self.lose_reply:
+            raise TimeoutError("no reply")
+        return got
+
+    def update_quiz_content(self, course_id, quiz_id, **fields):
+        self.writes.append(("quiz", str(quiz_id), fields))
+        return self._set("quizzes", quiz_id, fields)
+
+    def get(self, path, **params):
+        return dict(next(x for x in self.state["assignments"] if str(x["id"]) == path.split("/")[-1]))
+
+
+class DueDateWriteTest(unittest.TestCase):
+    TZ = "America/Chicago"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        items = lambda *pairs: [{"type": t, "content_id": i, "title": n} for t, i, n in pairs]
+        self.client = DatedContent(
+            modules=[
+                {"id": 1, "position": 1, "name": "Week 1", "items": items(
+                    ("Assignment", 11, "Project"), ("Discussion", 70, "Standup"), ("Quiz", 20, "Quiz 1"))},
+                {"id": 2, "position": 2, "name": "Weeks 2-3", "items": items(("Assignment", 13, "Pair work"))},
+                {"id": 3, "position": 3, "name": "Extra credit", "items": items(("Assignment", 14, "Bonus"))},
+                {"id": 4, "position": 4, "name": "Final Exam", "items": items(("Quiz", 21, "Final"))}],
+            assignments=[
+                {"id": 11, "name": "Project", "due_at": "2026-01-20T05:59:00Z", "published": True,
+                 "unlock_at": "2026-01-12T06:00:00Z", "lock_at": "2026-01-22T05:59:00Z", "has_overrides": True},
+                {"id": 12, "name": "Standup", "due_at": None, "published": True,
+                 "discussion_topic": {"id": 70}},
+                {"id": 13, "name": "Pair work", "due_at": None, "published": True},
+                {"id": 14, "name": "Bonus", "due_at": None, "published": True}],
+            quizzes=[
+                {"id": 20, "title": "Quiz 1", "due_at": None, "published": True},
+                {"id": 21, "title": "Final", "published": True, "due_at": "2026-05-02T04:59:00Z",
+                 "lock_at": "2026-05-02T04:59:00Z", "show_correct_answers_at": "2026-05-02T04:59:00Z"}])
+        self.app = FakeApp(self.client, self.tmp.name)
+
+    def plan(self, **over):
+        return due_dates.plan(self.app, 101, {"finals_end": "2026-09-18", **over}, self.TZ)
+
+    def apply(self, rows, seen=None):
+        return due_dates.apply(self.app, 101, rows, allowing_gate([] if seen is None else seen), tz_name=self.TZ)
+
+    def test_every_graded_item_is_dated_or_named_as_not_dated(self):
+        p = self.plan()
+        by = {r["module"]: r for r in p["rows"]}
+        self.assertEqual([x["name"] for x in by["Week 1"]["items"]], ["Project", "Standup", "Quiz 1"])
+        self.assertEqual(by["Weeks 2-3"]["due_local"][:10], "2026-09-14")
+        self.assertEqual(by["Final Exam"]["due_local"][:10], "2026-09-18")
+        self.assertIn("not dated", by["Extra credit"]["note"])
+        self.assertEqual(p["facts"]["weeks"], 4)
+        self.assertEqual(p["overridden"], ["Project"])
+
+    def test_the_closing_date_moves_with_the_due_date(self):
+        seen = []
+        out = self.apply(self.plan()["rows"], seen)
+        self.assertEqual(out["failed"], 0, out["results"])
+        project = self.client.state["assignments"][0]
+        self.assertEqual(project["due_at"], "2026-09-01T04:59:00Z")
+        self.assertEqual(project["lock_at"], "2026-09-03T04:59:00Z")   # 11:59 PM two days later, in CDT now
+        final = self.client.state["quizzes"][1]
+        self.assertEqual(final["due_at"], final["lock_at"])
+        self.assertEqual(final["due_at"], final["show_correct_answers_at"])
+        self.assertIn("Project has different dates for some", seen[0]["sentence"])
+
+    def test_roll_back_puts_back_everything_including_no_date(self):
+        import copy
+        from courseforge import ledger
+        before = copy.deepcopy([self.client.state["assignments"], self.client.state["quizzes"]])
+        self.client.lose_reply = ("13",)
+        out = self.apply(self.plan()["rows"])
+        self.assertEqual(out["failed"], 1)
+        self.client.lose_reply = ()
+        undo = ledger.read(self.app.course_dir(101))[0]["undo"]
+        self.apply(undo["body"]["rows"])
+        for was, now in zip(before[0] + before[1],
+                            self.client.state["assignments"] + self.client.state["quizzes"]):
+            self.assertEqual({k: now.get(k) for k in was}, was)
+
+    def test_a_date_changed_in_canvas_since_the_table_was_made_stops_the_write(self):
+        rows = self.plan()["rows"]
+        self.client.state["assignments"][0]["due_at"] = "2026-01-21T05:59:00Z"
+        with self.assertRaisesRegex(ValueError, "Project"):
+            self.apply(rows)
+        self.assertEqual(self.client.writes, [])
+
+    def test_a_new_start_date_brings_its_own_deadline(self):
+        self.client.state["modules"] = [{"id": 1, "name": "Week 8", "items": []}]
+        self.assertEqual(due_dates.plan(self.app, 101)["facts"]["finals_end"], "2026-10-09")
+        f = due_dates.plan(self.app, 101, {"start": "2026-10-19"})["facts"]
+        self.assertEqual(f["finals_end"], "2026-12-04")
 
 
 # =================================================================== import
@@ -370,6 +524,27 @@ class ImportGateTest(unittest.TestCase):
             plan["sentence"],
             "Copy 41 pages, 12 modules, 6 assignments from Last term into Test course. "
             "Nothing in Test course is deleted; publish state is not changed.")
+
+    def test_counts_that_failed_are_not_an_empty_course(self):
+        app = self.app({k: "error: 502" for k in export_import.COUNT_KINDS})
+        plan = export_import.import_plan(app, 101, source_course_id=555)
+        self.assertIn("could not be counted", plan["refusal"])
+
+    def test_a_published_destination_is_named_as_published(self):
+        app = self.app({k: 0 for k in export_import.COUNT_KINDS})
+        app.content.state["course"]["workflow_state"] = "available"
+        sentence = export_import.import_plan(app, 101, source_course_id=555)["sentence"]
+        self.assertIn("which is published", sentence)
+        self.assertIn("visible to students", sentence)
+
+    def test_a_failed_copy_says_the_shell_exists(self):
+        app = self.app({})
+        app.content.create_course = lambda acct, name, code: {"id": 888, "name": name}
+        app.content.start_course_copy = mock.Mock(side_effect=RuntimeError("Canvas said 500."))
+        with self.assertRaisesRegex(RuntimeError, "course 888"):
+            export_import.import_course(app, source_course_id=555, apply=True, ledger_course_id=555,
+                                        new_course={"name": "Next term", "account_id": 1},
+                                        gate=allowing_gate([]))
 
     def test_the_confirm_detail_says_what_each_count_becomes(self):
         app = self.app({"pages": 2, "modules": 0, "assignments": 0, "quizzes": 0,
@@ -441,6 +616,17 @@ class NavTest(unittest.TestCase):
         self.assertIn("show 1 tab", sentence)
         self.assertIn("Home > Announcements > Modules > Grades", sentence)
         self.assertIn("No content is changed", sentence)
+
+    def test_the_default_menu_is_the_one_in_the_course_rules(self):
+        tabs = [{"id": i, "label": i.title(), "position": n, "hidden": False} for n, i in enumerate(
+            ("home", "announcements", "assignments", "discussions", "grades", "people", "files",
+             "syllabus", "quizzes", "modules"), 1)]
+        tabs += [{"id": "context_external_tool_7", "label": "SmarterProctoring", "position": 11, "hidden": True},
+                 {"id": "context_external_tool_8", "label": "Cisco Webex", "position": 12, "hidden": True},
+                 {"id": "context_external_tool_9", "label": "Publisher", "position": 13, "hidden": False}]
+        self.assertEqual(nav.plan(tabs)["visible_after"], [
+            "Home", "Announcements", "Syllabus", "Modules", "Cisco Webex", "Discussions", "Grades",
+            "SmarterProctoring"])
 
     def test_nothing_is_written_when_the_person_says_no(self):
         with self.assertRaises(Refused):
@@ -540,6 +726,38 @@ class QuizBackupTest(unittest.TestCase):
         self.assertEqual(entry["points_copy"], entry["points_source"])
         self.assertEqual(entry["warnings"], [])
         self.assertTrue(entry["ok"])
+
+    def test_the_settings_that_hide_answers_are_copied(self):
+        self.client.state["quizzes"][0].update(show_correct_answers=False, one_time_results=True,
+                                               lock_at="2026-10-01T04:59:00Z")
+        quiz_backup.backup(self.app, 101, 77, allowing_gate([]))
+        made = self.client.created_quizzes[0]
+        self.assertIs(made["show_correct_answers"], False)
+        self.assertIs(made["one_time_results"], True)
+        self.assertEqual(made["lock_at"], "2026-10-01T04:59:00Z")
+
+    def test_what_a_copy_cannot_carry_is_said_before_and_after(self):
+        qs = self.client.state["questions"]["77"]
+        qs[0]["quiz_group_id"] = 5
+        qs[1]["question_type"] = "calculated_question"
+        seen = []
+        entry = quiz_backup.backup(self.app, 101, 77, allowing_gate(seen))
+        self.assertIn("Not copied: 1 question group", seen[0]["sentence"])
+        self.assertIn("formula question", seen[0]["sentence"])
+        self.assertFalse(entry["ok"])
+
+    def test_a_copy_with_a_different_answer_key_is_not_called_good(self):
+        real = self.client.create_quiz_question
+
+        def wrong(cid, qid, q):
+            out = real(cid, qid, q)
+            for a in out.get("answers") or []:
+                a.pop("answer_match_right", None)
+            return out
+        self.client.create_quiz_question = wrong
+        entry = quiz_backup.backup(self.app, 101, 77, allowing_gate([]))
+        self.assertFalse(entry["ok"])
+        self.assertIn("different points or answers", " ".join(entry["warnings"]))
 
     def test_a_quiz_with_no_questions_is_refused_before_anything_is_created(self):
         self.client.state["questions"]["77"] = []
@@ -696,6 +914,48 @@ class PageClient(FakeContent):
         rec["html_url"] = f"https://x/courses/{course_id}/pages/{slug}"
         self.writes.append(("page", slug, {"published": published, "chars": len(body or "")}))
         return dict(rec)
+
+
+class SloInventoryTest(unittest.TestCase):
+    def test_a_topic_a_student_started_is_left_out(self):
+        from courseforge.canvas_content import teaching_topics
+        topics = [{"id": 1, "title": "Standup", "assignment_id": 5, "author": {"id": 9}},
+                  {"id": 2, "title": "Ungraded, same author", "author": {"id": 9}},
+                  {"id": 3, "title": "In a module", "author": {"id": 12}},
+                  {"id": 4, "title": "Copied in", "author": {}},
+                  {"id": 5, "title": "My mine", "author": {"id": 7}},
+                  {"id": 6, "title": "Help, I'm stuck", "author": {"id": 40}}]
+        client = FakeContent()
+        client.get = lambda path, **kw: {"id": 7}
+        kept, left = teaching_topics(client, topics, [
+            {"items": [{"type": "Discussion", "content_id": 3}]}])
+        self.assertEqual([d["id"] for d in kept], [1, 2, 3, 4, 5])
+        self.assertEqual(left, 1)
+
+    def test_only_this_jobs_output_lands_in_its_log(self):
+        import threading
+        from courseforge.courseops import slo_framework as fw
+        lines, go, done = [], threading.Event(), threading.Event()
+
+        def other():
+            go.wait(5)
+            with open(os.devnull, "w") as nowhere, mock.patch("sys.stdout", nowhere):
+                pass
+            self.assertIsNone(getattr(fw.sink, "to", None))
+            done.set()
+
+        def cmd():
+            before = sys.stdout
+            go.set()
+            done.wait(5)
+            fw.print("mine")
+            self.assertIs(sys.stdout, before)
+            return 0
+        t = threading.Thread(target=other)
+        t.start()
+        slo._capture(cmd, log=lambda *a: lines.append(a[0]))
+        t.join()
+        self.assertEqual(lines, ["mine"])
 
 
 class SloReportTest(unittest.TestCase):

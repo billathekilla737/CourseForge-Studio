@@ -153,7 +153,16 @@ def cartridge_counts(path: Path | str) -> dict:
 # ------------------------------------------------------------------ import
 def _counts_summary(counts: dict, kinds=GATE_KINDS) -> str:
     parts = [f"{as_int(counts.get(k))} {k}" for k in kinds if as_int(counts.get(k)) > 0]
+    unknown = _uncounted(counts, kinds)
+    if unknown:
+        parts.append(f"{' and '.join(unknown)} that could not be counted")
     return ", ".join(parts) if parts else "nothing"
+
+
+def _uncounted(counts: dict, kinds=GATE_KINDS) -> list[str]:
+    """The kinds Canvas would not answer for. course_counts puts the error in
+    place of the number, and an error is not a zero."""
+    return [k for k in kinds if isinstance(counts.get(k), str) and not counts[k].isdigit()]
 
 
 def accounts(app) -> list[dict]:
@@ -210,14 +219,22 @@ def import_plan(app, dest_course_id=None, source_course_id=None, imscc: str | No
         log(f"counting what course {dest_course_id} already holds")
         dest_course = c.course_detail(dest_course_id) or {}
         dest_counts = c.course_counts(dest_course_id)
+        has_content = any(as_int(dest_counts.get(k)) > 0 for k in GATE_KINDS)
+        unknown = _uncounted(dest_counts)
         dest = {"new": False, "id": str(dest_course_id), "name": course_label(dest_course, dest_course_id),
                 "counts": dest_counts, "summary": _counts_summary(dest_counts),
-                "populated": any(as_int(dest_counts.get(k)) > 0 for k in GATE_KINDS),
+                "populated": has_content or bool(unknown),
                 "workflow_state": dest_course.get("workflow_state")}
 
     refusal = None
+    if source["mode"] == "course_copy" and len(_uncounted(source["counts"])) == len(GATE_KINDS):
+        refusal = (f"Canvas would not say what {source['name']} holds, so there is nothing to check "
+                   "this copy against. Try again in a minute.")
     if dest.get("populated") and not force:
-        refusal = (f"{dest['name']} already has {dest['summary']}. An import adds on top of what is "
+        refusal = (f"{dest['name']} has {dest['summary']}. Try again, or tick Add anyway "
+                   "to import without knowing what is there."
+                   if unknown and not has_content else
+                   f"{dest['name']} already has {dest['summary']}. An import adds on top of what is "
                    "there and can duplicate it. Tick Add anyway to import regardless.")
     if dest.get("needs_account"):
         refusal = refusal or "A new shell needs the account to create it in. Pick one from the list."
@@ -248,6 +265,10 @@ def confirm_sentence(source: dict, dest: dict) -> str:
         return (f"Create an unpublished course shell named {dest['name']}"
                 f"{' in account ' + str(dest['account_id']) if dest.get('account_id') else ''}, then "
                 f"{what[0].lower() + what[1:]} into it. The source is not changed; the new shell stays unpublished.")
+    if dest.get("workflow_state") == "available":
+        return (f"{what} into {dest['name']}, which is published. Anything published in the source is "
+                "visible to students as soon as it lands, with the due dates and announcements it had "
+                f"there. Nothing in {dest['name']} is deleted.")
     return (f"{what} into {dest['name']}. Nothing in {dest['name']} is deleted; "
             "publish state is not changed.")
 
@@ -293,8 +314,25 @@ def import_course(app, dest_course_id=None, source_course_id=None, imscc: str | 
             raise RuntimeError(f"Canvas did not return the new course: {created}")
         dest["id"] = str(dest_id)
         log(f"created unpublished shell {dest_id}: {created.get('name')}")
+        # On record before the copy starts: if that fails, the shell is still
+        # there, and trying again from the top would make a second one.
+        ledger.record(app.course_dir(ledger_course_id or dest_id), AREA,
+                      f"Created the empty, unpublished shell {dest['name']} (course {dest_id})",
+                      url=f"{app.cfg.base_url}/courses/{dest_id}", count=1, kind="shell")
+    try:
+        return _migrate(app, plan, dest_id, timeout_s, ledger_course_id, log)
+    except Exception as exc:
+        if not dest.get("new"):
+            raise
+        raise RuntimeError(
+            f"{exc} The shell {dest['name']} was created (course {dest_id}) before this went wrong. "
+            f"Don't make another: open Import and copy into course {dest_id}.") from exc
 
-    # -- the migration
+
+def _migrate(app, plan: dict, dest_id, timeout_s: int, ledger_course_id, log: Log) -> dict:
+    """The copy or the upload into a course that exists, watched to the end."""
+    c = app.content
+    source, dest = plan["source"], plan["destination"]
     if source["mode"] == "course_copy":
         mig = c.start_course_copy(dest_id, source["id"])
     else:
@@ -335,7 +373,7 @@ def import_course(app, dest_course_id=None, source_course_id=None, imscc: str | 
                   count=sum(as_int(actual.get(k)) - as_int(dest["counts"].get(k)) for k in GATE_KINDS),
                   kind="import")
     log(f"IMPORT COMPLETE -> course {dest_id}: {_counts_summary(actual)} now present. "
-        "Publish state was not touched.")
+        "Nothing was published or unpublished here.")
     return {**plan, "applied": True, "result": entry}
 
 

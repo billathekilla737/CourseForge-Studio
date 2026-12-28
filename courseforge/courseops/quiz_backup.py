@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import Counter
 
 from .. import ledger
-from ..canvas_content import ContentOps
+from ..canvas_content import ContentOps, compare_questions, question_key
 from .common import (AREA, Gate, Log, Refused, append_history, area_dir, course_label,
                      load_json, now_iso, plural, quiet_log)
 
@@ -23,7 +23,10 @@ TITLE_PREFIX = "BACKUP"
 NOTE = "<p><strong>Unpublished backup</strong> of the original quiz, kept for reference.</p>"
 COPIED_SETTINGS = ("quiz_type", "shuffle_answers", "allowed_attempts", "scoring_policy",
                    "one_question_at_a_time", "cant_go_back", "hide_results", "time_limit",
-                   "access_code", "ip_filter", "require_lockdown_browser")
+                   "access_code", "ip_filter", "require_lockdown_browser",
+                   "show_correct_answers", "show_correct_answers_at", "hide_correct_answers_at",
+                   "show_correct_answers_last_attempt", "one_time_results", "assignment_group_id",
+                   "unlock_at", "due_at", "lock_at")
 
 
 def backup_title(title: str | None, prefix: str = TITLE_PREFIX) -> str:
@@ -41,6 +44,19 @@ def backup_settings(src: dict, prefix: str = TITLE_PREFIX) -> dict:
         if key in ("access_code", "ip_filter") and not value:
             continue
         out[key] = value
+    return out
+
+
+def not_copied(src: dict, questions: list[dict]) -> list[str]:
+    """What a copy built question by question cannot carry, in words."""
+    out = []
+    groups = {q.get("quiz_group_id") for q in questions if q.get("quiz_group_id")}
+    if groups:
+        out.append(f"{plural(len(groups), 'question group')} (\"pick some of these\"): every question is "
+                   "copied, but the copy asks all of them")
+    calculated = sum(1 for q in questions if q.get("question_type") == "calculated_question")
+    if calculated:
+        out.append(f"the formulas and variables of {plural(calculated, 'formula question')}")
     return out
 
 
@@ -90,7 +106,7 @@ def plan(app, course_id, quiz_id) -> dict:
                        "questions": len(questions), "points": _points(questions),
                        "types": dict(types)},
             "target": backup_settings(src),
-            "questions": len(questions),
+            "questions": len(questions), "not_copied": not_copied(src, questions),
             "refusal": None if questions else "This quiz has no questions, so there is nothing to back up."}
 
 
@@ -110,10 +126,15 @@ def backup(app, course_id, quiz_id, gate: Gate, log: Log = quiet_log, prefix: st
     sentence = (f"Create an unpublished quiz named {settings['title']} in {label}, a copy of "
                 f"{src.get('title')} with its {plural(len(questions), 'question')} ({src_points:g} points) and "
                 "settings. The original is not changed. Students cannot see the copy.")
+    lost = not_copied(src, questions)
+    if lost:
+        sentence += (" Not copied: " + "; ".join(lost)
+                     + ". Export the course as well if you need those back.")
     detail = [{"label": "Questions", "from": str(len(questions)), "to": f"{len(questions)} copied"},
               {"label": "Published", "from": "yes" if src.get("published") else "no", "to": "no (the copy)"}]
     gate("courseops.quiz_backup", {"course_id": str(course_id), "quiz_id": str(quiz_id),
-                                   "questions": len(questions), "title": settings["title"]},
+                                   "questions": len(questions), "title": settings["title"],
+                                   "keys": [repr(question_key(q)) for q in questions]},
          sentence, detail)
 
     log(f"creating {settings['title']} (unpublished)")
@@ -140,6 +161,9 @@ def backup(app, course_id, quiz_id, gate: Gate, log: Log = quiet_log, prefix: st
     warnings = []
     if len(check) != len(questions):
         warnings.append(f"question count differs: copy has {len(check)}, source {len(questions)}")
+    elif not lost:
+        warnings.extend(compare_questions(questions, check))
+    warnings.extend("not copied: " + x for x in lost)
     if abs(copy_points - src_points) > 0.001:
         warnings.append(f"points differ: copy {copy_points:g}, source {src_points:g}")
     published = bool(new.get("published"))

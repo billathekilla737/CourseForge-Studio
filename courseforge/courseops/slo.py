@@ -24,7 +24,6 @@ catchable rather than plausible.
 """
 from __future__ import annotations
 
-import contextlib
 import io
 import re
 from pathlib import Path
@@ -32,6 +31,7 @@ from types import SimpleNamespace
 
 from .. import ledger, llm
 from ..style import HUMANIZE_RULES
+from ..canvas_content import teaching_topics
 from . import slo_framework as fw
 from .common import (AREA, Gate, Log, Refused, area_dir, course_label, load_json,
                      now_iso, plural, quiet_log, save_json, strip_html)
@@ -89,8 +89,11 @@ def _capture(fn, *args, log: Log = quiet_log) -> int:
     """Run one of the framework tool's cmd_* functions and send what it prints
     to the job log instead of the server's stdout."""
     buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
+    fw.sink.to = buf
+    try:
         code = fn(*args)
+    finally:
+        fw.sink.to = None
     for line in buf.getvalue().splitlines():
         if line.strip():
             log(line.rstrip())
@@ -217,7 +220,11 @@ def inventory(app, course_id, log: Log = quiet_log) -> dict:
             body=q.get("description"))
 
     log("reading the discussions", 2, 5)
-    for d in c.discussions(course_id):
+    modules_live = c.modules(course_id, include_items=True)
+    topics, left_out = teaching_topics(c, c.discussions(course_id), modules_live)
+    if left_out:
+        log(f"left out {plural(left_out, 'discussion')} that may have been started by a student")
+    for d in topics:
         assignment = d.get("assignment") or {}
         add("discussion", d.get("id"), d.get("title"),
             points=assignment.get("points_possible") or d.get("points_possible"),
@@ -235,7 +242,7 @@ def inventory(app, course_id, log: Log = quiet_log) -> dict:
 
     log("reading the modules", 4, 5)
     modules = []
-    for m in c.modules(course_id, include_items=True):
+    for m in modules_live:
         modules.append({
             "id": m.get("id"), "name": m.get("name"), "position": m.get("position"),
             "published": m.get("published"),

@@ -4,7 +4,7 @@
     python -m courseforge content drafts       --course ID
     python -m courseforge content place        --course ID --draft DRAFT_ID [--module-id N] [--position N] [--publish] [--group G] [--apply]
     python -m courseforge content push-pages   --course ID [--manifest F] [--root DIR] [--publish] [--apply]
-    python -m courseforge content push-project --course ID [--manifest F] [--root DIR] [--publish] [--skip-modules] [--rebuild-modules] [--apply]
+    python -m courseforge content push-project --course ID [--manifest F] [--root DIR] [--publish] [--skip-modules] [--rebuild-modules] [--overwrite] [--apply]
     python -m courseforge content rubrics      --course ID [--file F] [--apply]
     python -m courseforge content verify-slots --course ID [--manifest F] [--root DIR]
     python -m courseforge content check-style  FILE [--palette F]
@@ -66,6 +66,8 @@ def register(sub) -> None:
         if name == "push-project":
             pp.add_argument("--skip-modules", action="store_true")
             pp.add_argument("--rebuild-modules", action="store_true")
+            pp.add_argument("--overwrite", action="store_true",
+                            help="write over items with the same name that this tool did not make")
 
     r = v.add_parser("rubrics", help="create rubrics and attach them to assignments")
     r.add_argument("--course", required=True)
@@ -209,9 +211,15 @@ def run(args, cfg) -> int:
         if not cli.confirm_apply(sentence):
             print("Not applied.")
             return 3
+
+        def partial(made):
+            record["placing"] = made
+            build.save_draft(record)
         result = placemod.place(client, cfg.base_url, course_id, record, args.module_id, args.position,
                                 args.publish, args.group, log=lambda m, *a: print("  " + m),
-                                backup_dir=build.backups_dir)
+                                backup_dir=build.backups_dir, resume=record.get("placing"),
+                                on_partial=partial)
+        record.pop("placing", None)
         record["placed"] = result
         build.save_draft(record)
         from .. import ledger
@@ -228,6 +236,7 @@ def run(args, cfg) -> int:
         problems = mf.validate(manifest, root)
         for p in problems:
             print("  MANIFEST " + p)
+        manifest = mf.with_bodies(manifest, root)
         verify = verify_slots.verify(manifest, root, palette=check_style.brand_palette())
         st = statemod.load(build)
         publish = bool(args.publish)
@@ -240,7 +249,7 @@ def run(args, cfg) -> int:
             _print_rows(plan["modules"], [("action", 7), ("name", 48)])
         else:
             plan = push_project.plan(client, course_id, manifest, root, st, publish,
-                                     args.skip_modules, args.rebuild_modules)
+                                     args.skip_modules, args.rebuild_modules, args.overwrite)
             print(f"Items ({plan['counts']['create']} create, {plan['counts']['update']} update, "
                   f"{plan['counts']['skip']} skip), {'published' if publish else 'unpublished'}:")
             _print_rows(plan["rows"], [("action", 7), ("kind", 11), ("title", 48), ("reason", 30)])
@@ -270,7 +279,7 @@ def run(args, cfg) -> int:
         else:
             result = push_project.apply(client, course_id, manifest, root, st, publish, log,
                                         args.skip_modules, args.rebuild_modules, on_state=save,
-                                        backup_dir=build.backups_dir)
+                                        backup_dir=build.backups_dir, overwrite=args.overwrite)
         statemod.save(build, st)
         from .. import ledger
         ledger.record(_course_dir(cfg, course_id), "build",

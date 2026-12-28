@@ -89,6 +89,9 @@ def _palette_lines(brand: dict) -> str:
     ])
 
 
+POLICY_PLACEHOLDER = "[Paste the college's accommodation line and Section 504 paragraph here, word for word]"
+
+
 def system_prompt(brand: dict | None = None, look: str = "hybrid") -> str:
     brand = brand or load_brand()
     look = look if look in LOOKS else "hybrid"
@@ -150,10 +153,15 @@ Footer: <div style="margin-top: 18px; padding: 16px 18px; border-radius: 8px; ba
 PAGE SKELETONS BY KIND
 - page: hero, goal box, one card per section (each with a real h3), footer. Cover what the brief asks for; invent no facts.
 - study-guide: hero, "How to use this guide" box, one card per topic with the terms and the questions a student should be able to answer, a "Practice" card (&#9989;), footer.
-- syllabus: formal and plain, no emoji. Cards for course information, outcomes, materials, grading (label/value rows for the scale), policies, and a light card with the full nondiscrimination, Section 504, ADA and Title IX statement. Emails as underlined mailto links. If the brief does not supply an instructor name, section, or dates, leave a clearly marked placeholder in square brackets rather than inventing one.
+- syllabus: formal and plain, no emoji. Cards for course information, outcomes, materials, grading (label/value rows for the scale), policies, and a light card for the college's accommodation line and Section 504 paragraph. If the brief gives that wording, copy it word for word. If it doesn't, put exactly {POLICY_PLACEHOLDER} in the card and nothing else. Never write, summarize or add college policy yourself: no Title IX, no complaint or withdrawal rules, no description of how disability services works. Emails as underlined mailto links. If the brief does not supply an instructor name, section, or dates, leave a clearly marked placeholder in square brackets rather than inventing one.
 - assignment: hero, goal box, Requirements card, Deliverable card (what to submit and how), Grading card with label/value rows that sum to the points. Hints are not solutions: give skeletons and name the APIs, never a copy-and-paste answer.
 - discussion: hero, the prompt card, a "How to post" card (initial post, replies, length, due), a Grading card if points are given.
 - quiz: the html is the quiz description (hero, what it covers, rules such as time limit and attempts, footer). The questions go in the quiz field, never in the html. Multiple choice: four options with exactly one correct. True/false: two answers with exactly one correct. Short answer: one to three accepted answers, all marked correct. Essay: no answers. Question points must sum to the points asked for.
+
+COURSE RULES (this content is reused in other terms)
+- No calendar dates, semesters or years in lessons, assignments, discussions, quizzes or study guides. Write "Week 3" or "before class this week". Never write "due this week" or name a due date: Canvas shows it. Dates that belong to the subject are fine.
+- When a page teaches a hands-on skill, walk through it from start to finish: each step in order, with the menu, the shortcut or the value to type, and what the student should see when it works.
+- No time estimates in graded work ("this takes two hours"). A quiz's time limit is a rule and is fine.
 
 {HUMANIZE_RULES}
 

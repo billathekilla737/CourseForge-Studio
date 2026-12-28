@@ -22,19 +22,15 @@ and carry a current framework PDF plus, often, the prior version.
 ## The workflow
 
 ```
-scripts\Check-SLOAlignment.ps1 -Action Resolve   # course_code -> candidate program(s)
-scripts\Check-SLOAlignment.ps1 -Action Fetch     # framework PDF + SLOs + Canvas inventory
-   ... the AGENT writes alignment.json (the judgment step) ...
-scripts\Check-SLOAlignment.ps1 -Action Report    # validate, then render md + HTML
+course slo --course ID --step resolve    # course code -> candidate program(s)
+course slo --course ID --step fetch      # framework PDF, its outcomes, what the course holds
+course slo --course ID --step align      # Claude maps items to outcomes (the judgment step)
+course slo --course ID --step report     # check the map, then write the report
 ```
 
-Same two-phase gateway as the PPTX/DOCX/PDF remediators: scripts collect facts and check the
-result, the agent does the judging in between. `-Action Report` is **dry-run by default**;
-`-Apply` pushes the report as an **unpublished** Canvas page.
-
-`scripts/slo_framework_tool.py` does the mechanical work and can be driven directly:
-`index` (cache the program list), `resolve`, `fetch`, `slos` (PDF -> outcomes),
-`validate`, `report`.
+`course slo --course ID` runs all four. The report is a file on this computer; `--apply` also
+puts it in the course as an **unpublished** page. The check refuses a map that invents an
+outcome, leaves one out, or cites an item the course doesn't have.
 
 ## Writing alignment.json (the judgment step)
 
@@ -100,30 +96,8 @@ review, Canvas-safe HTML for pushing into the course.
   `/sites/default/files/<yyyy-mm>/`. Always resolve from the program page.
 - **A web-to-markdown fetch mangles these PDFs** into unusable text. Extract locally with
   PyMuPDF, which is what `slos` does.
-- **Colleges may run the prior-year framework through a transition semester.** Use `-UsePrior`
+- **Colleges may run the prior-year framework through a transition semester.** Use `--use-prior`
   to check the older version before reporting a gap against a course built to it.
-
-## Implementation notes (PowerShell traps found building this)
-
-Worth knowing before editing `Check-SLOAlignment.ps1` or writing similar code:
-
-- **`@(SomeFunction ...)` collapses an array return into ONE element.** Assigning first
-  (`$x = SomeFunction ...`) preserves all N. Wrapping the call directly gave a single-element
-  array holding the whole response, after which `$item.id` **silently member-enumerated** into
-  an array of every id, and the inventory reported 2 items instead of 45. Assign, then iterate.
-- **In `-like`, `?` is a single-character wildcard.** `$path -like '*?*'` is true for every
-  non-empty string, so a query-separator test built that way appended `&` to every URL and
-  produced 404s. Use `.Contains('?')`.
-- **A stray `Write-Output` inside a function becomes part of its return value.** Diagnostics
-  belong in `Write-Warning`/`Write-Verbose`, or they end up in the data.
-- **A local variable whose name matches a parameter collides case-insensitively.** `$course`
-  and a `[string]$Course` parameter are the same variable, so assigning the course object to it
-  coerced it to a string and blanked every field.
-- **`Out-File -Encoding utf8` writes a BOM in PS 5.1**, which Python's `utf-8` codec rejects.
-  Write with `[IO.File]::WriteAllText($p, $json, (New-Object Text.UTF8Encoding($false)))`, and
-  read tolerantly with `utf-8-sig`.
-- **Git Bash rewrites a leading-slash argument into a Windows path**, so `--slug /curriculum/x`
-  arrives as `C:/Program Files/Git/curriculum/x`. The tool normalizes any slug shape.
 
 ## Machine-readable program index
 

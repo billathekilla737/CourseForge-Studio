@@ -100,20 +100,20 @@ failure, 3 refused.
 | pdf | push | Upload the fixed PDFs over the originals | with --apply |
 | pdf | rollback | Put the backed-up originals back | with --apply |
 | content | draft | Draft a page, assignment, discussion, quiz or study guide into the workspace | no |
-| content | check-style | Check a draft against the style guide (one h2, headings in order, alt text, ASCII only, contrast) | no |
-| content | check-quiz | Check a quiz draft's questions and answers | no |
+| content | check-style | Check one HTML file against the style guide (one h2, headings in order, alt text, ASCII only, contrast) | no |
+| content | check-quiz | Check a JSON file of quiz questions and answers | no |
 | content | verify-slots | Prove each manifest file lands in the right module and position | no |
-| content | place | Create or update the drafted item in the course, in its module and position | with --apply |
+| content | place | Create the drafted item in the course, in its module and position | with --apply |
 | content | push-pages | Push a whole manifest of pages into modules | with --apply |
 | content | push-project | Push a project or capstone course (assignments plus graded discussions) | with --apply |
 | content | rubrics | Attach rubrics from a manifest | with --apply |
 | course | export | Ask Canvas to build a full course export and download it | creates an export object, changes no content |
 | course | import | Import a cartridge (.imscc) into this course or a new unpublished shell | with --apply |
-| course | clone | Copy another course's content into this one | with --apply |
+| course | clone | Copy this course into a new, unpublished shell | with --apply |
 | course | nav | Trim the left-hand navigation to the tabs the course uses | with --apply |
 | course | due-dates | Compute due dates from term facts and move them | with --apply |
 | course | quiz-backup | Copy a quiz before it is edited | with --apply |
-| course | slo | Compare the course against its program's Student Learning Outcomes | no (a report) |
+| course | slo | Compare the course against its program's Student Learning Outcomes | no; with --apply it adds the report as an unpublished page |
 
 `course export` is the one verb that touches Canvas without `--apply`: it
 creates an export object on the Canvas side but changes nothing a student can
@@ -147,13 +147,13 @@ palette and component rules are in `references/style-guide.md`.
 
 ### PowerPoint and Word files
 
-    docs list --course ID
-    docs fetch --course ID
-    docs describe --course ID            # alt text drafts; show them
-    docs push --course ID                # dry run
-    docs push --course ID --apply
+    docs list --course ID --kind pptx
+    docs fetch --course ID --kind pptx
+    docs describe --course ID --kind pptx            # alt text drafts; show them
+    docs push --course ID --kind pptx                # dry run
+    docs push --course ID --kind pptx --apply
 
-Show the list of files and the proposed alt text before uploading. Alt text
+`--kind docx` does Word files. Show the list of files and the proposed alt text before uploading. Alt text
 is at most about 110 characters, one phrase, empty for decorative pictures.
 
 ### PDFs
@@ -177,29 +177,34 @@ Ask what it is, which module, the position, points and assignment group, and
 published or unpublished. Then
 
     content draft --course ID --kind page --title "..." --module "..." --brief "..."
-    content check-style --course ID --draft <file>
-    content place --course ID --draft <file>          # dry run
-    content place --course ID --draft <file> --apply
+    content place --course ID --draft DRAFT_ID          # dry run
+    content place --course ID --draft DRAFT_ID --apply
 
-Show the draft before placing it. Prose follows `references/style-guide.md`
+`content draft` prints the draft's id and the style check, and `content drafts
+--course ID` lists the ids again. To check an HTML file that isn't a draft:
+`content check-style page.html`. Show the draft before placing it. Prose follows `references/style-guide.md`
 (one h2, then h3 sections, no skipped levels, real lists, descriptive alt).
 A whole module plan is a manifest: `content verify-slots`, then
 `content push-pages` (`references/conversion-spec.md`). Project and capstone
-courses: `references/project-course.md` and `content push-project`.
+courses: `references/project-course.md` and `content push-project`. If a push is
+refused because the course has modules or items the Studio didn't make, tell the
+person which ones it named and let them choose; don't add `--rebuild-modules` or
+`--overwrite` yourself.
 
 ### Back up, import, clone
 
-    course export --course ID --type common_cartridge
-    course import --course ID --file backup.imscc     # dry run, then --apply
-    course clone --course ID --from OTHER_ID          # dry run, then --apply
+    course export --course ID --type cartridge
+    course import --course ID --imscc backup.imscc    # dry run, then --apply
+    course import --course ID --from OTHER_ID         # another course into this one
+    course clone --course ID --name "New shell name"  # this course into a new shell
 
 An import into a course that already has content adds to it; the dry run
-says so. Clone into a new unpublished shell unless told otherwise.
+says so. If the destination is published, what lands is visible right away.
 
 ### Due dates, nav, quiz backup
 
     course due-dates --course ID --start 2026-08-17 --weeks 16   # dry run: the table
-    course due-dates --course ID ... --apply
+    course due-dates --course ID --start 2026-08-17 --weeks 16 --apply
     course nav --course ID                                        # dry run, then --apply
     course quiz-backup --course ID --quiz QUIZ_ID                 # dry run, then --apply
 
@@ -208,10 +213,12 @@ the verb cannot derive it asks for. Term details: `references/academic-calendar.
 
 ### SLO alignment
 
-    course slo --course ID --program "Networking"
+    course slo --course ID
+    course slo --course ID --program program-slug     # when the course code fits more than one
 
 A report: which assignments cover which outcomes and where the gaps are, with
-verdicts per outcome. No Canvas write. Method: `references/slo-alignment.md`.
+verdicts per outcome. Nothing is written to Canvas unless you add `--apply`, which
+puts the report in the course as an unpublished page. Method: `references/slo-alignment.md`.
 
 ## Gotchas that still bite
 

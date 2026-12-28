@@ -145,8 +145,9 @@ source covers; invent nothing. Exactly one `<h1>` = the Canvas page name (the he
 
 ## Syllabus pages — special handling
 Render formal and plain (no decorative emoji). Convert hour-breakdown / grading-scale /
-attendance tables to label/value rows (or real tables WITH scope). Put the full
-nondiscrimination / Section 504 / ADA / Title IX statement in a light card. Emails as
+attendance tables to label/value rows (or real tables WITH scope). Put the college's
+accommodation line and Section 504 paragraph in a light card, word for word; if you don't have
+the wording, leave a bracketed placeholder. Don't add other college policy. Emails as
 underlined `mailto:` links. **Omit internal instructor notes** — surface them to the user.
 
 ## Mobile

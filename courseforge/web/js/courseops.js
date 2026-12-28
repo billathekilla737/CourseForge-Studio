@@ -110,7 +110,7 @@
     { id: 'start', label: 'Term start', type: 'date', hint: 'The first day of class.' },
     { id: 'weeks', label: 'Instructional weeks', type: 'number', hint: 'Counting the week the final is due.' },
     { id: 'term', label: 'Term', type: 'text', hint: 'Fall 2026, and so on.' },
-    { id: 'finals_end', label: 'Finals end', type: 'date', hint: 'The last day of the finals window.' },
+    { id: 'finals_end', label: 'Final due', type: 'date', hint: 'The day the final is due, a week or more before grades are.' },
     { id: 'breaks', label: 'Days off', type: 'text', hint: '2026-09-07, 2026-11-23..2026-11-27' },
   ];
 
@@ -126,12 +126,13 @@
       + '</label>';
   }
 
-  /* The plan saved on disk paints at once; with none, it is computed. Either
-     way the Compute button re-reads the course. */
+  /* Always read the course again. A saved table can be weeks old, and Apply
+     on it would work from dates Canvas no longer has. What was typed in last
+     time is kept. */
   function renderDates(cid, host, state) {
     const plan = (state.dates && state.dates.plan) || null;
-    if (!plan || !plan.facts) return loadDatesPlan(cid, host);
-    paintDates(cid, host, plan, state);
+    const typed = (plan && plan.overrides) || {};
+    return loadDatesPlan(cid, host, Object.keys(typed).length ? typed : null);
   }
 
   function qs(obj) {
@@ -167,10 +168,13 @@
       return '<tr data-row="' + i + '">'
         + '<th scope="row">' + esc(r.week == null ? '-' : 'Week ' + r.week) + '<div class="toolsSub">'
         + esc(r.module || '') + '</div></th>'
-        + '<td>' + (live.length
-          ? live.map(it => '<div class="toolsItem">' + esc(it.name || it.id)
-            + ' ' + pillOf(it.kind, 'muted') + '</div>').join('')
-          : '<span class="toolsNone">no assignments or quizzes</span>') + '</td>'
+        + '<td>' + ((r.items || []).length
+          ? (r.items || []).filter(it => !it.skip || it.skip === 'not dated').map(it => '<div class="toolsItem">'
+            + esc(it.name || it.id) + ' ' + pillOf(it.discussion ? 'discussion' : it.kind, 'muted')
+            + (it.lock_at ? '<div class="toolsSub">closes ' + esc(when(it.lock_at)) + '</div>' : '')
+            + (it.has_overrides ? '<div class="toolsSub">some students have their own dates, which stay</div>' : '')
+            + '</div>').join('')
+          : '<span class="toolsNone">nothing graded</span>') + '</td>'
         + '<td>' + esc(same ? when(current[0]) : (current.length ? 'several dates' : 'no due date')) + '</td>'
         + '<td>' + (r.due_local
           ? '<input class="dtProposed" type="datetime-local" data-row="' + i + '" value="'
@@ -199,6 +203,8 @@
       + '<span class="toolsHint">Reads the modules. Nothing is written.</span></div>'
       + '</section>'
       + '<section class="toolsSection"><h3>The weeks</h3>'
+      + (plan.warnings || []).map(w => note('Check: ' + w + '.')).join('')
+      + (rows.length ? '<p class="toolsHint">Opening and closing dates move with the due date.</p>' : '')
       + (rows.length
         ? table('One row per module, with the date each week\'s work is due',
           ['Week', 'Assignments and quizzes', 'Due now', 'Proposed due', 'Note'], tableRows)
@@ -216,12 +222,18 @@
       + '</section>';
 
     $('#dtCompute').onclick = () => {
-      const overrides = {
-        start: val('dt_start'), weeks: val('dt_weeks'), term: val('dt_term'),
-        finals_end: val('dt_finals_end'), breaks: val('dt_breaks'),
-        weekday: val('dt_weekday'), time: val('dt_time'),
-      };
-      Object.keys(overrides).forEach(k => { if (overrides[k] === '') delete overrides[k]; });
+      // Send only what was typed. A box still showing the calendar's answer is
+      // looked up again, so a new start date brings its own deadline and breaks.
+      const typed = plan.overrides || {};
+      const shown = Object.assign({}, facts, { breaks: (facts.breaks || []).join(', ') });
+      const overrides = {};
+      ['start', 'weeks', 'term', 'finals_end', 'breaks', 'weekday', 'time'].forEach(k => {
+        const now = val('dt_' + k);
+        const changed = now !== String(shown[k] == null ? '' : shown[k]);
+        if (changed) overrides[k] = now;
+        else if (typed[k] != null && now !== '') overrides[k] = typed[k];
+      });
+      Object.keys(overrides).forEach(k => { if (overrides[k] === '' && k !== 'breaks') delete overrides[k]; });
       loadDatesPlan(cid, host, overrides);
     };
     const applyBtn = $('#dtApply');

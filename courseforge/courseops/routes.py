@@ -154,7 +154,7 @@ def state(req):
                   "weekdays": list(due_dates.WEEKDAYS),
                   "known_terms": cal.known_terms()},
         "nav": {"plan": nav_plan, "last_apply": nav_apply,
-                "default_keep": nav.keep_list(app.cfg)},
+                "default_keep": (nav_plan or {}).get("default_keep") or nav.keep_list(app.cfg)},
         "quiz_backups": {"rows": backups[:20], "count": len(backups),
                          "last": backups[0] if backups else None},
         "slo": slo_state_,

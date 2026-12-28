@@ -8,8 +8,8 @@ Rules kept from the script:
 - an update PUTs by the STORED slug and then trusts the `url` in the response,
   because editing a title regenerates the slug (Gotcha 7);
 - module items go as JSON through `add_module_item` (Gotcha 8);
-- the publish state defaults to unpublished and applies to every page and
-  module this run touches (Gotcha 10);
+- a new page or module is unpublished unless asked (Gotcha 10), and one that is
+  already there keeps the state it has unless `publish` is on;
 - nothing is written unless `apply` is called; `plan` is the dry run.
 
     plan = push_pages.plan(client, cid, manifest, root, state, publish=False)
@@ -20,7 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable
 
-from . import manifest as mf
+from . import manifest as mf, state as statemod
 from .common import quiet_log, same_text, visible_text
 
 
@@ -67,20 +67,24 @@ def plan(client, course_id, manifest: dict, root: Path, state: dict, publish: bo
                      "file": p.get("file") or ("inline" if p.get("html") is not None else "")})
     modules = []
     for name, pos in _module_names(manifest):
-        if name in (state.get("modules") or {}):
+        stored = (state.get("modules") or {}).get(name)
+        if stored and (module_error or stored in existing.values()):
             action = "reuse"
         elif name in existing:
             action = "reuse"
         else:
             action = "create"
         modules.append({"name": name, "position": pos, "action": action,
-                        "id": (state.get("modules") or {}).get(name) or existing.get(name)})
+                        "id": stored if action == "reuse" and stored in existing.values()
+                        else existing.get(name)})
     counts = {"create": sum(r["action"] == "create" for r in rows),
               "update": sum(r["action"] == "update" for r in rows),
               "skip": sum(r["action"] == "skip" for r in rows),
               "modules_new": sum(m["action"] == "create" for m in modules)}
+    how = ("published" if publish else
+           "new ones unpublished and the rest as they are" if counts["update"] else "unpublished")
     sentence = (f"Create {counts['create']} and update {counts['update']} page(s), "
-                f"{'published' if publish else 'unpublished'}, and place them in "
+                f"{how}, and place them in "
                 f"{len(modules)} module(s) ({counts['modules_new']} new). Existing module items "
                 "are not moved or removed.")
     return {"mode": "pages", "publish": publish, "pages": rows, "modules": modules,
@@ -102,18 +106,22 @@ def apply(client, course_id, manifest: dict, root: Path, state: dict, publish: b
     mismatches: list[str] = []
     placed: list[dict] = []
 
+    keep = True if publish else None       # never unpublish what is already live
     existing_modules: dict[str, int] = {}
     for m in client.modules(course_id):
         existing_modules[(m.get("name") or "").strip()] = m.get("id")
 
     def module_id(name: str, position) -> int:
-        if name in state["modules"]:
+        # A stored id is only good while that module is still in the course.
+        if state["modules"].get(name) in existing_modules.values():
             return state["modules"][name]
         if name in existing_modules:
             state["modules"][name] = existing_modules[name]
             return existing_modules[name]
         mod = client.create_module(course_id, name, position=position, published=publish)
         state["modules"][name] = mod["id"]
+        statemod.built(state, mod["id"])
+        save(state)
         existing_modules[name] = mod["id"]
         log(f"created module '{name}'")
         return mod["id"]
@@ -130,7 +138,7 @@ def apply(client, course_id, manifest: dict, root: Path, state: dict, publish: b
             continue
         known = state["pages"].get(key) or {}
         if known.get("url"):
-            resp = client.update_page(course_id, known["url"], body=body, title=title, published=publish)
+            resp = client.update_page(course_id, known["url"], body=body, title=title, published=keep)
             url = resp.get("url") or known["url"]
             page_id = resp.get("page_id") or known.get("page_id")
             updated += 1
@@ -141,6 +149,9 @@ def apply(client, course_id, manifest: dict, root: Path, state: dict, publish: b
             created += 1
             log(f"created page '{title}' (/{url})")
         state["pages"][key] = {"url": url, "page_id": page_id, "title": title}
+        # Before anything else can fail. A page that exists and is not on
+        # record is made again on the next try.
+        save(state)
 
         # Read back: Canvas answers 200 to writes it ignored.
         try:
@@ -154,7 +165,12 @@ def apply(client, course_id, manifest: dict, root: Path, state: dict, publish: b
 
         if p.get("module"):
             mid = module_id(p["module"], p.get("module_position"))
-            item_key = f"{mid}::{url}"
+            # By page id: a new title gives the page a new address, and keyed by
+            # address it was placed a second time.
+            item_key = f"{mid}::{page_id or url}"
+            for old in (f"{mid}::{known.get('url')}", f"{mid}::{url}"):
+                if old in state["items"]:
+                    state["items"].setdefault(item_key, state["items"][old])
             if item_key not in state["items"]:
                 item = {"type": "Page", "page_url": url, "title": title}
                 if p.get("position") is not None:

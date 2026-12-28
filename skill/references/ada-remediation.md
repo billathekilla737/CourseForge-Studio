@@ -70,8 +70,8 @@ the whole run of paragraphs into a single block. On a **clean-look** page drop t
 Gate every rewrite on the **visible text being byte-identical** before and after; these
 fixes are pure markup changes and should never alter a word.
 
-`scripts/Fix-BoldAsStructure.ps1` implements the triage — it reports and classifies by
-default, and each remedy is a separate opt-in switch.
+`a11y bold-structure` does the triage. It reports and classifies by default, and writes
+only with `--apply`.
 
 ## Two looks and the score trade-off (decide up front)
 - **RICH** (filled navy bands, colored callouts) looks best but raises Ally's *advisory* "use of color"
@@ -92,31 +92,25 @@ default, and each remedy is a separate opt-in switch.
   use **positional alt** ("Access Chapter 1 — slide graphic 5") — it clears the filename/missing flag
   fast and losslessly. Note to the instructor it's positional, not described.
 
-## Remediating an existing course — the SCRIPTED pipeline (use this, don't improvise)
-Three scripts ship the whole workflow (all in `scripts/`; validated end-to-end on MGCCC 2026-07):
+## Remediating an existing course (use the verbs, don't improvise)
 
-1. **Dump** — `Dump-CanvasContent.ps1 [-CourseId <id>] [-WorkDir <dir>]`
-   Downloads every body Ally scans (pages, assignment descriptions, discussion messages, quiz
-   descriptions, syllabus) + writes `manifest.json`. Strips the auto-injected theme `<link>/<script>`.
-   Skips quiz-/discussion-backed assignment SHELLS (their PUT 400s; the real body is on the quiz/topic).
-2. **Transform** — `python restyle_html.py transform <WorkDir> --look clean|hybrid|rich`
-   Deterministic (touches only `style=""` attrs + wraps unstructured bodies in hero+card; entity-encodes
-   non-ASCII). **DEFAULT = `clean`** = NO background fills -> **~0 Ally "use of color" flags**; navy lives
-   in headings + borders only. This is the right default for a compliance-driven job, because Ally flags
-   EVERY `background:` fill (even a white card or a light-blue callout) as "potential use of color", ~2-7
-   per page - enough to hold a course under 90%. `hybrid` (filled navy hero+footer) and `rich` (all
-   components filled) look more designed but reintroduce those flags; use them only for a *looks overhaul*
-   where the instructor accepts marking the advisories resolved in Ally. Prints the expected advisory count.
-   `python restyle_html.py scan <WorkDir>` reports the hard a11y issues (alt/headings/tables/links).
-   **Image alt text still needs the agent's eyes** — view course-hosted images (see above) and fix alt
-   in the styled files before verify.
-3. **Verify** — `python restyle_html.py verify <WorkDir>` (exit 0 required)
-   Proves per item: visible text byte-identical (styled) or verbatim-contained (wrapped), href/src sets
-   unchanged, headings preserved, no dark-on-navy, pure ASCII, missing-heading fixed.
-4. **Push** — `Push-CanvasRemediation.ps1 -WorkDir <dir> [-Apply]`
-   In-place body updates ONLY (never modules/publish state/titles). Dry-run default. Refuses without a
-   passing verify-report. Test-writes first item (403 = write-locked course, aborts clean). Live
-   re-verify fetches every item back. Quiz descriptions go as JSON (see gotchas).
+1. **Dump** with `a11y dump --course ID`. It downloads every body Ally scans (pages,
+   assignment descriptions, discussion messages, quiz descriptions, the syllabus) and strips
+   the theme tags Canvas adds. The assignment entry behind a quiz or a discussion is skipped,
+   because the real body is on the quiz or the topic.
+2. **Restyle** with `a11y restyle --course ID --look clean`. It only touches styling, wraps
+   bodies that have no structure, and encodes non-ASCII characters. `clean` is the default and
+   uses NO background fills, so Ally raises about zero "use of color" advisories. `hybrid` and
+   `rich` look more designed and bring those back, 2 to 7 a page, so use them when the
+   instructor would rather have the look and mark the advisories reviewed.
+   `a11y scan --course ID` lists the hard problems (alt, headings, tables, links).
+   **Image alt text still needs eyes on it.** View course-hosted images (see above) and fix the
+   alt before you verify.
+3. **Verify** with `a11y verify --course ID`. It proves, per item, that the visible text and
+   the links are the same, the headings survived, nothing is dark on navy, and the source is
+   plain ASCII. An item that fails is left out of the push.
+4. **Push** with `a11y push --course ID`, a dry run until you add `--apply`. It replaces bodies
+   in place and never changes modules, titles or publish state, then reads every item back.
 5. Have the instructor **re-scan in Ally**; advisory "use of color" items from fills are reviewed +
    marked resolved there (decorative navy).
 
@@ -126,7 +120,7 @@ Three scripts ship the whole workflow (all in `scripts/`; validated end-to-end o
   descriptions, a discussion). A border on an *inline* span fragments when the text wraps, so a sentence
   renders inside a thin box with ragged open edges, and it conveys emphasis by decoration alone — a screen
   reader announces nothing, so the emphasis does not exist for anyone not looking at it. Sweep them with
-  `scripts/Remove-BorderedBoxes.ps1`. **Do not blanket-strip every bordered element:** the `<div>` card
+  `a11y bordered-boxes`. **Do not blanket-strip every bordered element:** the `<div>` card
   component legitimately uses the same grey border (`border: 1px solid #d7dce3; border-top: 4px solid #E9A821`)
   and pills ring in gold — match **spans only**. And do not unwrap a span that carries other declarations
   (`font-size: 14pt; border: ...`) or you delete the sizing with the box; remove just the border declaration.
@@ -152,22 +146,16 @@ Three scripts ship the whole workflow (all in `scripts/`; validated end-to-end o
 - **Canvas keeps real `<table>`s** on API write (the "no layout table" rule is a house mobile preference,
   not a sanitizer limit). The sanitizer DOES strip styling `class=`, `box-shadow`, `<style>` (a Canvas
   file-link's own `class="instructure_file_link"` survives and is functional — keep it).
-- **PS 5.1:** read/write bodies as explicit UTF-8 (`[IO.File]::ReadAllText/WriteAllText` with
-  `UTF8Encoding($false)`) or you bake in mojibake; keep `.ps1` pure ASCII (em dashes break the parser);
-  pass array args with the call operator, not `-File … -X a,b,c`.
 
 ## Documents (PPTX / PDF / DOCX) — Ally scans these too
-- **`.pptx` (modern): FULLY AUTOMATED** via the two-phase gateway — no per-file human oversight.
-  `Remediate-CanvasPptx.ps1` + `remediate_pptx.py` (both in `scripts/`); requires `pip install python-pptx`.
-  1. `-Action List` → enumerate the course's decks. `-Action Fetch` → download each (original kept as
-     `original.pptx` backup) and auto-scan: extracts every image to `work\images\` + a `report.json`
-     of issues (missing/filename/over-long alt, untitled slides, headerless tables, low-contrast).
-  2. **Agent vision phase:** READ each extracted image, write `work\fixes.json` — concise alt (≤110
-     chars) per image key, `""` for decorative (sets the real PowerPoint decorative flag), and a title
-     per untitled slide. Slide context strings in the report help describe accurately.
-  3. `-Action Push` → applies fixes (`fixed.pptx`), re-verifies to 0 hard issues, then uploads over the
-     original (`on_duplicate=overwrite`, same name + folder, so **course links keep working**).
-     Dry-run by default; `-Apply` to upload.
+- **`.pptx` (modern):** the `docs` verbs do it.
+  1. `docs list --course ID --kind pptx`, then `docs fetch --course ID --kind pptx`, which keeps the original and scans
+     it: missing, filename or over-long alt, untitled slides, tables with no header row, low
+     contrast.
+  2. `docs describe --course ID --kind pptx` drafts the alt text (110 characters at most, empty for a
+     decorative picture) and the slide titles. Show them to the person.
+  3. `docs push --course ID --kind pptx` applies the fixes, checks again, and uploads over the original with
+     the same name in the same folder, so **course links keep working**. Dry run until `--apply`.
   - Untitled slides get the title placeholder filled, or a cloned/synthesized title positioned
     **off-canvas** — visuals unchanged, screen readers announce it (the Microsoft-documented technique).
   - **Contrast is REPORT-ONLY** (recoloring an instructor's design is their call) — surface the list.
@@ -181,27 +169,17 @@ Three scripts ship the whole workflow (all in `scripts/`; validated end-to-end o
     that changes the design, so offer it to the instructor; the alt-text pass is the non-invasive fix.
 - **`.ppt` (legacy):** `python-pptx` **cannot** read it; convert to `.pptx` first (PowerPoint/LibreOffice)
   — not headless-automatable here.
-- **`.docx`: FULLY AUTOMATED** via the same two-phase gateway — `Remediate-CanvasDocx.ps1` +
-  `remediate_docx.py` (needs `python-docx`). Scan finds missing/filename image alt, documents with no
-  real Heading styles (plus faux-bold heading CANDIDATES with paragraph indexes), and tables without a
-  repeating header row; the agent views extracted images and writes `fixes.json` (alt text; **opt-in**
-  paragraph→Heading promotions — they restyle the text, so never auto-apply; `table_headers`); Push
-  re-verifies to 0 issues and overwrite-uploads (original kept). Honest scope: alt + headings + table
-  header rows — not full document tagging.
-- **`.pdf` ACCESSIBILITY: use the FASTLANE** — `Fastlane-CanvasPdfs.ps1` + `pdf_fastlane.py`
-  (see `references/pdf-fastlane.md`) is the default fixer: parallel deterministic OCR text layers,
-  real basic tag trees + artifact marking, title/language metadata, font embedding (fail-soft),
-  annotation + figure alt — validated against **PDF/UA-1 via veraPDF**, every output independently
-  verified (text preserved, render pixel-stable) or queued instead of written. Measured: 43
-  blueprints ~19s → 43/43 UA-1 compliant; 220 mixed math PDFs ~66s → 159/220, rest censused.
-  Honest scope: BASIC structure (P/H1/Figure, stream order) — full semantic tagging (tables,
-  reading-order reflow) stays manual/model work via the fallback queue, and say so.
-  `Triage-CanvasPdfs.ps1` + `triage_pdf.py` remains the read-only census when the instructor only
-  wants to know which PDFs hurt the score.
-  **PDF TEXT is a different story:** wrong names / dates / contact info inside a PDF ARE fixable —
-  that's `Remediate-CanvasPdfText.ps1` + `pdf_text_tool.py` (a CONTENT tool, not an accessibility one;
-  it never adds tags). Don't conflate the two when reporting to the instructor.
-- **Batch across courses:** `Batch-Remediate.ps1` runs the whole HTML pipeline over `-CourseIds`
-  with one aggregate summary — dry-run first, always.
+- **`.docx`:** the same `docs` verbs with `--kind docx`. They find missing or filename alt, documents with no real
+  heading styles, and tables without a repeating header row. Turning a bold paragraph into a
+  heading changes how it looks, so it's offered and never applied by itself. Honest scope: alt,
+  headings and table header rows, not full document tagging.
+- **`.pdf`:** the `pdf` verbs (`references/pdf-fastlane.md`): text layers for scans, basic tags,
+  title and language, fonts, and alt for figures, each file checked before it is written or left
+  for a person. Honest scope: BASIC structure. Tables and reading order in a file that had no tags
+  stay manual work, so say so. `pdf list` is the read-only count when the instructor only wants to
+  know which PDFs hurt the score.
+  Wrong names, dates or contact details inside a PDF are a content fix, not an accessibility one.
+  The Studio's PDF screen can change words in many files; the instructor runs that there.
+- **Many courses at once:** `a11y batch`, dry run first, always.
 - **Publisher decks (Pearson/Cengage):** edits may revert on the consortium's next import — the
   instructor's **own** files are the durable win; do those first.

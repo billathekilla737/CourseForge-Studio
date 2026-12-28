@@ -116,7 +116,7 @@ see gotcha 3 — the totals correct themselves when the instructor publishes.
 ## 5. `POST /assignments/:id/duplicate` returns 400 for quiz-backed assignments
 
 Classic Quizzes cannot be duplicated through the assignment duplicate endpoint. To snapshot
-one, create a new quiz and re-POST every question. `scripts/Backup-CanvasQuiz.ps1` does this.
+one, create a new quiz and re-POST every question. `course quiz-backup` does this.
 
 ---
 
@@ -157,19 +157,12 @@ surface it to the instructor rather than setting it silently.
 
 ---
 
-## 8. canvas-pii-guard fails closed on URLs built from variables
+## 8. Content work can't reach student data, on purpose
 
-The guard inspects the literal command text. A URL assembled from a variable has no visible
-course id, so the fail-closed rule in step 4 of `Test-CanvasCallAllowed` denies it:
-
-```powershell
-# DENIED - the guard sees "/courses/$cid/pages", which does not match /courses/\d+
-Invoke-RestMethod -Uri "$base/courses/$cid/pages" -Headers $hdr
-```
-
-Two compliant options: write the id literally in ad-hoc commands, or put the loop in a
-`.ps1` and run the script (the documented script-file indirection). This is correct guard
-behavior, not a bug — but it surprises every agent once.
+The Studio's content verbs use a Canvas connection that refuses submissions, grades,
+rosters and quiz responses, whatever the URL looks like. A refusal that says "works on
+course content only" is that rule doing its job. Don't look for a way around it; tell the
+person which of the Studio's own screens has what they asked for.
 
 ---
 

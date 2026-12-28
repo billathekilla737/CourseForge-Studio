@@ -224,7 +224,8 @@ def install_plan(cfg=None) -> dict:
                      "package": verapdf_setup.RELEASE, "command": "",
                      "steps": VERAPDF_STEPS,
                      "into": str(verapdf_setup.default_dir())})
-    missing_py = [k for k in ("pymupdf", "pikepdf", "fonttools", "python_pptx", "python_docx")
+    missing_py = [k for k in ("pymupdf", "pikepdf", "fonttools", "python_pptx", "python_docx",
+                              "pypdf", "pillow")
                   if not found.get(k, {}).get("ok")]
     if missing_py:
         names = {"python_pptx": "python-pptx", "python_docx": "python-docx"}

@@ -464,7 +464,8 @@
         <label class="tick"><input type="checkbox" id="bdMfPublish"> Publish what it creates</label>
         ${summary.mode === 'project' ? `
         <label class="tick"><input type="checkbox" id="bdMfSkip"> Leave the modules alone</label>
-        <label class="tick"><input type="checkbox" id="bdMfRebuild"> Rebuild the modules</label>` : ''}
+        <label class="tick"><input type="checkbox" id="bdMfRebuild"> Rebuild the modules</label>
+        <label class="tick"><input type="checkbox" id="bdMfOver"> Write over items with the same name</label>` : ''}
         <span class="hint">The dry run reads the course and changes nothing.</span>
       </div>
       <div id="bdMfPlan"></div>`;
@@ -475,6 +476,7 @@
       apply, publish: $('#bdMfPublish').checked,
       skip_modules: !!($('#bdMfSkip') && $('#bdMfSkip').checked),
       rebuild_modules: !!($('#bdMfRebuild') && $('#bdMfRebuild').checked),
+      overwrite: !!($('#bdMfOver') && $('#bdMfOver').checked),
     });
     statStrip($('#bdMfStats'), [
       { label: 'Mode', value: summary.mode },
@@ -523,7 +525,9 @@
     const gate = plan.gate || {};
     const verify = plan.verify || {};
     host.innerHTML = `
-      ${gate.refused ? `<div class="callout bad"><b>The modules are not rebuilt.</b>
+      ${gate.refused && gate.over ? `<div class="callout bad"><b>Nothing would be pushed.</b>
+        ${esc(gate.sentence || '')}</div>`
+        : gate.refused ? `<div class="callout bad"><b>The modules are not rebuilt.</b>
         ${esc(gate.sentence || '')} Tick Leave the modules alone to push the content and keep the
         module list exactly as it is, or Rebuild the modules to replace it, then run the dry run
         again. Until one is ticked, nothing is pushed.</div>`

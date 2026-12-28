@@ -27,6 +27,13 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from ..canvas_content import NUMERIC_FIELDS
+
+
+def plural(n: int, one: str) -> str:
+    return f"{n} {one}{'' if n == 1 else 's'}"
+
+
 ALLOWED_TYPES = {
     "multiple_choice_question", "true_false_question", "short_answer_question",
     "essay_question", "multiple_answers_question", "fill_in_multiple_blanks_question",
@@ -34,6 +41,29 @@ ALLOWED_TYPES = {
 }
 NEEDS_ONE_CORRECT = {"multiple_choice_question", "true_false_question"}
 NO_ANSWERS = {"essay_question", "text_only_question"}
+# Every answer listed on these is an accepted one.
+ALL_ACCEPTED = {"short_answer_question", "fill_in_multiple_blanks_question", "matching_question",
+                "numerical_question"}
+BLANK_RE = re.compile(r"\[([A-Za-z0-9_-]+)\]")
+SYLLABUS_QUIZ_RE = re.compile(r"(?i)\bsyllabus\b.*\bquiz\b")
+
+
+def quiz_settings(title: str, spec: dict | None = None) -> dict:
+    """The two settings Canvas gets wrong for this program when nobody says:
+    it shows the right answers after the first try, and rule 16 gives one try
+    on everything but the syllabus quiz (rule 3)."""
+    spec = spec or {}
+    tries = spec.get("allowed_attempts")
+    if tries in (None, ""):
+        tries = -1 if SYLLABUS_QUIZ_RE.search(title or "") else 1
+    return {"show_correct_answers": bool(spec.get("show_correct_answers", False)),
+            "allowed_attempts": int(tries)}
+
+
+def settings_words(settings: dict) -> str:
+    n = settings["allowed_attempts"]
+    tries = "unlimited tries" if n < 0 else f"{n} {'try' if n == 1 else 'tries'}"
+    return f"{tries}, right answers {'shown' if settings['show_correct_answers'] else 'never shown'}"
 
 
 def normalize(q: dict) -> dict:
@@ -65,9 +95,67 @@ def normalize(q: dict) -> dict:
                     weight = 0.0
         else:
             atext, weight = str(a), 0.0
-        answers.append({"text": str(atext or ""), "weight": weight})
+        row = {"text": str(atext or ""), "weight": weight}
+        if isinstance(a, dict):
+            row.update(_key_fields(qtype, a))
+            if qtype in ALL_ACCEPTED and not any(k in a for k in ("correct", "weight", "answer_weight")):
+                row["weight"] = 100.0
+        answers.append(row)
     return {"name": q.get("name") or q.get("question_name") or "", "text": str(text),
             "type": qtype, "points": points, "answers": answers}
+
+
+def _key_fields(qtype: str, a: dict) -> dict:
+    """The parts of an answer that only these three types have, under one name
+    each. Without them Canvas keeps the question and has no key for it."""
+    out: dict = {}
+    if qtype == "fill_in_multiple_blanks_question":
+        blank = a.get("blank_id") or a.get("blank")
+        if blank:
+            out["blank_id"] = str(blank).strip("[] ")
+    elif qtype == "matching_question":
+        for name in ("left", "right"):
+            value = a.get(name, a.get("answer_match_" + name))
+            if value not in (None, ""):
+                out[name] = str(value)
+    elif qtype == "numerical_question":
+        for name, alias in NUMERIC_FIELDS.items():
+            try:
+                value = a.get(name, a.get(alias))
+                if value not in (None, ""):
+                    out[name] = float(value)
+            except (TypeError, ValueError):
+                pass
+        if not out:
+            try:                                    # {"text": "42", "correct": true}
+                out["exact"] = float(str(a.get("text", a.get("answer_text", ""))).replace(",", ""))
+            except ValueError:
+                pass
+        if "exact" in out:
+            out.setdefault("margin", 0.0)
+            out["kind"] = "exact_answer"
+        elif "start" in out and "end" in out:
+            out["kind"] = "range_answer"
+        elif "approximate" in out:
+            out.setdefault("precision", 2.0)
+            out["kind"] = "precision_answer"
+    return out
+
+
+def _write_answer(a: dict) -> dict:
+    out = {"answer_text": a["text"], "answer_weight": int(a["weight"])}
+    if a.get("blank_id"):
+        out["blank_id"] = a["blank_id"]
+    if "left" in a or "right" in a:
+        out["answer_match_left"], out["answer_match_right"] = a.get("left", ""), a.get("right", "")
+        out["answer_text"] = a["text"] or a.get("left", "")
+        out["answer_weight"] = 100
+    if a.get("kind"):
+        out["numerical_answer_type"] = a["kind"]
+        for name, alias in NUMERIC_FIELDS.items():
+            if name in a:
+                out[name] = out[alias] = a[name]
+    return out
 
 
 def to_write_shape(q: dict, index: int) -> dict:
@@ -77,8 +165,7 @@ def to_write_shape(q: dict, index: int) -> dict:
            "question_text": n["text"], "question_type": n["type"],
            "points_possible": n["points"]}
     if n["type"] not in NO_ANSWERS and n["answers"]:
-        out["answers"] = [{"answer_text": a["text"], "answer_weight": int(a["weight"])}
-                          for a in n["answers"]]
+        out["answers"] = [_write_answer(a) for a in n["answers"]]
     return out
 
 
@@ -115,7 +202,7 @@ def check(questions: list[dict], expect_count: int | None = None,
         answers = q["answers"]
         correct = [a for a in answers if a["weight"] > 0]
         blank = [a for a in answers if not a["text"].strip()]
-        if blank and q["type"] not in NO_ANSWERS:
+        if blank and q["type"] not in NO_ANSWERS | {"matching_question", "numerical_question"}:
             failed.append(f"{label}: {len(blank)} answer(s) with empty text")
         if q["type"] in NO_ANSWERS:
             if answers:
@@ -153,8 +240,27 @@ def check(questions: list[dict], expect_count: int | None = None,
                 warned.append(f"{label}: every answer is correct")
             else:
                 passed.append(f"{label}: {len(correct)} of {len(answers)} correct")
-        else:
-            passed.append(f"{label}: {q['type']} not checked beyond text and points")
+        elif q["type"] == "fill_in_multiple_blanks_question":
+            named = set(BLANK_RE.findall(plain))
+            keyed = {a.get("blank_id") for a in answers if a.get("blank_id")}
+            if any(not a.get("blank_id") for a in answers):
+                failed.append(f"{label}: every answer needs the blank it fills (\"blank\")")
+            elif not named or named != keyed:
+                off = ", ".join(sorted(named ^ keyed)) or "none in the text"
+                failed.append(f"{label}: the [blanks] in the text and the answers don't match ({off})")
+            else:
+                passed.append(f"{label}: {plural(len(named), 'blank')}, all with an answer")
+        elif q["type"] == "matching_question":
+            if len(answers) < 2 or any(not a.get("left") or not a.get("right") for a in answers):
+                failed.append(f"{label}: matching needs at least 2 pairs, each with a left and a right")
+            else:
+                passed.append(f"{label}: {len(answers)} pairs")
+        elif q["type"] == "numerical_question":
+            if not answers or any(not a.get("kind") for a in answers):
+                failed.append(f"{label}: a numeric answer needs an exact value (with a margin), "
+                              "a start and end, or a value and precision")
+            else:
+                passed.append(f"{label}: {plural(len(answers), 'numeric answer')}")
 
     dupes = [name for name, n in seen_names.items() if n > 1]
     if dupes:

@@ -1,5 +1,5 @@
 {
-  "_note": "The statements a syllabus is required to carry. Every college has its own list and its own wording, so this is data rather than code: edit it, or point syllabus_policies_path in config.json at your own copy. `any` is a list of regular expressions, matched case-insensitively against the syllabus text with the markup stripped. One match is enough.",
+  "_note": "The statements a syllabus is required to carry. Every college has its own list and its own wording, so this is data rather than code: edit it, or point syllabus_policies_path in config.json at your own copy. `any` is a list of regular expressions, matched case-insensitively against the syllabus text with the markup stripped. One match is enough. A row with `optional` set to true is shown but never counted as missing.",
   "_source": "Defaults drawn from what is commonly required at a US community college: ADA/504, academic integrity, attendance, Title IX. Check them against your own catalogue before relying on this for a report.",
   "policies": [
     {
@@ -37,6 +37,7 @@
     },
     {
       "id": "titleix",
+      "optional": true,
       "label": "Title IX / sexual harassment",
       "why": "Instructors are usually mandatory reporters, and the syllabus is where students are told that.",
       "any": [

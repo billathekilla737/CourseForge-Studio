@@ -310,13 +310,17 @@ def cmd_folders(cfg: Config, apply: bool = False, undo: bool = False) -> int:
     if undo:
         out = fm.undo(root)
         print(f"Put back {out['undone']} rename(s).")
-        return 0
+        for move in out["blocked"][:10]:
+            print(f"  NOT put back: {move['to']}\n    something is open in it, or {move['from']} exists again")
+        if out["blocked"]:
+            print(f"{len(out['blocked'])} still to do. Clear those and run --undo again.")
+        return 1 if out["blocked"] else 0
     plan = fm.plan(root)
     print(fm.summary(plan))
     if not apply:
         print("\nNothing was changed. Run again with --apply to make these renames.")
         return 0
-    if plan["too_long"]:
+    if plan["too_long"] or plan["doubles"]:
         return 1
     out = fm.apply(root, plan)
     print(f"\nRenamed {out['moved']} item(s). Undo log: {out['log']}")

@@ -5,8 +5,10 @@ and changes nothing (gotcha: JSON only), so every write goes through
 `update_tab`, which sends JSON, and the nav is read back afterwards.
 
 The keep-list is `nav_keep` in config.json when present, otherwise the
-school's default below. LTI tab ids that do not exist in this course are
-dropped from the plan rather than written (Canvas would 404). Home cannot be
+school's default below (rule 20 in docs/COURSE-RULES.md). An outside tool is
+named by its label, "label:webex", because its id changes from one Canvas
+account to the next; a plain tab id works too. Anything this course does not
+have is dropped from the plan rather than written (Canvas would 404). Home cannot be
 hidden and Settings is teacher-only, so both are left alone.
 """
 from __future__ import annotations
@@ -18,8 +20,7 @@ from .common import AREA, Gate, Log, area_dir, course_label, load_json, now_iso,
 
 DEFAULT_KEEP = [
     "home", "announcements", "syllabus", "modules",
-    "context_external_tool_382357", "discussions", "grades", "people", "files",
-    "context_external_tool_221916", "context_external_tool_342011",
+    "label:webex", "discussions", "grades", "label:smarterproctoring",
 ]
 LEAVE_ALONE = ("settings",)
 PLAN_FILE = "nav/plan.json"
@@ -42,6 +43,22 @@ def keep_list(cfg) -> list[str]:
     return [str(k) for k in keep] if keep else list(DEFAULT_KEEP)
 
 
+def _resolve(keep: list[str], tabs: list[dict]) -> list[str]:
+    """Turn each "label:..." entry into the tab id it means in this course.
+    One that matches nothing is left as it is, and is reported as dropped."""
+    def squash(text) -> str:
+        return "".join(ch for ch in str(text or "").lower() if ch.isalnum())
+    out: list[str] = []
+    for entry in keep:
+        if entry.lower().startswith("label:"):
+            want = squash(entry[6:])
+            hits = [str(t.get("id")) for t in tabs if want and want in squash(t.get("label"))]
+            out.extend(h for h in (hits or [entry]) if h not in out)
+        elif entry not in out:
+            out.append(entry)
+    return out
+
+
 def check_base_url(cfg, base_url: str | None) -> None:
     """The token is only ever sent to the connected Canvas site."""
     if not base_url:
@@ -58,6 +75,7 @@ def plan(tabs: list[dict], keep: list[str] | None = None) -> dict:
     keep = [str(k) for k in (keep or DEFAULT_KEEP)]
     if "home" not in keep:
         keep = ["home"] + keep
+    keep = _resolve(keep, tabs)
     ids = {str(t.get("id")) for t in tabs}
     dropped = [k for k in keep if k not in ids]
     effective = [k for k in keep if k in ids]
@@ -106,7 +124,7 @@ def read_plan(app, course_id, keep: list[str] | None = None) -> dict:
     tabs = app.content.tabs(course_id)
     out = plan(tabs, keep or keep_list(app.cfg))
     out["course_id"] = str(course_id)
-    out["default_keep"] = keep_list(app.cfg)
+    out["default_keep"] = _resolve(keep_list(app.cfg), tabs)
     out["computed_at"] = now_iso()
     save_json(area_dir(app, course_id) / PLAN_FILE, out)
     return out

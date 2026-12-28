@@ -11,11 +11,13 @@ per course at data/<cid>/build/state.json.
       "items":       {"<module_id>::<page_url>": item_id},
       "assignments": {key: id}, "discussions": {key: id}, "quizzes": {key: id},
       "module_order": [names in the last rebuild],
-      "built_modules": true when a project push rebuilt the modules
+      "built_modules": true when a project push rebuilt the modules,
+      "built_module_ids": [ids of modules this tool created]
     }
 
-`owns(course_id)` is the module-wipe gate's evidence: only a state file that
-names THIS course and records a module build counts.
+`owns(state, course_id, modules)` is the module-wipe gate's evidence: every
+module in the course now has to be one this tool created. A module it only put
+a page into, or one added by hand since, is the instructor's.
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ from .paths import BuildDir
 def empty(course_id) -> dict:
     return {"course_id": str(course_id), "pages": {}, "modules": {}, "items": {},
             "assignments": {}, "discussions": {}, "quizzes": {}, "module_order": [],
-            "built_modules": False, "updated_at": None}
+            "built_modules": False, "built_module_ids": [], "updated_at": None}
 
 
 def load(build: BuildDir) -> dict:
@@ -42,6 +44,11 @@ def load(build: BuildDir) -> dict:
     for key in state:
         if key in raw and raw[key] is not None:
             state[key] = raw[key]
+    if "built_module_ids" not in raw and state["built_modules"]:
+        # Before the ids were kept. `module_order` holds only what a rebuild
+        # created; `modules` also holds ones a pages push borrowed.
+        state["built_module_ids"] = [str(state["modules"][n]) for n in state["module_order"]
+                                     if n in state["modules"]]
     # Pages written by the legacy script are {url, page_id, title} already; a
     # project state kept only the slug. Normalise to the dict form.
     for k, v in list(state["pages"].items()):
@@ -59,10 +66,17 @@ def save(build: BuildDir, state: dict) -> Path:
     return path
 
 
-def owns(state: dict | None, course_id) -> bool:
-    """True when this tool built the modules of `course_id` (the wipe gate)."""
+def built(state: dict, module_id) -> None:
+    ids = state.setdefault("built_module_ids", [])
+    if str(module_id) not in ids:
+        ids.append(str(module_id))
+
+
+def owns(state: dict | None, course_id, modules: list[dict]) -> bool:
+    """True when this tool created every module `course_id` has (the wipe gate)."""
     if not isinstance(state, dict):
         return False
     if str(state.get("course_id") or "") != str(course_id):
         return False
-    return bool(state.get("built_modules") or state.get("modules") or state.get("module_order"))
+    ours = {str(i) for i in state.get("built_module_ids") or []}
+    return bool(ours) and all(str(m.get("id")) in ours for m in modules)

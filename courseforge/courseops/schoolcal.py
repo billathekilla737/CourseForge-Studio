@@ -23,10 +23,15 @@ _MONTHS = {
     "july": 7, "august": 8, "september": 9, "october": 10, "november": 11,
     "december": 12,
 }
+_WEEKDAY = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)"
+_MONTH = (r"(January|February|March|April|May|June|July|August|September|"
+          r"October|November|December)")
+# "Monday, October 12, 2026", and the spellings of a stretch of days:
+# "Monday-Tuesday, October 12-13, 2026" and "Friday, October 30 - November 2, 2026".
 _DATE = re.compile(
-    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+"
-    r"(January|February|March|April|May|June|July|August|September|"
-    r"October|November|December)\s+(\d{1,2})(?:\s*-\s*\d{1,2})?,?\s+(\d{4})",
+    _WEEKDAY + r"(?:\s*[-\u2013\u2014&]\s*" + _WEEKDAY + r")?,?\s+" + _MONTH
+    + r"\s+(\d{1,2})(?:\s*[-\u2013\u2014&]\s*(?:" + _WEEKDAY + r",?\s+)?(?:" + _MONTH
+    + r"\s+)?(\d{1,2}))?,?\s+(\d{4})",
     re.I,
 )
 _HEAD = re.compile(
@@ -95,17 +100,19 @@ class _Rows(HTMLParser):
         self._flush_table()
 
 
-def _day(text: str) -> date | None:
+def _days(text: str) -> tuple[date, date] | None:
+    """The first and last day a row names. Most rows name one."""
     match = _DATE.search(text or "")
     if not match:
         return None
-    month = _MONTHS.get(match.group(1).lower())
-    if not month:
-        return None
+    month, day, month2, day2, year = match.groups()
     try:
-        return date(int(match.group(3)), month, int(match.group(2)))
+        first = date(int(year), _MONTHS[month.lower()], int(day))
+        last = date(int(year), _MONTHS[(month2 or month).lower()], int(day2)) if day2 else first
     except ValueError:
         return None
+    # A stretch longer than three weeks is a misread, not a break.
+    return (first, last) if 0 <= (last - first).days <= 21 else (first, first)
 
 
 def _kind(subject: str) -> str:
@@ -153,12 +160,15 @@ def parse_calendar(html: str) -> list[dict]:
             kind = _kind(subject)
             if not kind:
                 continue
-            day = _day(when)
-            if not day:
+            span = _days(when)
+            if not span:
                 continue
+            day, day_last = span
             name = _name(subject)
             if kind == "day":
-                found[(term, day.isoformat())] = name
+                while day <= day_last:
+                    found[(term, day.isoformat())] = name
+                    day += timedelta(days=1)
             elif kind == "begin":
                 open_ranges.append((name, day))
             else:
@@ -173,6 +183,7 @@ def parse_calendar(html: str) -> list[dict]:
                     found[(term, day.isoformat())] = name
                     continue
                 open_name, start = open_ranges.pop(slot)
+                day = day_last
                 cursor = start
                 last = day if day >= start else start
                 if day < start:
@@ -259,7 +270,10 @@ def for_term(app, term: str) -> dict:
     if not picked:
         picked = _from_knowledge(wanted)
         used_knowledge = bool(picked)
-    if live:
+    if live and used_knowledge:
+        note = (f"{wanted} isn't on the college calendar page. "
+                "These breaks are the saved copy on this computer.")
+    elif live and picked:
         note = "Campus breaks are from the college academic calendar."
     elif used_knowledge:
         note = "The college site did not answer. These breaks are the saved copy on this computer."

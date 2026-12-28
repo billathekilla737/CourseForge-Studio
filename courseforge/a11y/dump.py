@@ -17,6 +17,7 @@ import re
 import shutil
 from pathlib import Path
 
+from ..canvas_content import teaching_topics
 from . import restyle
 from .workdir import (kind_label, load_manifest, now_iso, save_listing,
                       save_manifest, strip_theme, write_text)
@@ -60,7 +61,9 @@ def list_items(client, course_id, wd, log=None) -> dict:
                      "title": a.get("name"), "url": a.get("html_url"),
                      "published": a.get("published"), "updated_at": a.get("updated_at"),
                      "chars": len(a.get("description") or "")})
-    for d in client.discussions(course_id):
+    topics, _ = teaching_topics(client, client.discussions(course_id),
+                                lambda: client.modules(course_id, include_items=True))
+    for d in topics:
         rows.append({"kind": "discussion", "id": d["id"], "key": "discussion_%s" % d["id"],
                      "title": d.get("title"), "url": d.get("html_url"),
                      "published": d.get("published"), "updated_at": d.get("last_reply_at"),

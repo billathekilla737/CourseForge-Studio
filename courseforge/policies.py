@@ -42,7 +42,8 @@ def load(cfg=None) -> list[dict]:
     for row in (raw.get("policies") or []):
         if row.get("id") and row.get("any"):
             out.append({"id": str(row["id"]), "label": row.get("label") or row["id"],
-                        "why": row.get("why") or "", "any": list(row["any"])})
+                        "why": row.get("why") or "", "any": list(row["any"]),
+                        "optional": bool(row.get("optional"))})
     return out
 
 
@@ -72,11 +73,14 @@ def check_body(body: str, policies: list[dict] | None = None, cfg=None) -> dict:
                 break
         rows.append({"id": policy["id"], "label": policy["label"],
                      "why": policy["why"], "present": bool(found),
-                     "matched": found or "", "excerpt": excerpt})
-    missing = [r for r in rows if not r["present"]]
+                     "matched": found or "", "excerpt": excerpt,
+                     "optional": bool(policy.get("optional"))})
+    # An optional row is shown and never counted against the syllabus.
+    required = [r for r in rows if not r["optional"]]
+    missing = [r for r in required if not r["present"]]
     return {
-        "checked": len(rows),
-        "present": len(rows) - len(missing),
+        "checked": len(required),
+        "present": len(required) - len(missing),
         "missing": [r["label"] for r in missing],
         "rows": rows,
         "empty": not text,
@@ -134,7 +138,9 @@ def check_many(app, course_ids: list, cfg=None, log=lambda *_a, **_k: None) -> d
                                if x["id"] == policy["id"]), True)]
         by_policy.append({"id": policy["id"], "label": policy["label"],
                           "why": policy["why"],
-                          "missing_in": misses, "missing": len(misses),
+                          "missing_in": misses,
+                          # Shown in the table; never the headline "most often missing".
+                          "missing": 0 if policy.get("optional") else len(misses),
                           "present": len(with_syllabus) - len(misses)})
     clean = [r for r in rows if not r["missing"] and not r["empty"]]
     return {

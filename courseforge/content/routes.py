@@ -280,7 +280,9 @@ def place(req):
             except Exception:  # noqa: BLE001
                 mname = ""
         sentence = placemod.sentence(record, mname if module_id else None, position, publish, name)
-        digest = hashlib.sha256((record.get("html") or "").encode("utf-8")).hexdigest()[:16]
+        # The whole draft: a changed question or point total is as much a
+        # different thing to approve as a changed page.
+        digest = mf.digest({k: record.get(k) for k in ("kind", "title", "html", "quiz", "assignment")})
         app._gate("build.place",
                   {"course_id": str(cid), "draft": did, "module_id": module_id, "position": position,
                    "publish": publish, "group": group, "html": digest, "title": record.get("title")},
@@ -288,8 +290,14 @@ def place(req):
                   detail=_detail([{"label": record.get("title") or "", "from": record.get("kind"),
                                    "to": publish_word(publish)}]),
                   what="placing content in the course")
+
+        def partial(made):
+            record["placing"] = made
+            build.save_draft(record)
         result = placemod.place(client, app.cfg.base_url, cid, record, module_id, position, publish,
-                                group, log, backup_dir=build.backups_dir)
+                                group, log, backup_dir=build.backups_dir,
+                                resume=record.get("placing"), on_partial=partial)
+        record.pop("placing", None)
         record["placed"] = result
         record["publish"] = publish
         record["module_id"] = module_id
@@ -360,12 +368,16 @@ def manifest_push(req):
     publish = bool(body.get("publish", False))
     rebuild = bool(body.get("rebuild_modules", False))
     skip_modules = bool(body.get("skip_modules", False))
+    overwrite = bool(body.get("overwrite", False))
     do_apply = bool(body.get("apply", False))
     token = req.confirm
     root = mf.resolve_root(manifest, build.root)
     problems = mf.validate(manifest, root)
     if problems and do_apply:
         raise HTTPError(400, "The manifest has problems: " + " ".join(problems[:3]))
+    # Every body is read once, here. The confirmation is tied to that text and
+    # that text is what goes out, whatever happens to the files meanwhile.
+    manifest = mf.with_bodies(manifest, root)
 
     def job(log):
         client = app.content
@@ -376,7 +388,8 @@ def manifest_push(req):
         if mode == "pages":
             plan = push_pages.plan(client, cid, manifest, root, st, publish)
         else:
-            plan = push_project.plan(client, cid, manifest, root, st, publish, skip_modules, rebuild)
+            plan = push_project.plan(client, cid, manifest, root, st, publish, skip_modules, rebuild,
+                                     overwrite)
         plan["problems"] = problems
         plan["verify"] = {"ok": verify["ok"], "summary": verify["summary"],
                           "failing": [r for r in verify["rows"] if r["state"] != "ok"][:40],
@@ -388,15 +401,20 @@ def manifest_push(req):
         if not verify["ok"]:
             raise ValueError("Verify fails, so nothing was pushed: " + verify["summary"])
         if mode == "project" and (plan.get("gate") or {}).get("refused"):
-            raise push_project.ModuleWipeRefused(plan["gate"]["sentence"])
+            raise (push_project.OverwriteRefused if plan["gate"].get("over")
+                   else push_project.ModuleWipeRefused)(plan["gate"]["sentence"])
         name = plan["course_name"]
         sentence = plan["sentence"].rstrip(".") + f" in {name}."
         rows = plan.get("pages") if mode == "pages" else plan.get("rows")
         detail = _detail([{"label": r.get("title") or r.get("key") or "", "from": r.get("action"),
-                           "to": publish_word(publish)} for r in (rows or []) if r.get("action") != "skip"])
+                           "to": (r.get("reason") if r.get("deletes") else
+                                  "as it is" if r.get("action") == "update" and not publish
+                                  else publish_word(publish))}
+                          for r in (rows or []) if r.get("action") != "skip"])
         app._gate("build.push",
                   {"course_id": str(cid), "mode": mode, "publish": publish, "rebuild_modules": rebuild,
-                   "skip_modules": skip_modules, "keys": plan.get("keys") or []},
+                   "skip_modules": skip_modules, "overwrite": overwrite,
+                   "keys": plan.get("keys") or [], "content": mf.digest(manifest)},
                   sentence, token, detail=detail, what="pushing course content")
 
         def save_state(s):
@@ -409,7 +427,8 @@ def manifest_push(req):
                           url=course_url(app.cfg.base_url, cid, "/modules"), count=result["count"], kind="push")
         else:
             result = push_project.apply(client, cid, manifest, root, st, publish, log, skip_modules,
-                                        rebuild, on_state=save_state, backup_dir=build.backups_dir)
+                                        rebuild, on_state=save_state, backup_dir=build.backups_dir,
+                                        overwrite=overwrite)
             ledger.record(app.course_dir(cid), AREA,
                           f"Pushed the project manifest: {len(result['pages'])} page(s), "
                           f"{len(result['assignments'])} assignment(s), {len(result['discussions'])} "

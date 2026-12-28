@@ -76,7 +76,7 @@ def register(sub) -> None:
     d.add_argument("--start", help="term start, yyyy-mm-dd")
     d.add_argument("--weeks", type=int, help="instructional weeks")
     d.add_argument("--term", help="term name, e.g. Fall 2026")
-    d.add_argument("--finals-end", dest="finals_end", help="last day of finals, yyyy-mm-dd")
+    d.add_argument("--finals-end", dest="finals_end", help="the day the final is due, yyyy-mm-dd")
     d.add_argument("--breaks", help="days off: '2026-09-07,2026-11-23..2026-11-27'")
     d.add_argument("--weekday", choices=list(due_dates.WEEKDAYS), help="due weekday (default Monday)")
     d.add_argument("--time", help="due time, hh:mm (default 23:59)")
@@ -298,6 +298,11 @@ def _dates(ctx, cfg, cid, args) -> int:
         return 2
     print()
     print(due_dates.table_text(plan["rows"]))
+    for line in plan.get("warnings") or []:
+        print(f"CHECK: {line}")
+    if plan.get("overridden"):
+        print("Some students or sections have their own dates on these, and those are not changed: "
+              + ", ".join(plan["overridden"]))
     print(f"\n{plural(plan['writes'], 'item')} would get a new due date.")
     if not args.apply:
         print("Dry run. Nothing was sent. Add --apply to write the dates.")
@@ -306,7 +311,11 @@ def _dates(ctx, cfg, cid, args) -> int:
         return 0
     if not _writes_allowed(cfg):
         return 3
-    out = due_dates.apply(ctx, cid, plan["rows"], _gate(cfg), _log)
+    try:
+        out = due_dates.apply(ctx, cid, plan["rows"], _gate(cfg), _log)
+    except ValueError as exc:
+        print(f"Refused: {exc}", file=sys.stderr)
+        return 2
     print(f"\nDUE DATES WRITTEN: {out['written']} set, {out.get('failed', 0)} failed.")
     for r in out.get("results") or []:
         if not r["ok"]:

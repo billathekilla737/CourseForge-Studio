@@ -80,15 +80,28 @@ def _rest_len(entry: Path, rest: str) -> int:
     return 1 + len(rest) + inner
 
 
+def _find_doubles(parent: Path, doubles: list[str]) -> None:
+    """Two folders for one id ("100" and "100 - Name"). Renaming one onto the
+    other cannot work, and which holds the newer work is not ours to guess."""
+    by_id: dict[str, list[str]] = {}
+    for p in folders.children(parent):
+        by_id.setdefault(folders.id_of(p), []).append(p.name)
+    doubles.extend(f"{parent}: " + " and ".join(names) for names in by_id.values() if len(names) > 1)
+
+
 def plan(root: Path) -> dict:
     """Every rename the migration would make, with the longest path after it."""
     root = Path(root)
     courses = {str(c.get("id")): c for c in (_read(root / "courses.json", []) or [])
                if isinstance(c, dict)}
     out = {"root": str(root), "courses": [], "moves": [], "too_long": [], "longest": 0,
-           "kept_bare": 0}
+           "kept_bare": 0, "doubles": []}
+    _find_doubles(root, out["doubles"])
     for cdir in folders.children(root):
         cid = folders.id_of(cdir)
+        _find_doubles(cdir, out["doubles"])
+        for adir in folders.children(cdir):
+            _find_doubles(adir / "files", out["doubles"])
         roster = {str(s.get("id")): s for s in (_read(cdir / "students.json", []) or [])
                   if isinstance(s, dict)}
         listed = {str(a.get("id")): a for a in (_read(cdir / "assignments.json", []) or [])
@@ -212,6 +225,10 @@ def summary(p: dict) -> str:
     if p["too_long"]:
         lines.append(f"{len(p['too_long'])} path(s) would be too long; nothing is moved while any are:")
         lines += ["  " + t for t in p["too_long"][:10]]
+    if p.get("doubles"):
+        lines.append(f"{len(p['doubles'])} id(s) have two folders. Move what is in the bare-number one "
+                     "into the named one and delete it; nothing is moved while any are left:")
+        lines += ["  " + t for t in p["doubles"][:10]]
     if p["kept_bare"]:
         lines.append(f"{p['kept_bare']} student folder(s) keep the bare number: no room for a name.")
     lines.append("")
@@ -237,9 +254,30 @@ def _move(src: Path, dst: Path, log: list, log_path: Path) -> None:
     if dst.exists():
         raise FileExistsError(f"{dst} is already there; nothing was overwritten")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    os.rename(src, dst)
-    log.append({"from": str(src), "to": str(dst)})
+    # On record before it happens: a crash between the two leaves an entry
+    # undo can see never took place, rather than a move nobody knows about.
+    entry = {"from": str(src), "to": str(dst)}
+    log.append(entry)
     _write(log_path, {"at": datetime.now().isoformat(timespec="seconds"), "moves": log})
+    try:
+        os.rename(src, dst)
+    except OSError:
+        log.remove(entry)
+        _write(log_path, {"at": datetime.now().isoformat(timespec="seconds"), "moves": log})
+        raise
+
+
+def _file_renames(moves: list[dict]) -> dict[tuple[str, str], dict[str, str]]:
+    """(course id, assignment id) -> {old flat name: "<folder>/<name>"} for the
+    student files already moved, this run or an earlier one that stopped."""
+    out: dict[tuple[str, str], dict[str, str]] = {}
+    for move in moves:
+        to, was = Path(move["to"]), Path(move["from"])
+        files = to.parent.parent
+        if files.name == "files" and was.parent.name == "files" and folders.leading_id(to.parent.name):
+            key = (folders.id_of(files.parent.parent), folders.id_of(files.parent))
+            out.setdefault(key, {})[was.name] = f"{to.parent.name}/{to.name}"
+    return out
 
 
 def apply(root: Path, p: dict | None = None) -> dict:
@@ -248,17 +286,22 @@ def apply(root: Path, p: dict | None = None) -> dict:
     p = p or plan(root)
     if p["too_long"]:
         raise RuntimeError("Some paths would be too long for Windows; nothing was moved.")
+    if p.get("doubles"):
+        raise RuntimeError("Some ids have two folders, so nothing was moved: " + "; ".join(p["doubles"][:5]))
     log_path = root / LOG
     previous = _read(log_path, {}) or {}
     log: list = list(previous.get("moves") or [])
     by_from = {m["from"]: m for m in p["moves"]}
+    # A run that stopped partway moved files without fixing the saved JSON that
+    # names them, and this run has nothing left to move for those.
+    earlier = _file_renames(log)
     for c in p["courses"]:
         cdir = root / c["from"]
         renamed: dict[str, dict[str, str]] = {}
         for a in c["assignments"]:
             adir = cdir / a["from"]
             files = adir / "files"
-            renamed[a["id"]] = {}
+            renamed[a["id"]] = dict(earlier.get((str(c["id"]), str(a["id"])), {}))
             for entry in sorted(files.iterdir()) if files.is_dir() else []:
                 move = by_from.get(str(entry))
                 if not move:
@@ -327,25 +370,33 @@ def undo(root: Path) -> dict:
     record = _read(log_path, {}) or {}
     moves = list(record.get("moves") or [])
     undone = 0
-    # "<uid> - <name>/<file>" back to "<uid>_<file>" in served names.
-    back = {}
-    for move in moves:
+    done: list[dict] = []
+    blocked: list[dict] = []            # still to put back, kept in the log
+    for move in reversed(list(moves)):
         src, dst = Path(move["to"]), Path(move["from"])
-        if src.parent.parent.name == "files" and folders.leading_id(src.parent.name):
-            back[f"{src.parent.name}/{src.name}"] = dst.name
-    while moves:
-        move = moves[-1]
-        src, dst = Path(move["to"]), Path(move["from"])
-        if src.exists() and not dst.exists():
-            dst.parent.mkdir(parents=True, exist_ok=True)
+        if not src.exists() and dst.exists():
+            moves.remove(move)          # never happened, or already put back
+            _write(log_path, {**record, "moves": moves})
+            continue
+        if not src.exists() or dst.exists():
+            blocked.append(move)
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
             os.rename(src, dst)
-            try:
-                src.parent.rmdir()      # an emptied student folder
-            except OSError:
-                pass
-        moves.pop()
+        except OSError:
+            blocked.append(move)
+            continue
+        try:
+            src.parent.rmdir()          # an emptied student folder
+        except OSError:
+            pass
+        moves.remove(move)
+        done.append(move)
         undone += 1
         _write(log_path, {**record, "moves": moves})
+    # "<uid> - <name>/<file>" back to "<uid>_<file>" in served names.
+    back = {new: old for names in _file_renames(done).values() for old, new in names.items()}
     folders.forget()
     for cdir in folders.children(root):
         for adir in folders.children(cdir):
@@ -355,4 +406,4 @@ def undo(root: Path) -> dict:
                 fixed = _rename_names(raw, back)
                 if fixed != raw:
                     _write(path, fixed)
-    return {"undone": undone}
+    return {"undone": undone, "blocked": blocked}

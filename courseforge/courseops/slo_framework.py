@@ -21,13 +21,24 @@ from hand-waving.
 
 Stdlib + PyMuPDF only. ASCII only.
 """
-import argparse, html, json, os, re, sys, urllib.parse, urllib.request
+import argparse, builtins, html, json, os, re, sys, threading, urllib.parse, urllib.request
 
 INDEX_URL = "https://www.mccb.edu/curriculum"
 BASE = "https://www.mccb.edu"
 UA = "Mozilla/5.0 (compatible; CourseForge SLO alignment)"
 
 VERDICTS = ("assessed", "partially-assessed", "ungraded-only", "not-assessed", "not-applicable")
+
+
+# Where this thread's output goes. The Studio runs jobs side by side, and
+# swapping sys.stdout would take in what every other job prints.
+sink = threading.local()
+
+
+def print(*args, **kwargs):     # noqa: A001
+    if "file" not in kwargs and getattr(sink, "to", None) is not None:
+        kwargs["file"] = sink.to
+    builtins.print(*args, **kwargs)
 
 
 # ---------------------------------------------------------------- http helpers

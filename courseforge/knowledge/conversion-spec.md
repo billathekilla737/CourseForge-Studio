@@ -45,7 +45,7 @@ Keep emoji tasteful: `&#127919;` for a goal box, `&#9989;` for a Practice headin
 `&#9888;` for an alert; drop decorative 💡 (render tips as a plain "Tip:" info box).
 
 **STEP 5 — SYLLABUS pages** are different: formal and plain, no decorative emoji;
-all tables → label/value rows; full Section 504/ADA/Title IX statement in a
+all tables → label/value rows; the college's Section 504 paragraph, word for word, in a
 light-gray card; emails as underlined `#186FC8` mailto links; OMIT internal
 instructor notes.
 

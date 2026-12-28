@@ -48,7 +48,7 @@ const results = await parallel(ALL.map(t => () =>
 
 ## CRITICAL follow-up
 The fetch is unreliable for same-prefix IDs (see SKILL.md Gotcha 1). After the
-workflow returns, **always run `Verify-Slots.ps1`**. Expect a few mismatches on a
+workflow returns, **always run `content verify-slots`**. Expect a few mismatches on a
 large run; resolve them by reassembling from on-disk bodies before pushing. Do NOT
 push straight from a bulk run without verifying.
 

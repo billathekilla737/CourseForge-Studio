@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from courseforge import folder_migration as fm
 from courseforge import folders, grader, ledger
@@ -320,12 +321,44 @@ class Migration(Fixture):
         self.assertTrue(Path(got["parts"][0]["path"]).is_file())
         self.assertEqual(got["sheets"], ["11_scene.sheet.png"])
 
+    def test_a_run_that_stopped_partway_finishes_the_saved_names(self):
+        real, calls = fm._move, []
+
+        def stops(src, dst, log, log_path):
+            calls.append(src)
+            if len(calls) == 3:
+                raise PermissionError("open in another program")
+            return real(src, dst, log, log_path)
+        with mock.patch.object(fm, "_move", stops), self.assertRaises(PermissionError):
+            fm.apply(self.root)
+        fm.apply(self.root)
+        text = next(self.root.rglob("extracted.json")).read_text(encoding="utf-8")
+        self.assertNotIn("11_essay", text)
+        self.assertNotIn("11_scene", text)
+
+    def test_undo_keeps_what_it_could_not_put_back(self):
+        fm.apply(self.root)
+        (self.root / "734736").mkdir()          # something made the old name again
+        out = fm.undo(self.root)
+        self.assertTrue(out["blocked"])
+        (self.root / "734736").rmdir()
+        again = fm.undo(self.root)
+        self.assertEqual(again["blocked"], [])
+        self.assertEqual(self.snapshot(), self.before)
+
+    def test_two_folders_for_one_id_stop_it_before_anything_moves(self):
+        (self.root / "734736 - 3D Game Engine I").mkdir()
+        plan = fm.plan(self.root)
+        self.assertEqual(len(plan["doubles"]), 1)
+        self.assertIn("two folders", fm.summary(plan))
+        with self.assertRaises(RuntimeError):
+            fm.apply(self.root, plan)
+        self.assertEqual(self.snapshot(), self.before)
+
     def test_refuses_to_overwrite(self):
         (self.root / "734736 - 3D Game Engine I (Fall 2026)").mkdir()
-        with self.assertRaises(FileExistsError):
+        with self.assertRaises(RuntimeError):
             fm.apply(self.root)
-        # What moved before the stop is in the log, and undo reverses it.
-        fm.undo(self.root)
         self.assertEqual(self.snapshot(), self.before)
 
     def test_names_shrink_to_fit_a_deep_data_folder(self):

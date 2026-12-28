@@ -11,9 +11,15 @@ Project manifest (Push-CanvasProject.ps1; schema in knowledge/project-course.md)
      "assignments": [{key, name, file, points, submission_types, due_at, group}],
      "discussions": [{key, title, file, points, due_at, note, note_label}],
      "quizzes": [{key, title, file, group, time_limit, shuffle_answers, due_at,
+                  allowed_attempts, show_correct_answers,
                   questions: [{text, type, points, answers: [{text, correct}]}]}],
      "modules": [{name, items: [{type: Page|Assignment|Discussion|Quiz|SubHeader,
                                  slug|key|title}]}]}
+
+A quiz gets one try and never shows the right answers unless it says otherwise;
+a syllabus quiz gets unlimited tries (-1). Fill-in-blanks answers name their
+`blank`, matching answers are {left, right}, and numeric answers are {exact,
+margin}, {start, end} or {approximate, precision}.
 
 Two Studio extensions, both optional: any entry may carry inline `html`
 instead of `file`, and the manifest may name a `root` folder that relative
@@ -22,6 +28,7 @@ course's build folder, then the manifest's own folder.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -105,6 +112,31 @@ def body_of(entry: dict, root: Path) -> str:
     if not path.is_file():
         raise FileNotFoundError(f"missing body file: {path}")
     return path.read_text(encoding="utf-8-sig")
+
+
+def with_bodies(manifest: dict, root: Path) -> dict:
+    """The manifest with every body file read into it. What is confirmed and
+    what is sent are then the same text, even if a file on disk changes in
+    between. An entry whose file is missing is left as it is."""
+    def filled(entry):
+        if not isinstance(entry, dict) or entry.get("html") is not None or not entry.get("file"):
+            return entry
+        path = resolve_file(entry, root)
+        return {**entry, "html": body_of(entry, root)} if path and path.is_file() else entry
+    out = dict(manifest)
+    for key in ("pages", "assignments", "discussions", "quizzes"):
+        if isinstance(manifest.get(key), list):
+            out[key] = [filled(e) for e in manifest[key]]
+    if manifest.get("syllabus_file") and manifest.get("syllabus_html") is None:
+        path = resolve_file({"file": manifest["syllabus_file"]}, root)
+        if path and path.is_file():
+            out["syllabus_html"] = path.read_text(encoding="utf-8-sig")
+    return out
+
+
+def digest(manifest: dict) -> str:
+    text = json.dumps(manifest, sort_keys=True, ensure_ascii=False, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
 
 def has_body(entry: dict) -> bool:
